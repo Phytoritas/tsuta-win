@@ -124,6 +124,7 @@ type Key = (u32, u32, Reverse<u32>);
 #[derive(Default)]
 struct Part {
     best: BinaryHeap<Reverse<Key>>,
+    visited: usize,
     total: usize,
     kinds: u32,
     /// Consecutive candidates are usually siblings.
@@ -237,7 +238,6 @@ impl Search {
         let count = index.len();
         let crew = if count > SHARED { &self.crew } else { &None };
         let next = AtomicUsize::new(0);
-        let looked_at = AtomicUsize::new(0);
         let parts = Mutex::new(Vec::new());
         share(crew, &|| {
             let mut part = Part::default();
@@ -248,25 +248,30 @@ impl Search {
                 }
                 let end = (begin + STEP).min(count);
                 self.look(index, begin..end, &mut part);
-                looked_at.fetch_add(end - begin, Ordering::Relaxed);
+                part.visited += end - begin;
             }
             parts
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(part);
         });
-        if looked_at.into_inner() < count {
+        let parts = parts.into_inner().unwrap_or_else(PoisonError::into_inner);
+        if parts.iter().map(|part| part.visited).sum::<usize>() < count {
             return None;
         }
         let mut found = Found::default();
-        let mut best = Vec::new();
-        for part in parts.into_inner().unwrap_or_else(PoisonError::into_inner) {
+        let mut best = Vec::with_capacity(parts.iter().map(|part| part.best.len()).sum());
+        for part in parts {
             found.total += part.total;
             found.kinds = found.kinds.union(Kinds::from_bits(part.kinds));
             best.extend(part.best.into_iter().map(|Reverse(key)| key));
         }
+        // Each helper brings a full list. Order only those that will be shown.
+        if best.len() > self.limit {
+            best.select_nth_unstable_by(self.limit, |a, b| b.cmp(a));
+            best.truncate(self.limit);
+        }
         best.sort_unstable_by(|a, b| b.cmp(a));
-        best.truncate(self.limit);
         found.best = best
             .into_iter()
             .map(|(points, _, Reverse(id))| (id, points))
@@ -358,7 +363,24 @@ impl Search {
         let need = folder
             .as_ref()
             .map(|(_, keys)| crate::sieve::Need::plain(keys));
-        let words = &self.words;
+        #[cfg(test)]
+        let reference = self.reference;
+        #[cfg(not(test))]
+        let reference = false;
+        // At least one word belongs to the entry. With only one word,
+        // only the explicit folder and distance can come from ancestors.
+        let words = if !reference && self.words.len() < 2 {
+            &[][..]
+        } else {
+            &self.words[..]
+        };
+        if !reference && words.is_empty() && folder.is_none() {
+            self.carried.fill(0);
+            if let Some(id) = near {
+                self.carried[id as usize] = NEAR;
+            }
+            return;
+        }
         let own = |id: usize| {
             let bits = index.bits[id];
             let mut holds = if near == Some(id as u32) { NEAR } else { 0 };
@@ -380,16 +402,17 @@ impl Search {
         } else {
             &None
         };
-        let steps = Mutex::new(self.carried.chunks_mut(STEP).enumerate());
-        #[cfg(test)]
-        let reference = self.reference;
+        // A folder pass is sparser than a name pass. Take more rows at
+        // once and spend fewer turns handing them to the other helpers.
+        const FOLDER_STEP: usize = 4 * STEP;
+        let steps = Mutex::new(self.carried.chunks_mut(FOLDER_STEP).enumerate());
         share(crew, &|| {
             while live() {
                 let step = steps.lock().unwrap_or_else(PoisonError::into_inner).next();
                 let Some((number, carried)) = step else {
                     return;
                 };
-                let first = number * STEP;
+                let first = number * FOLDER_STEP;
                 carried.fill(0);
                 #[cfg(test)]
                 if reference {
@@ -884,7 +907,7 @@ mod tests {
             let ask = Ask {
                 text: text.clone(),
                 now: local_now(),
-                near: None,
+                near: (number % 4 == 1).then(|| PathBuf::from(r"C:\Docs")),
                 limit: [1, 7, 60][number % 3],
             };
             let old = answer(&index, &mut before, &commands, &ask, &|| true).unwrap();
