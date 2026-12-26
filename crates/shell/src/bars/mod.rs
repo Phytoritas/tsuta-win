@@ -2,7 +2,7 @@
 //! of this thread, so the thread that draws never has to wait for Explorer.
 
 mod space;
-mod taskbar;
+pub(crate) mod taskbar;
 
 pub use space::strip;
 pub use taskbar::{
@@ -461,7 +461,7 @@ impl Drop for Strip {
     }
 }
 
-fn covers(window: HWND, monitor: Rect) -> bool {
+pub(crate) fn covers(window: HWND, monitor: Rect) -> bool {
     let mut letters = [0u16; 64];
     let length = unsafe { GetClassNameW(window, &mut letters) };
     let class = String::from_utf16_lossy(&letters[..length.max(0) as usize]);

@@ -1,0 +1,145 @@
+//! One hit test per rest. No hook or window queries while the pointer moves.
+
+use super::{Engine, SnapChange, cursor, inside};
+use crate::monitors::monitor_of;
+use crate::{Monitor, Rect, WindowId, monitors, pixels, tidy};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::*;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+// The first observation follows the last movement by up to one 180 ms tick.
+const DWELL: Duration = Duration::from_millis(350);
+const GRACE: Duration = Duration::from_millis(175);
+
+#[derive(Default)]
+pub(super) struct Hover {
+    at: Option<(i32, i32)>,
+    since: Option<Instant>,
+    button: Option<Rect>,
+    left: Option<Instant>,
+}
+
+impl Hover {
+    pub fn dismiss(&mut self) -> bool {
+        self.since = None;
+        self.left = None;
+        self.button.take().is_some()
+    }
+
+    fn sample(&mut self, at: (i32, i32), now: Instant) -> bool {
+        if self.at != Some(at) {
+            self.at = Some(at);
+            self.since = Some(now);
+        } else if self
+            .since
+            .is_some_and(|since| now.duration_since(since) >= DWELL)
+        {
+            self.since = None;
+            return true;
+        }
+        false
+    }
+}
+
+impl Engine {
+    pub(super) fn close_hover(&mut self) {
+        if self.hover.dismiss() {
+            self.pane = None;
+            self.hits.clear();
+            self.tell(SnapChange::HoverEnded);
+        }
+    }
+
+    pub(super) fn rest(&mut self) {
+        let Some(at) = cursor() else {
+            self.close_hover();
+            return;
+        };
+        let now = Instant::now();
+        if let Some(button) = self.hover.button {
+            if inside(button, at) || self.pane.is_some_and(|pane| inside(pane, at)) {
+                self.hover.left = None;
+            } else if now.duration_since(*self.hover.left.get_or_insert(now)) >= GRACE {
+                self.close_hover();
+            }
+            return;
+        }
+        if self.hover.sample(at, now)
+            && self.pane.is_none()
+            && unsafe { GetAsyncKeyState(VK_LBUTTON.0.into()) } >= 0
+            && let Some((window, button, monitor)) = maximize_button(at)
+        {
+            self.hover.button = Some(button);
+            self.tell(SnapChange::HoverMaximize {
+                window,
+                button,
+                monitor,
+            });
+        }
+    }
+}
+
+fn maximize_button((x, y): (i32, i32)) -> Option<(WindowId, Rect, Monitor)> {
+    let window = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
+    let whole = tidy::whole_window(window)?;
+    if y > whole.top + pixels(76, unsafe { GetDpiForWindow(window) }.max(96))
+        || !super::place::resizable(window.into())
+    {
+        return None;
+    }
+    let current = monitor_of(window);
+    let monitor = monitors().into_iter().find(|m| m.handle == current)?;
+    if y > whole.top + pixels(76, monitor.dpi) || !super::place::movable(window.into()) {
+        return None;
+    }
+    let ask = |what, l| {
+        let mut reply = 0;
+        let how = SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT;
+        let done = unsafe {
+            SendMessageTimeoutW(
+                window,
+                what,
+                WPARAM(0),
+                LPARAM(l),
+                how,
+                30,
+                Some(&mut reply),
+            )
+        };
+        (done.0 != 0).then_some(reply)
+    };
+    let at = (x as u16 as isize) | ((y as u16 as isize) << 16);
+    if ask(WM_NCHITTEST, at)? != HTMAXBUTTON as usize {
+        return None;
+    }
+    let mut bar = TITLEBARINFOEX {
+        cbSize: size_of::<TITLEBARINFOEX>() as u32,
+        ..Default::default()
+    };
+    ask(WM_GETTITLEBARINFOEX, &raw mut bar as isize);
+    let rect = Rect::from(bar.rgrect[3]);
+    let button = if inside(rect, (x, y)) {
+        rect
+    } else {
+        // A custom caption may answer HTMAXBUTTON without publishing its bounds.
+        let w = pixels(46, monitor.dpi);
+        let h = pixels(32, monitor.dpi);
+        Rect::new(x - w / 2, y - h / 2, w, h).kept_in(&whole)
+    };
+    Some((window.into(), button, monitor))
+}
+
+#[test]
+fn the_pointer_must_rest_and_is_only_tested_once() {
+    let mut hover = Hover::default();
+    let start = Instant::now();
+    let at = |millis| start + Duration::from_millis(millis);
+    assert!(!hover.sample((10, 20), start));
+    assert!(!hover.sample((11, 20), at(180)));
+    assert!(!hover.sample((11, 20), at(360)));
+    assert!(hover.sample((11, 20), at(540)));
+    assert!(!hover.sample((11, 20), at(720)));
+    assert!(!hover.sample((11, 20), at(10_000)));
+}

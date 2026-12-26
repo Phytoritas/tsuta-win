@@ -137,7 +137,7 @@ impl Before {
 }
 
 /// A minimized window has no visible frame. Its restore bounds are in workspace coordinates.
-pub(super) fn normal(window: WindowId, monitor: &Monitor) -> Option<Rect> {
+pub(crate) fn normal(window: WindowId, monitor: &Monitor) -> Option<Rect> {
     let mut placement = WINDOWPLACEMENT {
         length: size_of::<WINDOWPLACEMENT>() as u32,
         ..Default::default()
@@ -162,6 +162,16 @@ fn carried_normal(normal: Rect, from: &Monitor, to: &Monitor) -> Rect {
         .moved(before.0, before.1)
         .carried(&from.work, &to.work)
         .moved(-after.0, -after.1)
+}
+
+/// Follow a drag on one monitor without waiting between frames.
+pub(crate) fn nudge(window: WindowId, frame: Rect) -> Result<()> {
+    let handle = window.handle();
+    let edges = Edges::between(
+        whole(handle).ok_or(E_FAIL)?,
+        seen_frame(handle).ok_or(E_FAIL)?,
+    );
+    unsafe { move_to(handle, edges.around(frame)) }
 }
 
 /// Puts the visible frame of a window exactly here. A window that cannot change its size stands in the middle

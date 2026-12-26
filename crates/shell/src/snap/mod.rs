@@ -1,8 +1,27 @@
 //! Screen splitting. All positions are in physical screen pixels.
 
-use crate::{Monitor, Rect, WindowId};
+mod arrows;
+mod drag;
+mod hover;
 mod layout;
+mod native;
+mod place;
+mod resize;
+
 pub use layout::{Plan, plans, zones};
+pub(crate) use native::{allowed, recover};
+
+use crate::monitors::monitor_of;
+use crate::pump::{Ear, Listener, Pump, WM_OWN, WM_SEEN, Watch};
+use crate::windows::process_of;
+use crate::{Event, Monitor, Rect, Service, Sink, Trouble, WindowId, monitors, tidy};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use windows::Win32::Foundation::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::Result;
 
 /// A miniature zone and its hit rectangle in the pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,15 +68,259 @@ pub enum SnapChange {
     },
 }
 
-pub struct Snap;
+pub struct Snap(Pump<Engine>);
 
 impl Snap {
+    /// False while a full-screen or elevated program owns the keyboard.
+    pub fn active(&self) -> bool {
+        listening()
+    }
+
+    pub(crate) fn start(
+        home: PathBuf,
+        standalone: bool,
+        history: tidy::History,
+        sink: Sink,
+        trouble: Trouble,
+    ) -> std::io::Result<Self> {
+        let make = move |window| Engine::new(window, home, standalone, history, sink);
+        Pump::start("screen splitting", Ear::Broadcasts, make, trouble).map(Snap)
+    }
+
     /// Place a window from the pane. The monitor is Monitor::handle.
-    pub fn choose(&self, _window: WindowId, _monitor: isize, _plan: Plan, _zone: usize) {}
+    pub fn choose(&self, window: WindowId, monitor: isize, plan: Plan, zone: usize) {
+        self.0
+            .run(move |engine| engine.choose(window, monitor, plan, zone, false));
+    }
 
     /// Fill a free zone with a window from the picker.
-    pub fn fill(&self, _window: WindowId, _monitor: isize, _plan: Plan, _zone: usize) {}
+    pub fn fill(&self, window: WindowId, monitor: isize, plan: Plan, zone: usize) {
+        self.0
+            .run(move |engine| engine.choose(window, monitor, plan, zone, true));
+    }
 
     /// Update on open or layout change. Send None and an empty vector on close.
-    pub fn pane(&self, _rect: Option<Rect>, _hits: Vec<Hit>) {}
+    pub fn pane(&self, rect: Option<Rect>, hits: Vec<Hit>) {
+        self.0.run(move |engine| {
+            engine.pane = rect;
+            engine.hits = hits;
+            if rect.is_none() {
+                engine.hover.dismiss();
+            }
+        });
+    }
+}
+
+const KEY: u32 = WM_OWN;
+const RECHECK: u32 = WM_OWN + 1;
+const REST: usize = 1;
+const DRAG: usize = 2;
+
+// The keyboard hook never waits for this thread or for a moving window.
+static TARGET: AtomicIsize = AtomicIsize::new(0);
+static KEYBOARD: AtomicBool = AtomicBool::new(false);
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+static CANCELLED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn listening() -> bool {
+    ACTIVE.load(Ordering::Acquire)
+}
+
+pub(crate) fn escape() {
+    CANCELLED.store(true, Ordering::Release);
+}
+
+pub(crate) fn keyboard(on: bool) {
+    if KEYBOARD.swap(on, Ordering::AcqRel) != on {
+        post(RECHECK, 0, WindowId(0));
+    }
+}
+
+pub(crate) fn shortcut(key: VIRTUAL_KEY, window: WindowId) {
+    post(KEY, key.0.into(), window);
+}
+
+fn post(message: u32, key: usize, window: WindowId) {
+    let target = TARGET.load(Ordering::Acquire);
+    if target != 0 {
+        let _ = unsafe {
+            PostMessageW(
+                Some(HWND(target as *mut _)),
+                message,
+                WPARAM(key),
+                LPARAM(window.0),
+            )
+        };
+    }
+}
+
+fn cursor() -> Option<(i32, i32)> {
+    let mut at = POINT::default();
+    unsafe { GetCursorPos(&mut at) }.ok()?;
+    Some((at.x, at.y))
+}
+
+fn inside(rect: Rect, (x, y): (i32, i32)) -> bool {
+    (rect.left..rect.right).contains(&x) && (rect.top..rect.bottom).contains(&y)
+}
+
+struct Engine {
+    window: HWND,
+    sink: Sink,
+    native: native::Native,
+    history: tidy::History,
+    _watch: Watch,
+    location: Option<Watch>,
+    front: WindowId,
+    screen: Option<Rect>,
+    covered: bool,
+    hover: hover::Hover,
+    pane: Option<Rect>,
+    hits: Vec<Hit>,
+    drag: Option<drag::Drag>,
+    places: Vec<place::Placed>,
+    /// A picker takes focus while the user may still be pressing Win+arrows.
+    last: Option<WindowId>,
+}
+
+impl Engine {
+    fn new(
+        window: HWND,
+        home: PathBuf,
+        standalone: bool,
+        history: tidy::History,
+        sink: Sink,
+    ) -> Result<Self> {
+        let ranges = [
+            (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND),
+            (EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_DESKTOPSWITCH),
+        ];
+        let watch = Watch::new(window, 0, &ranges);
+        if !watch.is_complete(ranges.len())
+            || unsafe { SetCoalescableTimer(Some(window), REST, 180, None, 24) } == 0
+        {
+            return Err(E_FAIL.into());
+        }
+        let native = native::Native::begin(home, standalone)?;
+        let mut engine = Self {
+            window,
+            sink,
+            native,
+            history,
+            _watch: watch,
+            location: None,
+            front: WindowId(0),
+            screen: None,
+            covered: false,
+            hover: hover::Hover::default(),
+            pane: None,
+            hits: Vec::new(),
+            drag: None,
+            places: Vec::new(),
+            last: None,
+        };
+        TARGET.store(window.0 as isize, Ordering::Release);
+        engine.focus();
+        Ok(engine)
+    }
+
+    fn tell(&self, change: SnapChange) {
+        (self.sink)(Event::Snap(change));
+    }
+
+    fn use_ours(&mut self, active: bool) {
+        if !active {
+            ACTIVE.store(false, Ordering::Release);
+            self.close_hover();
+            self.cancel_drag();
+        }
+        if let Err(error) = self.native.switch(active) {
+            ACTIVE.store(false, Ordering::Release);
+            (self.sink)(Event::Refused {
+                service: Service::Snap,
+                error,
+            });
+            return;
+        }
+        ACTIVE.store(active, Ordering::Release);
+    }
+
+    fn focus(&mut self) {
+        let front = unsafe { GetForegroundWindow() };
+        let process = process_of(front);
+        if process != std::process::id() && self.last != Some(front.into()) {
+            self.last = None;
+        }
+        if self.front.handle() != front {
+            self.close_hover();
+            self.front = front.into();
+            self.location = (process != 0 && process != std::process::id()).then(|| {
+                let moved = EVENT_OBJECT_LOCATIONCHANGE;
+                Watch::new(self.window, process, &[(moved, moved)])
+            });
+        }
+        self.screen = monitors()
+            .into_iter()
+            .find(|m| m.handle == monitor_of(front))
+            .map(|m| m.area);
+        self.covered = self.covers();
+        let active = KEYBOARD.load(Ordering::Acquire)
+            && !self.covered
+            && place::permitted(self.front)
+            && !unsafe { SHQueryUserNotificationState() }
+                .is_ok_and(|state| state == QUNS_RUNNING_D3D_FULL_SCREEN);
+        self.use_ours(active);
+    }
+
+    fn covers(&self) -> bool {
+        let window = self.front.handle();
+        !unsafe { IsZoomed(window) }.as_bool()
+            && self
+                .screen
+                .is_some_and(|area| crate::bars::covers(window, area))
+    }
+
+    fn seen(&mut self, event: u32, window: WindowId) {
+        match event {
+            EVENT_SYSTEM_FOREGROUND => self.focus(),
+            EVENT_SYSTEM_DESKTOPSWITCH => {
+                self.cancel_drag();
+                self.close_hover();
+                self.last = None;
+                self.focus();
+            }
+            EVENT_OBJECT_LOCATIONCHANGE if window == self.front && self.drag.is_none() => {
+                if self.covers() != self.covered {
+                    self.focus();
+                }
+            }
+            EVENT_SYSTEM_MOVESIZESTART if self.native.active() => self.begin_drag(window),
+            EVENT_SYSTEM_MOVESIZEEND => self.end_drag(window),
+            _ => {}
+        }
+    }
+}
+
+impl Listener for Engine {
+    fn message(&mut self, _: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
+        match message {
+            KEY if self.native.active() => self.arrow(VIRTUAL_KEY(w.0 as u16), WindowId(l.0)),
+            RECHECK | WM_DISPLAYCHANGE => self.focus(),
+            WM_SEEN => self.seen(w.0 as u32, WindowId(l.0)),
+            WM_TIMER if w.0 == REST && self.native.active() && self.drag.is_none() => self.rest(),
+            WM_TIMER if w.0 == DRAG => self.follow_drag(),
+            WM_ENDSESSION if w.0 != 0 => self.use_ours(false),
+            _ => return None,
+        }
+        Some(LRESULT(0))
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        TARGET.store(0, Ordering::Release);
+        self.use_ours(false);
+        let _ = unsafe { KillTimer(Some(self.window), REST) };
+    }
 }

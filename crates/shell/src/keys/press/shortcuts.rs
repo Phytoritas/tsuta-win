@@ -2,6 +2,7 @@ use super::*;
 
 const ON: Take = Take {
     start: true,
+    snap: false,
     panels: true,
     trellis: false,
     folders: false,

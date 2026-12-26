@@ -6,6 +6,11 @@ const LETTERS: [VIRTUAL_KEY; 17] = [
     VK_E, VK_N, VK_A, VK_R, VK_S, VK_Q, VK_V, VK_1, VK_2, VK_3, VK_4, VK_5, VK_6, VK_7, VK_8, VK_9,
     VK_0,
 ];
+const SNAP: [VIRTUAL_KEY; 5] = [VK_Z, VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN];
+
+fn slot(key: VIRTUAL_KEY) -> Option<usize> {
+    LETTERS.iter().chain(&SNAP).position(|other| key == *other)
+}
 
 /// Program positions start at zero, desktop numbers at one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +85,7 @@ pub(super) fn clicked_since_down(read: impl Fn(VIRTUAL_KEY) -> i16) -> bool {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Take {
     pub start: bool,
+    pub snap: bool,
     pub panels: bool,
     pub trellis: bool,
     pub folders: bool,
@@ -93,6 +99,7 @@ pub(super) enum Act {
     Notifications,
     QuickSettings,
     Shortcut(WinKey),
+    Snap,
     Trellis,
     Explorer,
     /// Win comes up and Windows saw no other key, so its own Start menu would open.
@@ -107,7 +114,7 @@ pub(super) struct Press {
     /// Another key went down during this press.
     chord: bool,
     /// Releases and repeats can interleave, even after Win comes up.
-    swallowed: [Option<Taken>; LETTERS.len()],
+    swallowed: [Option<Taken>; LETTERS.len() + SNAP.len()],
 }
 
 #[derive(Clone, Copy)]
@@ -127,7 +134,7 @@ impl Press {
     }
 
     pub fn pass(&mut self, key: VIRTUAL_KEY) {
-        if let Some(i) = LETTERS.iter().position(|&letter| letter == key) {
+        if let Some(i) = slot(key) {
             self.swallowed[i] = None;
         }
     }
@@ -182,6 +189,7 @@ impl Press {
                     && self.swallowed.iter().all(Option::is_none)
                     && !held(VK_E)
                     && !(take.panels && LETTERS[1..].iter().copied().any(&held))
+                    && !(take.snap && SNAP.iter().copied().any(&held))
                     && !BUTTONS.into_iter().any(&held);
                 return if self.alone { Mask } else { Pass };
             }
@@ -197,7 +205,7 @@ impl Press {
         }
         self.interrupt();
         self.chord |= down;
-        let Some(i) = LETTERS.iter().position(|&letter| letter == key) else {
+        let Some(i) = slot(key) else {
             return Pass;
         };
         if let Some(press) = self.swallowed[i].take() {
@@ -215,6 +223,7 @@ impl Press {
                 VK_E if take.folders && !modified() => return Explorer,
                 VK_N if take.panels && !modified() => Notifications,
                 VK_A if take.panels && !modified() => QuickSettings,
+                _ if take.snap && i >= LETTERS.len() && !modified() => Snap,
                 _ if take.panels => match shortcut(key, held) {
                     Some(action) => Shortcut(action),
                     None => return Pass,
@@ -242,10 +251,29 @@ mod tests {
 
     const BOTH: Take = Take {
         start: true,
+        snap: false,
         panels: true,
         trellis: true,
         folders: true,
     };
+
+    #[test]
+    fn snap_leaves_modified_arrows_alone_and_keeps_releases_paired() {
+        let on = Take { snap: true, ..BOTH };
+        for key in SNAP {
+            let mut press = Press::default();
+            assert_eq!(press.key(on, VK_LWIN, true, 0, |_| false), Mask);
+            for modifier in [VK_SHIFT, VK_CONTROL, VK_MENU] {
+                assert_eq!(
+                    press.key(on, key, true, 1, |k| k == VK_LWIN || k == modifier),
+                    Pass
+                );
+            }
+            assert_eq!(press.key(on, key, true, 2, |k| k == VK_LWIN), Snap);
+            assert_eq!(press.key(BOTH, key, false, 3, |_| false), Eat);
+            assert_eq!(press.key(BOTH, VK_LWIN, false, 4, |_| false), Pass);
+        }
+    }
 
     #[test]
     fn the_mouse_is_needed_only_during_a_lone_press() {
@@ -322,6 +350,7 @@ mod tests {
         let mut press = Press::default();
         let take = Take {
             start: false,
+            snap: false,
             panels: false,
             trellis: true,
             folders: false,
@@ -355,6 +384,7 @@ mod tests {
             press.key(
                 Take {
                     start: true,
+                    snap: false,
                     panels: false,
                     trellis: false,
                     folders: false,
