@@ -315,6 +315,12 @@
       "alt": "A guide snaps to the left. A greenhouse photo fills the right half. Dragging the shared edge gives the guide more room."
     },
     {
+      "clip": "win-desk",
+      "title": "A right-click on the desktop",
+      "text": "While Tsuta Win replaces the taskbar, right-click the desktop for a menu that matches the bar. Sort icons, create files or change your wallpaper. Hold [[Shift]] as you right-click to open the Windows menu. Quit Tsuta Win and the Windows menu returns.",
+      "alt": "The desktop menu opens to New. A folder appears and gets a name. A right-click on a photo opens its file menu."
+    },
+    {
       "clip": "win-resume",
       "title": "Pick up where you left off",
       "text": "Save a desk in Pick up work. Bring its folders and windows back together, then use Tidy windows to place them side by side or in three columns, on one monitor or on all of them. You can undo the layout.",
