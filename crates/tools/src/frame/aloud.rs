@@ -4,7 +4,7 @@
 // The names of Windows are matched below as they are.
 #![allow(non_upper_case_globals)]
 
-use super::window::{FOCUS, PRESS};
+use super::window::{FOCUS, PRESS, SET_VALUE};
 use super::{Hit as Named, Role};
 use std::sync::{Arc, Mutex, PoisonError};
 use tsuta_shell::WindowId;
@@ -15,7 +15,7 @@ use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayPutElement};
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
-use windows::core::{BSTR, Error, IUnknown, Interface, Result, implement};
+use windows::core::{BOOL, BSTR, Error, IUnknown, Interface, PCWSTR, Result, implement};
 
 /// What a window says. The host changes it after painting, as soon as somebody asked once.
 pub struct Page {
@@ -23,14 +23,22 @@ pub struct Page {
     parts: Mutex<Vec<Named>>,
     scale: Mutex<f32>,
     focused: Mutex<Option<u64>>,
+    edits: Mutex<Vec<(u64, String)>>,
 }
 
 impl Page {
     pub fn new(window: WindowId) -> Arc<Page> {
-        Arc::new(Page { window, parts: Mutex::default(), scale: Mutex::new(1.0), focused: Mutex::default() })
+        Arc::new(Page {
+            window,
+            parts: Mutex::default(),
+            scale: Mutex::new(1.0),
+            focused: Mutex::default(),
+            edits: Mutex::default(),
+        })
     }
 
     pub fn write(&self, parts: Vec<Named>, scale: f32, focused: Option<u64>) {
+        let focused = focused.or_else(|| parts.iter().find(|h| matches!(h.role, Role::Document)).map(|h| h.id));
         *self.focused.lock().unwrap_or_else(PoisonError::into_inner) = focused;
         *self.parts.lock().unwrap_or_else(PoisonError::into_inner) = parts;
         *self.scale.lock().unwrap_or_else(PoisonError::into_inner) = scale;
@@ -47,6 +55,10 @@ impl Page {
 
     fn scale(&self) -> f32 {
         *self.scale.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn edits(&self) -> Vec<(u64, String)> {
+        std::mem::take(&mut *self.edits.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
@@ -70,7 +82,7 @@ pub fn answer(page: &Arc<Page>, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
 #[implement(IRawElementProviderSimple, IRawElementProviderFragment, IRawElementProviderFragmentRoot)]
 struct Whole(Arc<Page>);
 
-#[implement(IRawElementProviderSimple, IRawElementProviderFragment, IInvokeProvider)]
+#[implement(IRawElementProviderSimple, IRawElementProviderFragment, IInvokeProvider, IValueProvider)]
 struct Part(Arc<Page>, usize, u64);
 
 fn part(page: &Arc<Page>, index: usize) -> Result<IRawElementProviderFragment> {
@@ -172,7 +184,10 @@ impl IRawElementProviderSimple_Impl for Part_Impl {
     }
 
     fn GetPatternProvider(&self, pattern: UIA_PATTERN_ID) -> Result<IUnknown> {
-        if pattern == UIA_InvokePatternId {
+        if pattern == UIA_ValuePatternId && matches!(self.about()?.role, Role::Field(_)) {
+            let own: IValueProvider = Part(self.0.clone(), self.1, self.2).into();
+            own.cast()
+        } else if pattern == UIA_InvokePatternId && !matches!(self.about()?.role, Role::Field(_) | Role::Document) {
             let own: IInvokeProvider = Part(self.0.clone(), self.1, self.2).into();
             own.cast()
         } else {
@@ -183,12 +198,16 @@ impl IRawElementProviderSimple_Impl for Part_Impl {
     fn GetPropertyValue(&self, property: UIA_PROPERTY_ID) -> Result<VARIANT> {
         let about = self.about()?;
         Ok(match property {
-            UIA_NamePropertyId => VARIANT::from(BSTR::from(&*match &about.role {
-                Role::Field(text) if !text.is_empty() => format!("{} {text}", about.name),
-                _ => about.name,
-            })),
+            UIA_NamePropertyId => VARIANT::from(BSTR::from(about.name.as_str())),
+            UIA_HasKeyboardFocusPropertyId => {
+                VARIANT::from(*self.0.focused.lock().unwrap_or_else(PoisonError::into_inner) == Some(about.id))
+            }
+            UIA_IsKeyboardFocusablePropertyId => VARIANT::from(true),
+            UIA_ValueValuePropertyId if let Role::Field(text) = &about.role => VARIANT::from(BSTR::from(text.as_str())),
+            UIA_ValueIsReadOnlyPropertyId if matches!(about.role, Role::Field(_)) => VARIANT::from(false),
             UIA_ControlTypePropertyId => VARIANT::from(match about.role {
                 Role::Button => UIA_ButtonControlTypeId.0,
+                Role::Document => UIA_DocumentControlTypeId.0,
                 Role::Row => UIA_ListItemControlTypeId.0,
                 Role::Tree => UIA_TreeItemControlTypeId.0,
                 Role::Tab => UIA_TabItemControlTypeId.0,
@@ -258,4 +277,49 @@ impl IInvokeProvider_Impl for Part_Impl {
     fn Invoke(&self) -> Result<()> {
         self.request(PRESS)
     }
+}
+
+impl IValueProvider_Impl for Part_Impl {
+    fn Value(&self) -> Result<BSTR> {
+        match self.about()?.role {
+            Role::Field(value) => Ok(BSTR::from(value.as_str())),
+            _ => Err(E_INVALIDARG.into()),
+        }
+    }
+
+    fn IsReadOnly(&self) -> Result<BOOL> {
+        Ok(BOOL::from(!matches!(self.about()?.role, Role::Field(_))))
+    }
+
+    fn SetValue(&self, value: &PCWSTR) -> Result<()> {
+        let hit = self.about()?;
+        if !matches!(hit.role, Role::Field(_)) || value.is_null() {
+            return Err(E_INVALIDARG.into());
+        }
+        // Only the owning window touches TextField. No pointer is sent in
+        // a window message, even when a screen reader is in another process.
+        let text = String::from_utf16_lossy(unsafe { value.as_wide() });
+        let mut queue = self.0.edits.lock().unwrap_or_else(PoisonError::into_inner);
+        queue.push((hit.id, text));
+        let sent = unsafe { PostMessageW(Some(self.0.window.handle()), SET_VALUE, WPARAM(0), LPARAM(0)) };
+        if sent.is_err() {
+            queue.pop();
+        }
+        sent
+    }
+}
+
+#[test]
+fn an_edit_field_exposes_its_value_but_not_the_next_rows_value() {
+    let page = Page::new(WindowId(0));
+    let field =
+        |id, text: &str| Named { id, name: "Find".into(), area: super::Rect::default(), role: Role::Field(text.to_owned()) };
+    page.write(vec![field(11, "잎")], 1., Some(11));
+    let item: IRawElementProviderSimple = Part(page.clone(), 0, 11).into();
+    let value: IValueProvider = unsafe { item.GetPatternProvider(UIA_ValuePatternId) }.unwrap().cast().unwrap();
+    let before = unsafe { value.Value() }.unwrap();
+    assert_eq!(String::from_utf16(&before).unwrap(), "잎");
+    assert!(!unsafe { value.IsReadOnly() }.unwrap().as_bool());
+    page.write(vec![field(12, "바꿀 내용")], 1., Some(12));
+    assert_eq!(unsafe { value.Value() }.unwrap_err().code(), HRESULT_GONE);
 }

@@ -102,6 +102,7 @@ pub fn wake(hwnd: isize) {
 #[derive(Clone)]
 enum Role {
     Button,
+    Document,
     Row,
     Tab,
     Tree,
@@ -143,6 +144,10 @@ impl Ui<'_> {
 
     pub fn hit(&mut self, area: Rect, id: u64, accessible_name: &str) {
         self.target(area, id, accessible_name, Role::Button);
+    }
+
+    pub fn document(&mut self, area: Rect, id: u64, visible: &str) {
+        self.target(area, id, visible, Role::Document);
     }
 
     pub fn label(&mut self, area: Rect, text: &str) {
