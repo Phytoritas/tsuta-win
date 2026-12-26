@@ -40,10 +40,5 @@ pub fn inspect(archive: &Path) -> Result<Contents, Failure> {
     })
 }
 
-/// Threads for packing and unpacking.
-fn threads() -> usize {
-    std::thread::available_parallelism().map_or(4, usize::from)
-}
-
 #[cfg(test)]
 mod tests;

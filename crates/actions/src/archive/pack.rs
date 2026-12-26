@@ -497,7 +497,7 @@ fn pack(job: &mut Job, sources: Vec<PathBuf>, archive: &Path) -> Result<()> {
     };
     let tasks = tasks(&items);
     let broken = AtomicBool::new(false);
-    let threads = super::threads();
+    let threads = line::threads(tasks.len(), job.status.bytes_total);
     line::run(
         line::Size {
             count: tasks.len(),

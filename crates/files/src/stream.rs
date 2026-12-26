@@ -42,16 +42,27 @@ struct Cursor {
 
 impl Cursor {
     fn read(&mut self, file: &File, len: u64, bytes: &mut [u8]) -> std::io::Result<usize> {
-        const BLOCK: u64 = 64 * 1024;
+        const BLOCK: u64 = 48 * 1024;
         const SMALL: usize = 8 * 1024;
         if bytes.len() >= SMALL {
             return file.seek_read(bytes, self.offset);
         }
         let end = self.offset + bytes.len() as u64;
         if self.offset < self.base || end > self.base + self.block.len() as u64 {
-            self.base = self.offset / BLOCK * BLOCK;
-            // A row that straddles a block boundary still fits in one read.
-            let size = (len - self.base).min(BLOCK + SMALL as u64);
+            // Start with the header only. After that, prefetch in the direction
+            // in which the decoder moves, ending the block on a whole scanline.
+            let row = bytes.len() as u64;
+            let span = if self.block.is_empty() && row <= 512 {
+                4096
+            } else {
+                BLOCK / row * row
+            };
+            self.base = if self.offset < self.base {
+                end.saturating_sub(span)
+            } else {
+                self.offset
+            };
+            let size = (len - self.base).min(span);
             self.block.resize(size as usize, 0);
             let got = file
                 .seek_read(&mut self.block, self.base)
