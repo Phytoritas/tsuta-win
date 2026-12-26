@@ -1378,9 +1378,7 @@ pub fn own_menu(state: &State) -> Menu {
         let wallpaper = state.settings.wallpaper;
         items.push(Entry::new(words::with_windows(), None, Command::StartWithWindows(!starts)).ticked(starts).apart());
         items.push(Entry::new(words::takeover(), Some(Icon::Windows), Command::Open(Screen::Takeover, Part::Usual)));
-        let desktop =
-            std::env::args_os().nth(1).is_some_and(|arg| arg == "--shell" || arg == "--shell-live" || arg == "--shell-recover");
-        if !desktop {
+        if !tsuta_shell::desktop::active() {
             items.push(Entry::new(words::instead(), None, Command::Instead(!instead)).ticked(instead));
         }
         if instead {

@@ -153,9 +153,7 @@ impl Keeper {
     }
 
     fn read(&mut self) {
-        use tsuta_takeover::{Part, Tool};
-        let tasks =
-            tsuta_takeover::state().is_ok_and(|state| state.enabled(Part::Tool(Tool::Tasks)));
+        let tasks = tsuta_takeover::tool_enabled(tsuta_takeover::Tool::Tasks);
         TASKS.store(tasks, Ordering::Release);
         let mut take = Take {
             start: self.mode == Mode::Instead || crate::desktop::active(),

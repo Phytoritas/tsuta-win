@@ -1306,7 +1306,9 @@ impl Engines {
             let post = self.post.clone();
             // Never reopen a saved all-drives index after the user has turned the reader off.
             let file = self.home.join(if tables { "index-tables.bin" } else { "index.bin" });
-            let sources: Vec<Box<dyn tsuta_index::Source>> = vec![Box::new(Folders::of_user()), Box::new(Apps)];
+            tsuta_index::set_contents(trellis_files::content_reader);
+            let folders = if tables { Folders::with_tables() } else { Folders::of_user() };
+            let sources: Vec<Box<dyn tsuta_index::Source>> = vec![Box::new(folders), Box::new(Apps)];
             let report = move |event| post.put(News::Index(event));
             self.finder = Finder::start(&file, sources, deeds::commands(), report).ok();
         }

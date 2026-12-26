@@ -7,6 +7,7 @@ use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
 use windows::core::{HSTRING, w};
 
+mod admin;
 pub mod frame;
 
 type Opening = Result<Option<Box<dyn frame::Tool>>, String>;
@@ -17,15 +18,19 @@ macro_rules! tools {
         fn open(tool: Tool, args: &[OsString]) -> Opening {
             match tool {
                 $(Tool::$tool => $module::open(args),)+
-                _ => Err(frame::tr("도구를 열 수 없어요.","This tool is unavailable.").to_owned()),
             }
         }
     }
 }
 
 tools! {
-    Calculator => calculator,
     Notepad => notepad,
+    Registry => registry,
+    Tasks => tasks,
+    Calculator => calculator,
+    Events => events,
+    Devices => devices,
+    Disks => disks,
     Player => player,
 }
 
