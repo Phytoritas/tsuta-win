@@ -2697,6 +2697,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tsuta-takeover"
+version = "0.2.2"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "tsuta-trellis"
 version = "0.2.2"
 dependencies = [
