@@ -394,12 +394,16 @@ struct Watched {
 
 impl Watched {
     fn start(file: &Path, root: &Path) -> Watched {
-        let (sender, events) = channel();
         let folders = Folders::new(vec![Root::new(root, &[], 0)], Rules::default());
+        Self::with(file, vec![Box::new(folders)])
+    }
+
+    fn with(file: &Path, sources: Vec<Box<dyn Source>>) -> Watched {
+        let (sender, events) = channel();
         let report = move |event| {
             let _ = sender.send(event);
         };
-        let finder = Finder::start(file, vec![Box::new(folders)], Commands::default(), report);
+        let finder = Finder::start(file, sources, Commands::default(), report);
         Watched {
             finder: finder.expect("threads"),
             events,
@@ -455,6 +459,73 @@ fn write(path: impl AsRef<Path>) {
     fs::write(path, "tomato").expect("a file");
 }
 
+#[test]
+fn a_folder_search_uses_the_shared_index() {
+    struct Shared(Root);
+    impl Source for Shared {
+        fn serves_folders(&self) -> bool {
+            true
+        }
+        fn run(self: Box<Self>, desk: Desk) {
+            desk.signals
+                .tables
+                .store(true, std::sync::atomic::Ordering::Release);
+            desk.deliver(Delivery::Roots(vec![self.0]));
+            desk.deliver(Delivery::End);
+        }
+    }
+    let dir = Folder::new("trellis");
+    let path = dir.path().join("data");
+    let marker = path.join("a").join("온실 day.txt");
+    write(&marker);
+    write(path.join("b").join("온실 night.txt"));
+    let drive = path.ancestors().last().unwrap();
+    let ready = Shared(Root::new(drive, &[], 5));
+    let source = Folders::new(vec![Root::new(&path, &[], 0)], Rules::default());
+    let watched = Watched::with(
+        &dir.path().join("index"),
+        vec![Box::new(ready), Box::new(source)],
+    );
+    watched.settled();
+    let mut hits = Vec::new();
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        hits.clear();
+        match crate::below(
+            &path,
+            "DAY 온실",
+            false,
+            || true,
+            |paths| hits.extend(paths),
+        ) {
+            Ok(count) => {
+                assert_eq!(count, 3);
+                break;
+            }
+            Err(e) => {
+                assert!(Instant::now() < end, "no folder response: {e}");
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+    }
+    assert_eq!(hits, [marker]);
+}
+
+#[test]
+fn content_is_searched_only_for_an_explicit_prefix() {
+    let dir = Folder::new("inside");
+    let path = dir.path().join("data");
+    let marker = path.join("a.txt");
+    write(&marker);
+    let watched = Watched::start(&dir.path().join("index"), &path);
+    watched.settled();
+    watched.expect("tomato", 0);
+    for query in ["text: Tomato", "내용:tomato"] {
+        assert_eq!(watched.expect(query, 1).hits[0].path, marker);
+    }
+    watched.expect("a.txt", 1);
+}
+
 fn hold_directory(path: &Path) -> fs::File {
     use std::os::windows::fs::OpenOptionsExt;
     use windows::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
@@ -494,6 +565,7 @@ fn a_wider_catch_up_still_owes_the_nested_root() {
     let outer = wide("C:\\field");
     let inner = wide("C:\\field\\shed\\tools");
     let plan = Plan {
+        profiles: None,
         roots: vec![outer.clone(), inner.clone()],
         rules: Rules::default(),
     };
@@ -1129,6 +1201,7 @@ fn a_closed_first_pass_resumes_only_roots_that_finished() {
         })
         .collect();
     let plan = Plan {
+        profiles: None,
         roots: roots
             .iter()
             .map(|root| root.path.as_os_str().encode_wide().collect())

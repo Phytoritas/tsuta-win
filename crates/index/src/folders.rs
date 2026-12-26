@@ -23,6 +23,8 @@ use windows::{
 pub struct Folders {
     roots: Option<Vec<Root>>,
     rules: Rules,
+    tables: bool,
+    profiles: Option<crate::profiles::Profiles>,
 }
 
 pub(crate) fn known_folder(id: &GUID) -> Option<PathBuf> {
@@ -39,6 +41,8 @@ impl Folders {
         Folders {
             roots: Some(roots),
             rules,
+            tables: false,
+            profiles: None,
         }
     }
 
@@ -47,6 +51,55 @@ impl Folders {
         Folders {
             roots: None,
             rules: Rules::default(),
+            tables: false,
+            profiles: None,
+        }
+    }
+
+    /// Include every local drive while the owner's reader is available.
+    pub fn with_tables() -> Folders {
+        Folders {
+            tables: true,
+            ..Self::of_user()
+        }
+    }
+
+    fn prepare(&mut self) {
+        if self.roots.is_some() {
+            return;
+        }
+        let mut places = Self::user_roots();
+        if self.tables {
+            let start = std::time::Instant::now();
+            loop {
+                self.profiles = crate::tables::drives(&mut places);
+                if self.profiles.is_some() || start.elapsed() > std::time::Duration::from_secs(5) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(125));
+            }
+            if self.profiles.is_some() {
+                self.rules = Rules {
+                    skip: Vec::new(),
+                    skip_dots: false,
+                };
+            }
+        }
+        self.roots = Some(places);
+    }
+
+    fn plan(&mut self) -> Plan {
+        self.prepare();
+        let roots = self
+            .roots
+            .iter()
+            .flatten()
+            .map(|root| root.path.as_os_str().encode_wide().collect())
+            .collect();
+        Plan {
+            roots,
+            rules: self.rules.clone(),
+            profiles: self.profiles.take(),
         }
     }
 
@@ -98,33 +151,50 @@ impl Root {
 }
 
 impl Source for Folders {
-    fn run(self: Box<Self>, desk: Desk) {
+    fn serves_folders(&self) -> bool {
+        self.tables
+    }
+
+    fn accepts_drives(&mut self, bookmark: Option<&[u8]>) -> bool {
+        if !self.tables {
+            return false;
+        }
+        let plan = self.plan();
+        let accepted = plan.profiles.is_some()
+            && bookmark
+                .and_then(|bytes| {
+                    crate::owed::Owed::read(
+                        &plan,
+                        bytes.strip_prefix(crate::journal::PARTIAL).unwrap_or(bytes),
+                    )
+                })
+                .is_some();
+        self.profiles = plan.profiles;
+        accepted
+    }
+
+    fn run(mut self: Box<Self>, desk: Desk) {
         let Ok(port) = Port::new() else { return };
         let bell = port.clone();
         desk.on_ring(move || bell.ring());
-        let places = self.roots.unwrap_or_else(Folders::user_roots);
-        let roots = places
-            .iter()
-            .map(|root| root.path.as_os_str().encode_wide().collect())
-            .collect();
-        if desk.deliver(Delivery::Roots(places)) {
-            Follower::new(
-                Plan {
-                    roots,
-                    rules: self.rules,
-                },
-                desk,
-                port,
-            )
-            .follow();
+        let plan = self.plan();
+        if plan.profiles.is_some() {
+            desk.signals
+                .tables
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        if desk.deliver(Delivery::Roots(self.roots.take().unwrap_or_default())) {
+            Follower::new(plan, desk, port).follow();
         }
     }
 }
 
 /// Which folders belong to the source.
+#[derive(Clone)]
 pub(crate) struct Plan {
     pub roots: Vec<Wide>,
     pub rules: Rules,
+    pub profiles: Option<crate::profiles::Profiles>,
 }
 
 impl Plan {
@@ -141,6 +211,13 @@ impl Plan {
 
     /// Whether a folder is kept, as far as names tell.
     pub fn holds(&self, folder: &[u16]) -> bool {
+        if self
+            .profiles
+            .as_ref()
+            .is_some_and(|profiles| !profiles.allows(folder))
+        {
+            return false;
+        }
         self.root_of(folder).is_some_and(|root| {
             let below = &folder[self.roots[root].len()..];
             !below
@@ -158,7 +235,17 @@ impl Plan {
             .unwrap_or(0)
             .max(watched.len());
         // What lies in another root is seen by the watch of that root.
-        !self.holds(&path[..end]) || self.root_of(&path[..end]) != self.root_of(watched)
+        let parent = if end == 2 && path.get(2) == Some(&92) {
+            &path[..3]
+        } else {
+            &path[..end]
+        };
+        !self.holds(parent)
+            || self.root_of(parent) != self.root_of(watched)
+            || self
+                .profiles
+                .as_ref()
+                .is_some_and(|profiles| !profiles.allows(path))
     }
 
     /// Stands for the roots and rules in a bookmark.
@@ -172,6 +259,12 @@ impl Plan {
         for skip in &self.rules.skip {
             skip.bytes().for_each(|byte| add(byte.into()));
             add(0);
+        }
+        if let Some(profiles) = &self.profiles {
+            add(0xff);
+            for unit in profiles.scope() {
+                add(unit.into());
+            }
         }
         add(self.rules.skip_dots.into());
         number

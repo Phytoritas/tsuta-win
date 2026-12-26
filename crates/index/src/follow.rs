@@ -358,6 +358,9 @@ impl Follower {
                 for root in std::mem::take(&mut self.lost) {
                     self.begin(root);
                 }
+                if wake == Wake::Return && self.plan.profiles.is_some() && !self.desk.closed() {
+                    self.mounted();
+                }
                 self.desk.tell_missing(!self.lost.is_empty());
                 if wake == Wake::Bell && !self.desk.closed() {
                     self.settle();
@@ -403,6 +406,29 @@ impl Follower {
             .iter()
             .filter_map(|drive| journal::now(drive))
             .collect()
+    }
+
+    fn mounted(&mut self) {
+        use std::os::windows::ffi::OsStrExt;
+        let mut places = Vec::new();
+        crate::tables::mounted(&mut places);
+        for place in places {
+            let path: Wide = place.path.as_os_str().encode_wide().collect();
+            if self.plan.is_root(&path) {
+                continue;
+            }
+            if !self.desk.deliver(Delivery::Mounted(place)) {
+                return;
+            }
+            let number = self.plan.roots.len();
+            if !self.drives.contains(&path) {
+                self.drives.push(path.clone());
+            }
+            Arc::make_mut(&mut self.plan).roots.push(path);
+            self.known.push(true);
+            self.changed = true;
+            self.begin(number);
+        }
     }
 
     /// Whether everything that is known to have changed was delivered.
@@ -454,6 +480,13 @@ impl Follower {
     /// Watches a root and has it read.
     fn begin(&mut self, number: usize) {
         let root = self.plan.roots[number].clone();
+        if self.plan.profiles.is_some()
+            && matches!(root.as_slice(), [_, 58, 92])
+            && !crate::tables::local(&root)
+        {
+            self.lose(number);
+            return;
+        }
         self.unwatch(number);
         let mut below = Vec::new();
         let mut skipped = false;
@@ -480,7 +513,7 @@ impl Follower {
         }
         // The user folder holds AppData, where something is written all the time. Watching its other
         // folders one by one lets that pass without waking anybody.
-        let apart = skipped && below.len() < WATCHES;
+        let apart = self.plan.profiles.is_none() && skipped && below.len() < WATCHES;
         let key = self.watch(&root, if apart { Reach::Here } else { Reach::Below });
         if key.is_none() {
             if watch::is_missing(&root) {
@@ -696,14 +729,26 @@ impl Follower {
             }
             let rules = &self.plan.rules;
             let found = disk::look_at(&path, |seen| {
-                let kept = !seen.hidden && !(seen.details.folder && rules.skips(seen.name));
+                let kept = if self.plan.profiles.is_some() {
+                    self.plan.holds(&path)
+                } else {
+                    !seen.hidden && !(seen.details.folder && rules.skips(seen.name))
+                };
                 // The name on the disk has the right capitals.
                 let folder = path.iter().rposition(|&unit| unit == 92).unwrap_or(0);
-                kept.then(|| (join(&path[..folder], seen.name), seen.details, seen.away))
+                kept.then(|| {
+                    (
+                        join(&path[..folder], seen.name),
+                        seen.details,
+                        seen.hidden,
+                        seen.away,
+                    )
+                })
             });
             match found {
-                Ok(Some(Some((path, details, away)))) => {
-                    self.desk.deliver(Delivery::Put(path_buf(&path), details));
+                Ok(Some(Some((path, details, hidden, away)))) => {
+                    self.desk
+                        .deliver(Delivery::Tracked(path_buf(&path), details, hidden, away));
                     if details.folder && added && !away {
                         self.watch_beside(&path);
                         want(&self.plan, &mut self.wanted.whole, path);
@@ -813,6 +858,7 @@ mod tests {
             bookmark: None,
         };
         let plan = Plan {
+            profiles: None,
             roots: vec!["C:\\field".encode_utf16().collect()],
             rules: Rules::default(),
         };

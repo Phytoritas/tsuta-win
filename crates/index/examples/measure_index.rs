@@ -1,5 +1,6 @@
 //! Measures the index over artificial names, or read-only over the real user folder with --user.
 //! The second prints counts and times and never a name.
+//! Use --entries 1000000, 3000000 or 10000000 for larger artificial file tables.
 //! Set TSUTA_INDEX_IDLE_SECONDS for a longer sample when one processor tick matters.
 use std::{
     path::PathBuf,
@@ -12,7 +13,16 @@ use windows::Win32::System::{
     Threading::{GetCurrentProcess, GetProcessTimes},
 };
 
-const ENTRIES: usize = 200_000;
+fn entries() -> usize {
+    let mut args = std::env::args();
+    if args.any(|arg| arg == "--entries") {
+        args.next()
+            .and_then(|value| value.parse().ok())
+            .expect("--entries COUNT")
+    } else {
+        200_000
+    }
+}
 const KOREAN: [&str; 48] = [
     "온실",
     "사진",
@@ -154,16 +164,22 @@ impl Source for Artificial {
     fn run(self: Box<Self>, desk: Desk) {
         let root = PathBuf::from("C:\\Artificial");
         desk.deliver(Delivery::Roots(vec![Root::new(&root, &[], 0)]));
+        // No changes on this synthetic volume since it was written.
+        if !desk.is_fresh() {
+            desk.deliver(Delivery::End);
+            return;
+        }
         desk.deliver(Delivery::Begin(vec![root.clone()]));
         let mut random = Random(1);
         let mut folders = vec![root];
         let mut made = 0;
         let mut next = 0;
-        while made < ENTRIES {
+        let count = entries();
+        while made < count {
             let folder = folders[next].clone();
             next += 1;
             let mut listing = Listing::default();
-            for number in 0..(5 + random.below(40)).min(ENTRIES - made) {
+            for number in 0..(5 + random.below(40)).min(count - made) {
                 // Numbers keep the names of one folder apart.
                 let name = format!("{}{number}", random.name());
                 let is_folder = number < 3 || random.below(12) == 0;
@@ -397,7 +413,14 @@ fn main() {
         again(&PathBuf::from(&arguments[at + 1]), user);
         return;
     }
-    let folder = std::env::temp_dir().join(format!("tsuta-measure-index-{}", std::process::id()));
+    // An interrupted run may have left a table under a reused process ID.
+    let run = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let folder =
+        std::env::temp_dir().join(format!("tsuta-measure-index-{}-{run}", std::process::id()));
+    std::fs::create_dir(&folder).expect("a new measurement folder");
     let file = folder.join("index");
     let begin = Instant::now();
     let (finder, _events, _) = start(&file, user);
@@ -427,6 +450,8 @@ fn main() {
     let mut next = std::process::Command::new(program);
     if user {
         next.arg("--user");
+    } else {
+        next.arg("--entries").arg(entries().to_string());
     }
     let done = next.arg("--again").arg(&file).status();
     let _ = std::fs::remove_dir_all(folder);
@@ -452,6 +477,9 @@ fn again(file: &std::path::Path, user: bool) {
     );
     let state = finder.state();
     println!("after catching up      {} entries", state.entries);
+    if !user {
+        assert_eq!(state.entries, entries() + 1, "entries plus the root");
+    }
     println!(
         "index memory           names {:.2} MB, the rest {:.2} MB",
         megabytes(state.memory.names),

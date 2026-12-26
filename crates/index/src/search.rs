@@ -9,7 +9,7 @@ use crate::{
 };
 use std::{
     cmp::Reverse,
-    collections::BinaryHeap,
+    collections::{BinaryHeap, VecDeque},
     ffi::OsString,
     ops::Range,
     os::windows::ffi::OsStringExt,
@@ -20,8 +20,8 @@ use std::{
     },
 };
 
-/// More words than this say nothing new.
-const WORDS: usize = 12;
+/// Bits left for words after the two flags and an optional time word.
+const WORDS: usize = 13;
 /// Entries that one thread takes at a time.
 const STEP: usize = 4096;
 /// Smaller indexes are searched faster than a helper wakes up.
@@ -63,12 +63,35 @@ pub struct Hit {
     pub points: u32,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Found {
     /// Entries with their points, best first.
     pub best: Vec<(u32, u32)>,
     pub total: usize,
     pub kinds: Kinds,
+}
+
+/// A backspace or an IME edit often asks for the preceding line again.
+/// Keep numbers, not paths. The shelf invalidates them on every write.
+struct Previous {
+    question: Question,
+    near: Option<u32>,
+    from: u32,
+    until: u32,
+    found: Found,
+}
+
+/// Points and when they next decrease. Only a change among the winners
+/// can change their order or let an omitted result overtake them.
+fn freshness(now: u32, time: u32) -> (u32, u32) {
+    match now.saturating_sub(time) {
+        _ if time == 0 => (0, u32::MAX),
+        0..86_400 => (60, time.saturating_add(86_400)),
+        86_400..604_800 => (45, time.saturating_add(604_800)),
+        604_800..2_592_000 => (30, time.saturating_add(2_592_000)),
+        2_592_000..31_536_000 => (10, time.saturating_add(31_536_000)),
+        _ => (0, u32::MAX),
+    }
 }
 
 /// Shows the numbers of a range that pass a quick test. Taking every number down and moving on only
@@ -103,6 +126,8 @@ struct Part {
     best: BinaryHeap<Reverse<Key>>,
     total: usize,
     kinds: u32,
+    /// Consecutive candidates are usually siblings.
+    previous_folder: Option<(u32, u16)>,
 }
 
 impl Part {
@@ -124,6 +149,8 @@ impl Part {
 #[derive(Default)]
 pub(crate) struct Search {
     words: Vec<Word>,
+    /// Rare long questions follow the parent links for the rest.
+    extra: Vec<Word>,
     all: u16,
     kinds: u32,
     /// With those that a namesake may have.
@@ -135,7 +162,10 @@ pub(crate) struct Search {
     in_folder: bool,
     limit: usize,
     now: u32,
-    /// What each folder and those around it hold of the question.
+    version: Option<usize>,
+    previous: VecDeque<Previous>,
+    folders: Mutex<VecDeque<(String, Option<String>)>>,
+    /// What each folder holds of the question, before following parents.
     carried: Vec<u16>,
     /// Comes with the first index that is large enough to share.
     crew: Option<Crew>,
@@ -144,6 +174,26 @@ pub(crate) struct Search {
 }
 
 impl Search {
+    /// Release the scratch space. The helpers sleep on a condition variable
+    /// and can answer the first key without creating threads again.
+    pub fn rest(&mut self) {
+        *self = Self {
+            crew: self.crew.take(),
+            ..Self::default()
+        };
+    }
+
+    pub fn on_version(&mut self, version: usize) {
+        if self.version != Some(version) {
+            self.previous.clear();
+            self.folders
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
+            self.version = Some(version);
+        }
+    }
+
     /// None when it was called off.
     pub fn run(
         &mut self,
@@ -155,10 +205,20 @@ impl Search {
     ) -> Option<Found> {
         if self.crew.is_none() && index.len() > SHARED {
             let cores = std::thread::available_parallelism().map_or(1, usize::from);
-            self.crew = Some(Crew::new((cores / 2).clamp(1, 8) - 1));
+            self.crew = Some(Crew::new(cores.saturating_sub(1)));
         }
         self.prepare(question, now);
-        self.carry(index, near, question);
+        if let Some(previous) = self.previous.iter().rev().find(|past| {
+            (past.from..past.until).contains(&self.now)
+                && past.near == near
+                && past.question == *question
+        }) {
+            return live().then(|| previous.found.clone());
+        }
+        self.carry(index, near, question, live);
+        if !live() {
+            return None;
+        }
         let count = index.len();
         let crew = if count > SHARED { &self.crew } else { &None };
         let next = AtomicUsize::new(0);
@@ -196,13 +256,38 @@ impl Search {
             .into_iter()
             .map(|(points, _, Reverse(id))| (id, points))
             .collect();
+        if self.version.is_some()
+            && found.best.len() <= 256
+            && question.words.len() <= WORDS
+            && question.words.iter().all(|word| word.len() <= 256)
+        {
+            let until = found
+                .best
+                .iter()
+                .map(|&(id, _)| freshness(self.now, index.time[id as usize]).1)
+                .min()
+                .unwrap_or(u32::MAX);
+            if self.previous.len() == 128 {
+                self.previous.pop_front();
+            }
+            self.previous.push_back(Previous {
+                question: question.clone(),
+                near,
+                from: self.now,
+                until,
+                found: found.clone(),
+            });
+        }
         Some(found)
     }
 
     fn prepare(&mut self, question: &Question, now: i64) {
         self.words = question.words.iter().map(|word| Word::new(word)).collect();
         self.words.retain(|word| !word.is_empty());
-        self.words.truncate(WORDS);
+        self.extra.clear();
+        if self.words.len() > WORDS {
+            self.extra.extend(self.words.drain(WORDS..));
+        }
         self.time_bit = 0;
         let seconds = |time: i64| time.clamp(0, i64::from(u32::MAX)) as u32;
         self.time = question
@@ -234,9 +319,15 @@ impl Search {
         self.now = seconds(now);
     }
 
-    fn carry(&mut self, index: &Index, near: Option<u32>, question: &Question) {
-        self.carried.clear();
+    fn carry(
+        &mut self,
+        index: &Index,
+        near: Option<u32>,
+        question: &Question,
+        live: &(dyn Fn() -> bool + Sync),
+    ) {
         if self.words.len() < 2 && !self.in_folder && near.is_none() {
+            self.carried.clear();
             return;
         }
         let folder = question.folder.as_deref().map(|folder| {
@@ -244,6 +335,9 @@ impl Search {
             (matching::signature(&keys), keys)
         });
         self.carried.resize(index.len(), 0);
+        let need = folder
+            .as_ref()
+            .map(|(_, keys)| crate::sieve::Need::plain(keys));
         let words = &self.words;
         let own = |id: usize| {
             let bits = index.bits[id];
@@ -267,29 +361,81 @@ impl Search {
             &None
         };
         let steps = Mutex::new(self.carried.chunks_mut(STEP).enumerate());
+        #[cfg(test)]
+        let reference = self.reference;
         share(crew, &|| {
-            loop {
+            while live() {
                 let step = steps.lock().unwrap_or_else(PoisonError::into_inner).next();
                 let Some((number, carried)) = step else {
                     return;
                 };
                 let first = number * STEP;
-                index.each_folder(first..first + carried.len(), |id| {
-                    carried[id - first] = own(id)
-                });
+                carried.fill(0);
+                #[cfg(test)]
+                if reference {
+                    for (offset, holds) in carried.iter_mut().enumerate() {
+                        let id = first + offset;
+                        if index.kind_number(id) == Kind::Folder as u8 {
+                            *holds = own(id);
+                        }
+                    }
+                    continue;
+                }
+                index.candidates(
+                    first..first + carried.len(),
+                    words,
+                    need.as_ref(),
+                    true,
+                    |id| carried[id - first] = own(id),
+                );
             }
         });
-        let carried = &mut self.carried;
-        index.each_folder(0..index.len(), |id| {
-            if let Some(&around) = carried.get(index.parent[id] as usize) {
-                carried[id] |= around;
+        if let Some(id) = near {
+            self.carried[id as usize] |= NEAR;
+        }
+        #[cfg(test)]
+        if self.reference {
+            // Independent parent-first pass for comparison with the sparse walk.
+            for id in 0..index.len() {
+                if index.kind_number(id) == Kind::Folder as u8
+                    && let Some(&around) = self.carried.get(index.parent[id] as usize)
+                {
+                    self.carried[id] |= around;
+                }
             }
-        });
+        }
+    }
+
+    /// Follow the ancestors of candidates only. A serial pass through every
+    /// folder costs more than the rest of a rare multi-word search.
+    #[inline]
+    fn around(&self, index: &Index, parent: u32, part: &mut Part) -> u16 {
+        if self.carried.is_empty() || parent == NONE {
+            return 0;
+        }
+        #[cfg(test)]
+        if self.reference {
+            return self.carried[parent as usize];
+        }
+        let mut id = parent;
+        let mut holds = 0;
+        while id != NONE {
+            if let Some((previous, known)) = part.previous_folder
+                && previous == id
+            {
+                holds |= known;
+                break;
+            }
+            holds |= self.carried[id as usize];
+            id = index.parent[id as usize];
+        }
+        part.previous_folder = Some((parent, holds));
+        holds
     }
 
     fn look(&self, index: &Index, range: Range<usize>, part: &mut Part) {
-        // A one-key question has to visit every name, including on the first keystroke.
-        // With no other filters, the other tests in judge are already known.
+        // Each word may be satisfied by an ancestor except for the last
+        // remaining word. Take the union here and score exact matches below.
         #[cfg(test)]
         let original = self.reference;
         #[cfg(not(test))]
@@ -301,11 +447,8 @@ impl Search {
             && let [word] = &self.words[..]
             && let Some(key) = word.literal()
         {
-            for id in range {
+            index.candidates(range, &self.words, None, false, |id| {
                 let kind = index.kind_number(id);
-                if !index.exists(id as u32) {
-                    continue;
-                }
                 let fit = index.name(id).literal_score(key);
                 if fit != 0 {
                     let points = self.weigh(index, id, kind, index.parent[id], 0, fit);
@@ -315,12 +458,20 @@ impl Search {
                         kind,
                     );
                 }
-            }
+            });
             return;
         }
         let fits = |id: usize| self.kinds_shown >> index.kind_number(id) & 1 == 1;
         let bits = &index.bits[..];
         let judge = |id: usize| self.judge(index, id, part);
+        if !original && !self.words.is_empty() && self.time_bit == 0 && self.extra.is_empty() {
+            index.candidates(range, &self.words, None, false, |id| {
+                if fits(id) {
+                    self.judge(index, id, part);
+                }
+            });
+            return;
+        }
         match &self.words[..] {
             [] => match &self.time {
                 Some(time) => sift(range, |id| time.contains(&index.time[id]) & fits(id), judge),
@@ -357,7 +508,7 @@ impl Search {
             return;
         }
         let parent = index.parent[id];
-        let holds = self.carried.get(parent as usize).map_or(0, |&holds| holds);
+        let holds = self.around(index, parent, part);
         if self.in_folder && holds & IN_FOLDER == 0 {
             return;
         }
@@ -423,7 +574,31 @@ impl Search {
                 return None;
             }
         }
-        own.then(|| sum / self.words.len() as u32)
+        if self.extra.is_empty() {
+            return own.then(|| sum / self.words.len() as u32);
+        }
+        let mut sum = u64::from(sum);
+        for word in &self.extra {
+            let score = word.score(bits, name);
+            if score != 0 {
+                own = true;
+                sum += u64::from(score);
+                continue;
+            }
+            let mut parent = index.parent[id];
+            loop {
+                if parent == NONE {
+                    return None;
+                }
+                let at = parent as usize;
+                if word.score(index.bits[at], index.name(at)) != 0 {
+                    sum += 150;
+                    break;
+                }
+                parent = index.parent[at];
+            }
+        }
+        own.then(|| (sum / (self.words.len() + self.extra.len()) as u64) as u32)
     }
 
     #[inline]
@@ -433,14 +608,7 @@ impl Search {
             0, 90, 350, 25, 25, 15, 45, 45, 30, 45, 45, 45, 15, 5, 15, 20, 25, 0,
         ];
         let time = index.time[id];
-        let fresh = match self.now.saturating_sub(time) {
-            _ if time == 0 => 0,
-            0..86_400 => 60,
-            86_400..604_800 => 45,
-            604_800..2_592_000 => 30,
-            2_592_000..31_536_000 => 10,
-            _ => 0,
-        };
+        let fresh = freshness(self.now, time).0;
         let is_app = kind == Kind::App as u8;
         let far = if parent == NONE || is_app {
             0
@@ -452,43 +620,73 @@ impl Search {
         // 200 keeps the distance from pushing a weak match below zero.
         200 + fit + KINDS[usize::from(kind)] + fresh + near + used - far
     }
-}
-
-impl Index {
-    /// Shows every folder of a range, those around others first.
-    fn each_folder(&self, range: Range<usize>, show: impl FnMut(usize)) {
-        sift(range, |id| self.kind_number(id) == Kind::Folder as u8, show);
-    }
-
     /// The name of the folder that a word calls, whole or up to a gap in it.
-    pub(crate) fn folder_called(&self, word: &str) -> Option<String> {
+    pub(crate) fn folder_called(
+        &self,
+        index: &Index,
+        word: &str,
+        live: &(dyn Fn() -> bool + Sync),
+    ) -> Option<String> {
+        let mut recent = self.folders.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, known)) = recent.iter().rev().find(|(key, _)| key == word) {
+            return known.clone();
+        }
         let called = keys::keys_of(word);
         if called.len() < 2 {
             return None;
         }
         let mask = matching::signature(&called);
-        let mut best: Option<(bool, Reverse<u32>, u32)> = None;
-        self.each_folder(0..self.len(), |id| {
-            if self.bits[id] & mask != mask {
-                return;
-            }
-            let name = self.name(id);
-            let whole = name.is_called(&called);
-            let rest = name
-                .keys()
-                .strip_prefix(&called[..])
-                .and_then(<[u8]>::first);
-            // Half a word would jump from folder to folder while it is typed.
-            if whole || rest.is_some_and(|&key| keys::is_gap(key)) {
-                let far = Reverse(self.distance(id as u32));
-                if best.is_none_or(|(known, near, _)| (whole, far) > (known, near)) {
-                    best = Some((whole, far, id as u32));
+        let need = crate::sieve::Need::plain(&called);
+        let next = AtomicUsize::new(0);
+        let best = Mutex::new(None);
+        share(&self.crew, &|| {
+            let mut local = None;
+            while live() {
+                let begin = next.fetch_add(STEP, Ordering::Relaxed);
+                if begin >= index.len() {
+                    break;
                 }
+                let range = begin..(begin + STEP).min(index.len());
+                index.candidates(range, &[], Some(&need), true, |id| {
+                    if index.bits[id] & mask != mask {
+                        return;
+                    }
+                    let name = index.name(id);
+                    let whole = name.is_called(&called);
+                    let rest = name
+                        .keys()
+                        .strip_prefix(&called[..])
+                        .and_then(<[u8]>::first);
+                    // Half a word would jump from folder to folder while it is typed.
+                    if whole || rest.is_some_and(|&key| keys::is_gap(key)) {
+                        let far = Reverse(index.distance(id as u32));
+                        local = local.max(Some((whole, far, Reverse(id as u32))));
+                    }
+                });
+            }
+            if local.is_some() {
+                let mut best = best.lock().unwrap_or_else(PoisonError::into_inner);
+                *best = (*best).max(local);
             }
         });
-        best.map(|(_, _, id)| String::from_utf16_lossy(&self.shown(id)))
+        if !live() {
+            return None;
+        }
+        let folder = best
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+            .map(|(_, _, Reverse(id))| String::from_utf16_lossy(&index.shown(id)));
+        if self.version.is_some() && word.len() <= 256 {
+            if recent.len() == 128 {
+                recent.pop_front();
+            }
+            recent.push_back((word.to_owned(), folder.clone()));
+        }
+        folder
     }
+}
 
+impl Index {
     pub(crate) fn hit(&self, id: u32, points: u32) -> Hit {
         let kind = self.kind(id);
         let at = id as usize;
@@ -514,12 +712,78 @@ mod tests {
     use crate::{Ask, Commands, finder::answer, local_now};
 
     #[test]
+    fn repeated_questions_expire_when_rank_or_contents_change() {
+        let mut index = Index::new();
+        let wide = |text: &str| text.encode_utf16().collect::<Vec<_>>();
+        let root = index.put_root(&["docs"], &wide(r"C:\docs"), 0);
+        let id = index.put(root, &wide("greenhouse.txt"), false, 1, 100).0;
+        let question = Question {
+            words: vec!["greenhouse".into()],
+            limit: 1,
+            ..Default::default()
+        };
+        let mut search = Search::default();
+        search.on_version(1);
+        let old = search
+            .run(&index, None, &question, 86_499, &|| true)
+            .unwrap();
+        let new = search
+            .run(&index, None, &question, 86_500, &|| true)
+            .unwrap();
+        assert_eq!(old.best[0].1 - new.best[0].1, 15);
+        assert!(
+            search
+                .run(&index, None, &question, 86_500, &|| false)
+                .is_none()
+        );
+        index.remove(id);
+        search.on_version(2);
+        assert_eq!(
+            search
+                .run(&index, None, &question, 86_500, &|| true)
+                .unwrap()
+                .total,
+            0
+        );
+    }
+
+    #[test]
+    fn words_beyond_the_folder_mask_still_count() {
+        let mut index = Index::new();
+        let wide = |name: &str| name.encode_utf16().collect::<Vec<_>>();
+        let root = index.put_root(&["samples"], &wide(r"C:\samples"), 0);
+        index.put(root, &wide("온실.txt"), false, 1, 1);
+        let mut search = Search::default();
+        let mut question = Question {
+            words: vec!["samples".into(); 25],
+            ..Default::default()
+        };
+        question.words.push("온실".into());
+        assert_eq!(
+            search
+                .run(&index, None, &question, 0, &|| true)
+                .unwrap()
+                .total,
+            1
+        );
+        question.words.push("바닷가".into());
+        assert_eq!(
+            search
+                .run(&index, None, &question, 0, &|| true)
+                .unwrap()
+                .total,
+            0
+        );
+    }
+
+    #[test]
     fn hundreds_of_lines_keep_the_same_answers_and_order() {
         let mut index = Index::new();
         let wide = |name: &str| name.encode_utf16().collect::<Vec<_>>();
         let root = index.put_root(&["문서", "Documents"], &wide(r"C:\Docs"), 0);
         let folders = [
-            "온실", "실험 1", "Photos", "자료", "한글", "a", "archive", "x",
+            "온실", "실험 1", "Photos", "자료", "한글", "a", "archive", "x", "Report", "바다",
+            "단풍", "사과", "장미", "열매", "종이", "봄",
         ];
         let names = [
             "가나다",

@@ -46,7 +46,7 @@ fn lead_pair(first: u8, second: u8) -> u64 {
 }
 
 /// Whether a syllable, or a consonant that stands alone, begins here.
-fn starts_unit(keys: &[u8], at: usize) -> bool {
+pub(crate) fn starts_unit(keys: &[u8], at: usize) -> bool {
     if !is_lead(keys[at]) {
         return false;
     }
@@ -87,6 +87,7 @@ pub(crate) struct Word {
     patterns: Vec<Pattern>,
     /// What each way asks of a signature. A way that is not there asks for everything.
     masks: [u64; 2],
+    pub(crate) need: crate::sieve::Need,
 }
 
 impl Word {
@@ -127,7 +128,19 @@ impl Word {
 
     fn from_patterns(patterns: Vec<Pattern>) -> Word {
         let mask = |way: usize| patterns.get(way).map_or(u64::MAX, |pattern| pattern.mask);
+        let mut need = crate::sieve::Need::default();
+        for pattern in &patterns {
+            if pattern.units.is_empty() {
+                need.spelling(&pattern.keys);
+            } else {
+                need.initials(pattern.units.iter().map(|unit| match unit {
+                    Unit::Lead(key) => Some(*key),
+                    Unit::Keys(_) => None,
+                }));
+            }
+        }
         Word {
+            need,
             masks: [mask(0), mask(1)],
             patterns,
         }

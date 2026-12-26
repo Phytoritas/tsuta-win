@@ -75,8 +75,6 @@ pub(crate) struct Seen<'a> {
 
 fn seen<'a>(name: &'a [u16], attributes: u32, tag: u32, size: u64, time: i64) -> Seen<'a> {
     let has = |flag: FILE_FLAGS_AND_ATTRIBUTES| attributes & flag.0 != 0;
-    // The bit tells links and junctions from the tags of cloud files.
-    let link = has(FILE_ATTRIBUTE_REPARSE_POINT) && tag & 0x2000_0000 != 0;
     Seen {
         name,
         details: Details {
@@ -85,11 +83,17 @@ fn seen<'a>(name: &'a [u16], attributes: u32, tag: u32, size: u64, time: i64) ->
             modified: seconds(time),
         },
         hidden: has(FILE_ATTRIBUTE_HIDDEN) || has(FILE_ATTRIBUTE_SYSTEM),
-        away: link
-            || has(FILE_ATTRIBUTE_OFFLINE)
-            || has(FILE_ATTRIBUTE_RECALL_ON_OPEN)
-            || has(FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS),
+        away: away(attributes, tag),
     }
+}
+
+pub(crate) fn away(attributes: u32, tag: u32) -> bool {
+    let has = |flag: FILE_FLAGS_AND_ATTRIBUTES| attributes & flag.0 != 0;
+    // The bit tells links and junctions from the tags of cloud files.
+    has(FILE_ATTRIBUTE_REPARSE_POINT) && tag & 0x2000_0000 != 0
+        || has(FILE_ATTRIBUTE_OFFLINE)
+        || has(FILE_ATTRIBUTE_RECALL_ON_OPEN)
+        || has(FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
 }
 
 /// Memory for one reader, aligned for the records of Windows.
@@ -129,9 +133,18 @@ pub(crate) fn read_folder(
     desk: &Desk,
     path: &[u16],
     buffer: &mut Buffer,
-    mut show: impl FnMut(Seen),
+    show: impl FnMut(Seen),
 ) -> windows::core::Result<()> {
     let folder = open_folder(path, FILE_FLAGS_AND_ATTRIBUTES(0))?;
+    read_handle(desk, &folder, buffer, show)
+}
+
+fn read_handle(
+    desk: &Desk,
+    folder: &Owned,
+    buffer: &mut Buffer,
+    mut show: impl FnMut(Seen),
+) -> windows::core::Result<()> {
     const NAME: usize = std::mem::offset_of!(FILE_FULL_DIR_INFO, FileName);
     let size = buffer.0.len() * 8;
     loop {
@@ -180,6 +193,31 @@ pub(crate) fn read_folder(
             at += info.NextEntryOffset as usize;
         }
     }
+}
+
+/// The unfiltered drive source, still under the calling user's token.
+pub(crate) fn all(
+    plan: &crate::folders::Plan,
+    desk: &Desk,
+    path: &[u16],
+    folder: &Owned,
+    buffer: &mut Buffer,
+) -> windows::core::Result<(Listing, Vec<Wide>)> {
+    let mut listing = Listing::default();
+    let mut below = Vec::new();
+    read_handle(desk, folder, buffer, |seen| {
+        if seen.details.folder {
+            let child = join(path, seen.name);
+            if !plan.holds(&child) || plan.is_root(&child) {
+                return;
+            }
+            if !seen.away {
+                below.push(child);
+            }
+        }
+        listing.record(seen.name, seen.details, seen.hidden, seen.away);
+    })?;
+    Ok((listing, below))
 }
 
 /// What there is at a path, from its folder. None when there is nothing.
@@ -301,7 +339,7 @@ pub(crate) fn list(
         if seen.details.folder && !seen.away {
             below.push(seen.name.to_vec());
         }
-        listing.push(seen.name, seen.details);
+        listing.record(seen.name, seen.details, seen.hidden, seen.away);
     })?;
     // A chosen root is read even if it has a cache marker.
     Ok(if marked && !root {

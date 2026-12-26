@@ -56,7 +56,7 @@ pub struct Answer {
     pub took: Duration,
     /// Entries that this search could see. A newer state can arrive in the same batch.
     pub entries: usize,
-    signals: std::sync::Weak<Signals>,
+    pub(crate) signals: std::sync::Weak<Signals>,
 }
 
 impl Answer {
@@ -138,18 +138,19 @@ fn midnight(date: Date) -> i64 {
     ticks / 10_000_000 - 11_644_473_600
 }
 
-struct Shared {
-    shelf: Shelf,
+pub(crate) struct Shared {
+    pub(crate) shelf: Shelf,
     commands: Commands,
-    signals: Arc<Signals>,
+    pub(crate) signals: Arc<Signals>,
     asked: Mutex<Option<(u64, Ask)>>,
     bell: Condvar,
-    newest: AtomicU64,
+    pub(crate) newest: AtomicU64,
+    pub(crate) contents: Mutex<Option<(u64, String, usize)>>,
     rests: AtomicBool,
-    reading: AtomicBool,
+    pub(crate) reading: AtomicBool,
     /// Uses and the wish to save, handed to the keeper without waiting.
     wishes: Mutex<Vec<Wish>>,
-    report: Report,
+    pub(crate) report: Report,
 }
 
 enum Wish {
@@ -180,6 +181,7 @@ impl Finder {
             asked: Mutex::new(None),
             bell: Condvar::new(),
             newest: AtomicU64::new(0),
+            contents: Mutex::default(),
             rests: AtomicBool::new(false),
             reading: AtomicBool::new(true),
             wishes: Mutex::default(),
@@ -188,6 +190,9 @@ impl Finder {
         // An answer may precede the first state event. Until the file is
         // loaded that answer, too, is from an incomplete index.
         shared.signals.building.store(true, Ordering::Release);
+        if sources.iter().any(|source| source.serves_folders()) {
+            crate::below::serve(&shared);
+        }
         let (sender, receiver) = sync_channel(16);
         let mut finder = Finder {
             shared: shared.clone(),
@@ -210,7 +215,19 @@ impl Finder {
     /// Looks for something new and forgets the question before. The answer comes as an event.
     pub fn ask(&self, ask: Ask) -> u64 {
         let mut asked = lock(&self.shared.asked);
+        let mut contents = lock(&self.shared.contents);
+        // Index changes prompt the bar to ask again. Those should not keep a
+        // long document search restarting at the first file on a busy disk.
+        if let Some((id, text, limit)) = contents.as_ref()
+            && self.shared.newest.load(Ordering::Acquire) == *id
+            && ask.text == *text
+            && ask.limit == *limit
+        {
+            return *id;
+        }
         let id = self.shared.newest.fetch_add(1, Ordering::AcqRel) + 1;
+        *contents = crate::inside::phrase(&ask.text).map(|_| (id, ask.text.clone(), ask.limit));
+        drop(contents);
         *asked = Some((id, ask));
         drop(asked);
         self.shared.bell.notify_one();
@@ -221,6 +238,7 @@ impl Finder {
     pub fn cancel(&self) {
         let mut asked = lock(&self.shared.asked);
         self.shared.newest.fetch_add(1, Ordering::AcqRel);
+        *lock(&self.shared.contents) = None;
         *asked = None;
     }
 
@@ -312,11 +330,31 @@ fn state(shared: &Shared) -> State {
 fn keep(
     shared: &Shared,
     file: PathBuf,
-    sources: Vec<Box<dyn Source>>,
+    mut sources: Vec<Box<dyn Source>>,
     sender: SyncSender<Message>,
     messages: &Receiver<Message>,
 ) {
     let mut loaded = saved::load(&file);
+    let drives = loaded.index.as_ref().is_some_and(|index| {
+        index
+            .roots()
+            .iter()
+            .any(|(_, root)| matches!(root.as_slice(), [_, 58, 92]))
+    });
+    if drives
+        && !sources.iter_mut().enumerate().any(|(number, source)| {
+            let bookmark = loaded
+                .bookmarks
+                .iter()
+                .find(|(id, _)| *id as usize == number)
+                .map(|(_, bytes)| bytes.as_slice());
+            source.accepts_drives(bookmark)
+        })
+    {
+        loaded.index = None;
+        loaded.place = None;
+        loaded.bookmarks.clear();
+    }
     // A bare marker is a memory checkpoint without any verified root.
     // After a crash, do not even briefly serve its unverified entries.
     if loaded
@@ -419,7 +457,7 @@ fn keep(
     keeper.save_if_changed();
 }
 
-fn answer_all(shared: &Shared) {
+fn answer_all(shared: &Arc<Shared>) {
     hurry();
     let mut search = Search::default();
     let mut last = String::new();
@@ -434,8 +472,7 @@ fn answer_all(shared: &Shared) {
                     break next;
                 }
                 if shared.rests.swap(false, Ordering::AcqRel) {
-                    // Its helpers end with it.
-                    search = Search::default();
+                    search.rest();
                     last.clear();
                     shared.shelf.read(Index::let_rest);
                 }
@@ -451,10 +488,15 @@ fn answer_all(shared: &Shared) {
             last.clone_from(&ask.text);
         }
         let live = || shared.newest.load(Ordering::Relaxed) == id;
+        if let Some(phrase) = crate::inside::phrase(&ask.text) {
+            crate::inside::start(shared, id, &ask, phrase);
+            continue;
+        }
         let begin = Instant::now();
-        let answer = shared
-            .shelf
-            .read(|index| answer(index, &mut search, &shared.commands, &ask, &live));
+        let answer = shared.shelf.read(|index| {
+            search.on_version(shared.shelf.version());
+            answer(index, &mut search, &shared.commands, &ask, &live)
+        });
         if let Some(mut answer) = answer
             && live()
         {
@@ -486,17 +528,23 @@ pub(crate) fn answer(
     ask: &Ask,
     live: &(dyn Fn() -> bool + Sync),
 ) -> Option<Answer> {
-    let folder = |word: &str| index.folder_called(word);
-    let reader = Reader {
-        now: ask.now,
-        folder: &folder,
-        commands,
+    let read = |search: &Search, plain| {
+        let reader = Reader {
+            now: ask.now,
+            folder: &|word| search.folder_called(index, word, live),
+            commands,
+        };
+        if plain == Plain::Nothing {
+            reader.read(&ask.text)
+        } else {
+            reader.read_as(&ask.text, plain)
+        }
     };
     let near = ask
         .near
         .as_ref()
         .and_then(|near| index.find_path(&near.as_os_str().encode_wide().collect::<Wide>()));
-    let mut run = |line: &Line| {
+    let run = |search: &mut Search, line: &Line| {
         let question = match (line.files(), &line.reading) {
             (Some(files), _) => question(files, ask.limit),
             (None, Reading::Empty) => Question {
@@ -508,16 +556,16 @@ pub(crate) fn answer(
         };
         search.run(index, near, &question, unix_now(), live)
     };
-    let mut line = reader.read(&ask.text);
-    let mut found = run(&line)?;
+    let mut line = read(search, Plain::Nothing);
+    let mut found = run(search, &line)?;
     if found.total == 0 && matches!(line.reading, Reading::Files(_)) {
         // Perhaps a word was only a name after all.
         for plain in [Plain::Folders, Plain::FoldersAndKinds, Plain::Everything] {
-            let other = reader.read_as(&ask.text, plain);
+            let other = read(search, plain);
             if other == line {
                 continue;
             }
-            let more = run(&other)?;
+            let more = run(search, &other)?;
             if more.total > 0 {
                 (line, found) = (other, more);
                 break;

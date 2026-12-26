@@ -299,6 +299,9 @@ impl Line {
 
 impl Reader<'_> {
     pub fn read(&self, text: &str) -> Line {
+        if let Some(phrase) = crate::inside::phrase(text) {
+            return crate::inside::meaning(phrase);
+        }
         self.read_as(text, Plain::Nothing)
     }
 
