@@ -130,7 +130,9 @@ fn kind(event: &Event) -> String {
         Event::Tray(_) => "Tray",
         Event::Received(_) => "Received",
         Event::Trellis(_) => "Trellis",
-        Event::Bars(_) | Event::Tidy(_) | Event::Day(_) | Event::Desk(_) => "Other",
+        Event::Bars(_) | Event::Tidy(_) | Event::Snap(_) | Event::Day(_) | Event::Desk(_) => {
+            "Other"
+        }
     };
     kind.into()
 }

@@ -283,6 +283,13 @@ impl Shell {
         self.bars.as_ref()
     }
 
+    /// Turn on only while our bar replaces the taskbar, outside a trial.
+    pub fn use_snap(&mut self, _on: bool) {}
+
+    pub fn snap(&self) -> Option<&crate::snap::Snap> {
+        None
+    }
+
     /// Restore the desktop before the program waits for colours and other settings.
     pub fn finish_bars(&mut self) {
         self.bars = None;

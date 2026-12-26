@@ -17,6 +17,7 @@ mod pump;
 pub mod run;
 mod services;
 pub mod session;
+pub mod snap;
 pub mod startup;
 mod store;
 pub mod system;
@@ -53,6 +54,7 @@ pub enum Event {
     Bars(bars::BarChange),
     Windows(windows::WindowChange),
     Tidy(tidy::TidyChange),
+    Snap(snap::SnapChange),
     Media(system::media::MediaChange),
     Sound(system::sound::SoundState),
     Network(system::network::NetworkState),
