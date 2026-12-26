@@ -9,6 +9,7 @@ use crate::tidy::{self, Smallest};
 use crate::windows::seen_frame;
 use crate::{Monitor, Rect, WindowId, monitors, pixels};
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -88,6 +89,10 @@ fn sizing(window: WindowId, at: (i32, i32)) -> bool {
     (HTLEFT..=HTBOTTOMRIGHT).contains(&(hit as u32))
 }
 
+/// Windows can draw only an outline until the button goes up, and a window at its smallest size stands still. Any
+/// other window has followed the pointer by then.
+const STILL: Duration = Duration::from_millis(300);
+
 /// The first news of a fast drag comes when the pointer is already ahead of the window, often above its upper edge.
 /// Only what the window does next tells a move from a change of size.
 enum Way {
@@ -125,6 +130,7 @@ pub(super) struct Drag {
     placed: Option<Placed>,
     restore: bool,
     moved: bool,
+    since: Instant,
 }
 
 fn held_frame(initial: Rect, held: (i32, i32), at: (i32, i32), size: (i32, i32), dpi: u32) -> Rect {
@@ -147,8 +153,9 @@ impl Drag {
         };
         let size = match sized(self.initial, now) {
             Some(size) => size,
-            // Windows can also draw only an outline until the button goes up.
-            None if far >= pixels(16, self.dpi) => sizing(self.window, self.held),
+            None if far >= pixels(16, self.dpi) && self.since.elapsed() >= STILL => {
+                sizing(self.window, self.held)
+            }
             None if last && self.placed.is_some_and(|p| resized(p.frame, now)) => true,
             None => return,
         };
@@ -270,6 +277,7 @@ impl Engine {
             placed,
             restore: placed.is_some() || zoomed,
             moved: false,
+            since: Instant::now(),
         });
         if unsafe { SetTimer(Some(self.window), DRAG, 16, None) } == 0 {
             self.cancel_drag();

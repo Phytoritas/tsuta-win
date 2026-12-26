@@ -64,6 +64,8 @@ impl Engine {
             if inside(button, at) || self.pane.is_some_and(|pane| inside(pane, at)) {
                 self.hover.left = None;
             } else if now.duration_since(*self.hover.left.get_or_insert(now)) >= GRACE {
+                // On the way back the button is a new place for the pointer, even within one tick.
+                self.hover.at = Some(at);
                 self.close_hover();
             }
             return;
