@@ -30,6 +30,36 @@ public static class ShellProbe {
     [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
     [DllImport("user32.dll")] static extern IntPtr LoadIconW(IntPtr instance, IntPtr resource);
     [DllImport("shell32.dll")] static extern bool Shell_NotifyIconW(uint action, ref Icon icon);
+    [DllImport("shell32.dll")] static extern int SHGetPropertyStoreForWindow(IntPtr hwnd, ref Guid iid, out IPropertyStore store);
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99")] interface IPropertyStore {
+        void GetCount(out uint count);
+        void GetAt(uint index, out Property key);
+        void GetValue(ref Property key, out Variant value);
+        void SetValue(ref Property key, ref Variant value);
+        void Commit();
+    }
+    [StructLayout(LayoutKind.Sequential)] struct Property { public Guid guid; public uint id; }
+    [StructLayout(LayoutKind.Explicit,Size=24)] struct Variant {
+        [FieldOffset(0)] public ushort type;
+        [FieldOffset(8)] public IntPtr value;
+    }
+    public static void Group(IntPtr window, string name) {
+        Guid iid=typeof(IPropertyStore).GUID;
+        IPropertyStore store;
+        Marshal.ThrowExceptionForHR(SHGetPropertyStoreForWindow(window,ref iid,out store));
+        Property key=new Property { guid=new Guid("9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3"), id=5 };
+        Variant value=new Variant();
+        try {
+            if (!String.IsNullOrEmpty(name)) {
+                value.type=31;
+                value.value=Marshal.StringToCoTaskMemUni(name);
+            }
+            store.SetValue(ref key,ref value);
+        } finally {
+            if (value.value!=IntPtr.Zero) Marshal.FreeCoTaskMem(value.value);
+            Marshal.ReleaseComObject(store);
+        }
+    }
     [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)] struct Icon {
         public int size; public IntPtr hwnd; public int id, flags, callback; public IntPtr picture;
         [MarshalAs(UnmanagedType.ByValTStr,SizeConst=128)] public string tip;
@@ -180,6 +210,10 @@ function Test-Input($Data) {
         $first.Text = 'Shell probe A'
         $second.Text = 'Shell probe B'
         $second.Controls.Add($entry)
+        # Grouped Alt+Tab goes to a different application. These windows
+        # are otherwise just two instances of the same PowerShell host.
+        [ShellProbe]::Group($first.Handle,'Tsuta.Shell.Probe.A')
+        [ShellProbe]::Group($second.Handle,'Tsuta.Shell.Probe.B')
         $first.Show()
         $first.Activate()
         $focused = Wait-Probe { [ShellProbe]::GetForegroundWindow() -eq $first.Handle } 3
@@ -223,9 +257,20 @@ function Test-Input($Data) {
             } catch { $Data.clipboardPanel = 'unavailable' }
         }
     } finally {
+        foreach ($form in $first,$second) {
+            if ($form.IsHandleCreated) {
+                try { [ShellProbe]::Group($form.Handle,'') } catch { Write-Warning 'Could not clear the test window app ID.' }
+            }
+        }
         $first.Dispose()
         $second.Dispose()
     }
+}
+function Test-SettingsWindow {
+    foreach ($item in @(Get-Process -Name SystemSettings -ErrorAction Ignore)) {
+        if ([ShellProbe]::Visible($item.Id)) { return $true }
+    }
+    return $false
 }
 function Test-Session([string]$Phase) {
     $data = [ordered]@{
@@ -248,15 +293,17 @@ function Test-Session([string]$Phase) {
             } catch { $data[$name] = $false }
         }
     }
-    try {
-        Start-Process 'ms-settings:'
-        $data.settings = Wait-Probe {
-            foreach ($item in @(Get-Process -Name SystemSettings -ErrorAction Ignore)) {
-                if ([ShellProbe]::Visible($item.Id)) { return $true }
-            }
-            return $false
-        } 8
-    } catch { $data.settings = $false }
+    if ($Phase -eq 'live') {
+        [ShellProbe]::Chord(0x5b,0x49)
+        $data.settingsShortcut = Wait-Probe { Test-SettingsWindow } 8
+    }
+    $data.settings = $data.settingsShortcut -eq $true
+    if (!$data.settings) {
+        try {
+            Start-Process 'ms-settings:'
+            $data.settings = Wait-Probe { Test-SettingsWindow } 8
+        } catch { $data.settings = $false }
+    }
     $data.store='unavailable'
     if (Test-Path 'Registry::HKEY_CLASSES_ROOT\ms-windows-store') {
         try {
@@ -304,6 +351,7 @@ try {
     # Keep the recovery tests independent of missing client features.
     if (!$after.bar -or !$after.client) { $failures.Add('appbar reservation') }
     if (!$after.trayClient) { $failures.Add('notification icon registration') }
+    if ($reference.settings -and $after.focus -and !$after.settingsShortcut) { $failures.Add('Win+I') }
     if (!$after.ShellReadyEvent -or !$after.ShellStartupEvent) { $failures.Add('shell ready events') }
     foreach ($name in 'settings','store','focus','ime','virtual','altTab','altTabBack') {
         if ($reference[$name] -eq $true -and $after[$name] -ne $true) { $failures.Add($name) }
