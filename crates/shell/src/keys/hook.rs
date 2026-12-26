@@ -117,6 +117,9 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         // Other tools use the same unused key to keep Start closed.
         if event.dwExtraInfo != OWN && key != UNUSED {
             let down = !event.flags.contains(LLKHF_UP);
+            if state.take.start && crate::desk_menu::key(key, down) {
+                return LRESULT(1);
+            }
             if down && key == VK_ESCAPE {
                 crate::snap::escape();
             }
@@ -424,30 +427,7 @@ impl Hook {
     fn activate(&mut self, action: u32, shortcut: Option<Shortcut>) {
         self.deliver();
         self.shortcut = shortcut;
-        let win = unsafe {
-            GetAsyncKeyState(VK_LWIN.0.into()) < 0 || GetAsyncKeyState(VK_RWIN.0.into()) < 0
-        };
-        let modifiers = if action == alt::ARM || action == BAR {
-            let mut held = if win {
-                MOD_WIN
-            } else {
-                HOT_KEY_MODIFIERS::default()
-            };
-            for (key, flag) in [
-                (VK_MENU, MOD_ALT),
-                (VK_CONTROL, MOD_CONTROL),
-                (VK_SHIFT, MOD_SHIFT),
-            ] {
-                if read(key) < 0 {
-                    held |= flag;
-                }
-            }
-            held
-        } else if win {
-            MOD_WIN
-        } else {
-            HOT_KEY_MODIFIERS::default()
-        };
+        let modifiers = modifiers(action == alt::ARM || action == BAR);
         self.waiting = Some(action);
         let registered =
             unsafe { RegisterHotKey(Some(self.window), ACTIVATE, modifiers, UNUSED.0.into()) }
@@ -581,15 +561,41 @@ impl Drop for Hook {
     }
 }
 
+fn modifiers(all: bool) -> HOT_KEY_MODIFIERS {
+    let mut held = HOT_KEY_MODIFIERS::default();
+    if read(VK_LWIN) < 0 || read(VK_RWIN) < 0 {
+        held |= MOD_WIN;
+    }
+    if all {
+        for (key, flag) in [
+            (VK_MENU, MOD_ALT),
+            (VK_CONTROL, MOD_CONTROL),
+            (VK_SHIFT, MOD_SHIFT),
+        ] {
+            if read(key) < 0 {
+                held |= flag;
+            }
+        }
+    }
+    held
+}
+
 /// Another program got the click that opened a folder. An unused key comes to this window instead, and then
 /// Windows lets this program bring Trellis to the front.
 pub(crate) fn come_forward(window: HWND) -> bool {
+    borrow_key(window, HOT_KEY_MODIFIERS::default(), 100)
+}
+
+pub(crate) fn menu_focus(window: HWND) {
+    borrow_key(window, modifiers(true), 20);
+}
+
+fn borrow_key(window: HWND, modifiers: HOT_KEY_MODIFIERS, patience: u64) -> bool {
     const TURN: i32 = 2;
-    let modifiers = HOT_KEY_MODIFIERS::default();
     if unsafe { RegisterHotKey(Some(window), TURN, modifiers, UNUSED.0.into()) }.is_err() {
         return false;
     }
-    let end = Instant::now() + Duration::from_millis(100);
+    let end = Instant::now() + Duration::from_millis(patience);
     let mut message = MSG::default();
     let mut arrived = false;
     let mut waits = mask();

@@ -16,7 +16,7 @@ use crate::workspace::link::{Owned, TrellisLink};
 use crate::{Event, Service, Sink, Trouble};
 use hook::Hook;
 pub(crate) use hook::OWN;
-pub(crate) use hook::come_forward;
+pub(crate) use hook::{come_forward, menu_focus};
 use press::Take;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};

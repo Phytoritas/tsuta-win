@@ -5,6 +5,7 @@
 pub mod bars;
 pub mod counts;
 mod courier;
+pub mod desk_menu;
 pub mod desktops;
 mod errands;
 mod explorer;
@@ -55,6 +56,7 @@ pub enum Event {
     Windows(windows::WindowChange),
     Tidy(tidy::TidyChange),
     Snap(snap::SnapChange),
+    DeskMenu(desk_menu::Menu),
     Media(system::media::MediaChange),
     Sound(system::sound::SoundState),
     Network(system::network::NetworkState),
