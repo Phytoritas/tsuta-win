@@ -147,6 +147,25 @@ impl Job {
                 Err(error) => retry.push(Failure::new(folder.clone(), &error)),
             }
         }
+        if plan.profiles.is_some() {
+            // The ordinary walk also covers drives without an MFT.
+            let mut covered = Vec::new();
+            for root in whole
+                .iter()
+                .filter(|root| matches!(root.as_slice(), [_, 58, 92]))
+            {
+                if !desk.can_scan() {
+                    return retry;
+                }
+                if crate::tables::read(plan, desk, root).is_ok() {
+                    covered.push(root.clone());
+                }
+            }
+            whole.retain(|root| {
+                !covered.iter().any(|drive| starts_with_path(root, drive))
+                    || !journal::is_direct(root)
+            });
+        }
         if !whole.is_empty() {
             read_whole(plan, desk, whole, &self.first, &mut retry);
         }
@@ -305,6 +324,20 @@ fn read_one(
     buffer: &mut Buffer,
 ) -> windows::core::Result<(Delivery, Vec<Wide>)> {
     let path = path_buf(folder);
+    if plan.profiles.is_some() {
+        if !plan.holds(folder) {
+            return Ok((Delivery::Shut(path), Vec::new()));
+        }
+        let handle = disk::open_folder(
+            folder,
+            windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
+        )?;
+        if !journal::real_path(&handle).is_some_and(|real| crate::index::same_path(&real, folder)) {
+            return Ok((Delivery::Shut(path), Vec::new()));
+        }
+        let (listing, children) = disk::all(plan, desk, folder, &handle, buffer)?;
+        return Ok((Delivery::Folder(path, listing), children));
+    }
     let elsewhere = |name: &[u16]| plan.is_root(&join(folder, name));
     Ok(
         match disk::list(

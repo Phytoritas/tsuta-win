@@ -37,6 +37,7 @@ pub(crate) struct Index {
     /// Seconds since 1970.
     pub(crate) time: Column<u32>,
     pub(crate) bits: Column<u64>,
+    pub(crate) rows: Column<u64>,
     /// Entries by folder and name, open addressing with a power of two.
     pub(crate) table: Column<u32>,
     table_used: usize,
@@ -115,25 +116,15 @@ impl Index {
             rest: four.map(Column::private).iter().sum::<usize>()
                 + self.length.private()
                 + self.about.private()
-                + self.bits.private(),
+                + self.bits.private()
+                + self.rows.private(),
         }
     }
 
-    /// Lets Windows have the memory that only repeats the file.
+    /// Give up the reverse lookup pages. Do not forcibly evict the mapped
+    /// search columns on every close. Windows can reclaim them on demand.
     pub fn let_rest(&self) {
-        for column in [&self.names, &self.length, &self.about] {
-            column.let_rest();
-        }
-        for column in [
-            &self.begin,
-            &self.parent,
-            &self.size,
-            &self.time,
-            &self.table,
-        ] {
-            column.let_rest();
-        }
-        self.bits.let_rest();
+        self.table.let_rest();
     }
 
     #[inline]
@@ -412,6 +403,10 @@ impl Index {
         self.begin.set(at, begin);
         self.length.set(at, length);
         self.bits.set(at, matching::signature(&coded.keys));
+        let (hidden, away) = (self.hidden(at), self.away(at));
+        crate::sieve::leave(&mut self.rows, at);
+        crate::sieve::enter(&mut self.rows, at, &coded.keys, kind);
+        self.visibility(at, hidden, away);
         let used = self.about[at] & USED;
         self.about.set(at, used | about(kind, coded));
         self.enter(id, hash(self.parent[at], &coded.keys));
@@ -422,6 +417,7 @@ impl Index {
         if self.exists(id) {
             let gone = self.about[id as usize] | GONE;
             self.about.set(id as usize, gone);
+            crate::sieve::leave(&mut self.rows, id as usize);
             self.gone += 1;
             self.altered += 1;
             if self.parent[id as usize] == NONE {
@@ -472,6 +468,14 @@ impl Index {
             fresh.size.push(self.size[id]);
             fresh.time.push(self.time[id]);
             fresh.bits.push(self.bits[id]);
+            let at = numbers[id] as usize;
+            crate::sieve::enter(
+                &mut fresh.rows,
+                at,
+                self.name(id).keys(),
+                self.kind(id as u32),
+            );
+            fresh.visibility(at, self.hidden(id), self.away(id));
         }
         fresh.names.extend(&[0; PAD]);
         fresh.used = self
@@ -530,6 +534,7 @@ impl Index {
         self.size.push(size);
         self.time.push(time);
         self.bits.push(matching::signature(&coded.keys));
+        crate::sieve::enter(&mut self.rows, id as usize, &coded.keys, kind);
         self.enter(id, hash(parent, &coded.keys));
         id
     }
@@ -636,6 +641,7 @@ impl Index {
             || [self.length.len(), self.about.len(), self.bits.len()]
                 .iter()
                 .any(|&l| l != count)
+            || self.rows.len() != crate::sieve::size(count)
             || !self.table.len().is_power_of_two()
             || self.table.len() * 7 < count * 8
             || self.names.len() < PAD

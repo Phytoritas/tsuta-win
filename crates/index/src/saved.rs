@@ -21,13 +21,14 @@ use std::{
 /// Changes with every change of the layout or of how names become keys.
 // Version 3 could mark an incomplete walk as current in the journal.
 // Version 4 could save entries without names after another file had taken the place of a mapped one.
-const VERSION: u32 = 5;
+// Version 6 adds transposed name rows, including visibility for folder searches.
+const VERSION: u32 = 6;
 const MAGIC: [u8; 8] = *b"TsutaIdx";
 const HEAD: usize = 48;
 /// Length and check sum in front of the tail.
 const TAIL_HEAD: usize = 16;
 /// No sound file comes near this.
-const LARGEST: u64 = 1 << 32;
+const LARGEST: u64 = 1 << 36;
 
 /// A quick check sum over four lanes of eight bytes.
 fn check(bytes: &[u8], seed: u64) -> u64 {
@@ -49,7 +50,7 @@ fn check(bytes: &[u8], seed: u64) -> u64 {
     sum ^ sum >> 31
 }
 
-fn columns(index: &Index) -> [&[u8]; 9] {
+fn columns(index: &Index) -> [&[u8]; 10] {
     [
         index.names.as_bytes(),
         index.begin.as_bytes(),
@@ -60,6 +61,7 @@ fn columns(index: &Index) -> [&[u8]; 9] {
         index.table.as_bytes(),
         index.length.as_bytes(),
         index.about.as_bytes(),
+        index.rows.as_bytes(),
     ]
 }
 
@@ -77,13 +79,13 @@ impl Place {
 
     fn new(head: [u8; HEAD]) -> Place {
         let mut place = Place { head, end: 0 };
-        let last = place.columns()[8];
+        let last = place.columns()[if place.number(8) as u32 >= 6 { 9 } else { 8 }];
         place.end = last.0 + pages(last.1);
         place
     }
 
     /// Where each column begins and how many bytes it has.
-    fn columns(&self) -> [(u64, u64); 9] {
+    fn columns(&self) -> [(u64, u64); 10] {
         let count = self.number(8) >> 32;
         let (names, table) = (self.number(16), self.number(24));
         let mut begin = PAGE as u64;
@@ -97,6 +99,11 @@ impl Place {
             table * 4,
             count,
             count,
+            if self.number(8) as u32 >= 6 {
+                crate::sieve::size(count as usize) as u64 * 8
+            } else {
+                0
+            },
         ];
         bytes.map(|bytes| {
             let place = (begin, bytes);
@@ -316,7 +323,18 @@ fn map(file: &File, place: &Place) -> Option<Index> {
         section.column(begin, bytes as usize / size_of::<T>())
     }
     let section = Section::new(file, place.end)?;
-    let [names, begin, parent, size, time, bits, table, length, about] = place.columns();
+    let [
+        names,
+        begin,
+        parent,
+        size,
+        time,
+        bits,
+        table,
+        length,
+        about,
+        rows,
+    ] = place.columns();
     let mut index = Index::default();
     index.names = column(&section, names)?;
     index.begin = column(&section, begin)?;
@@ -327,6 +345,7 @@ fn map(file: &File, place: &Place) -> Option<Index> {
     index.table = column(&section, table)?;
     index.length = column(&section, length)?;
     index.about = column(&section, about)?;
+    index.rows = column(&section, rows)?;
     Some(index)
 }
 
@@ -337,7 +356,18 @@ fn copy(file: &mut File, place: &Place) -> Option<Index> {
             file.read_exact(bytes).ok()
         })
     }
-    let [names, begin, parent, size, time, bits, table, length, about] = place.columns();
+    let [
+        names,
+        begin,
+        parent,
+        size,
+        time,
+        bits,
+        table,
+        length,
+        about,
+        rows,
+    ] = place.columns();
     let mut index = Index::default();
     index.names = column(file, names)?;
     index.begin = column(file, begin)?;
@@ -348,6 +378,7 @@ fn copy(file: &mut File, place: &Place) -> Option<Index> {
     index.table = column(file, table)?;
     index.length = column(file, length)?;
     index.about = column(file, about)?;
+    index.rows = column(file, rows)?;
     Some(index)
 }
 
@@ -368,16 +399,24 @@ mod tests {
         let mut head = save(&path, &index, &tail(&recent, &[(0, vec![9])]), None)
             .unwrap()
             .head;
+        let old_sum = columns(&index)[..9]
+            .iter()
+            .fold(0, |sum, column| check(column, sum));
+        head[32..40].copy_from_slice(&old_sum.to_le_bytes());
         for version in 3..VERSION {
             head[8..12].copy_from_slice(&version.to_le_bytes());
             let sum = check(&head[..40], 0);
             head[40..].copy_from_slice(&sum.to_le_bytes());
-            File::options()
-                .write(true)
-                .open(&path)
-                .unwrap()
-                .write_all(&head)
+            // Versions before 6 had no name rows. Move the tail back too.
+            let old_place = Place::new(head);
+            let mut out = File::options().write(true).open(&path).unwrap();
+            out.write_all(&head).unwrap();
+            out.seek(SeekFrom::Start(old_place.end)).unwrap();
+            out.write_all(&with_head(&tail(&recent, &[(0, vec![9])]), old_place.sum()))
                 .unwrap();
+            let end = out.stream_position().unwrap();
+            out.set_len(end).unwrap();
+            drop(out);
             let old = load(&path);
             assert!(old.index.is_none() && old.place.is_none() && old.bookmarks.is_empty());
             assert_eq!(old.recent.uses, recent.uses);

@@ -211,7 +211,7 @@ pub(crate) fn is_direct(path: &[u16]) -> bool {
         .is_some_and(|real| same_path(&real, path))
 }
 
-fn real_path(folder: &Owned) -> Option<Wide> {
+pub(crate) fn real_path(folder: &Owned) -> Option<Wide> {
     let mut path = vec![0; 512];
     loop {
         let length = unsafe { GetFinalPathNameByHandleW(folder.0, &mut path, FILE_NAME_NORMALIZED) }

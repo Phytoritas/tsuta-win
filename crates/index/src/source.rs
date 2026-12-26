@@ -14,6 +14,16 @@ use std::{
 /// Finds entries and keeps them up to date. Chosen folders and apps are such sources, and one that
 /// reads the file table of a whole drive can be added the same way.
 pub trait Source: Send {
+    /// Only an opted-in source answers folder requests from Trellis.
+    fn serves_folders(&self) -> bool {
+        false
+    }
+
+    /// Check a saved whole-drive snapshot before it becomes searchable.
+    fn accepts_drives(&mut self, _bookmark: Option<&[u8]>) -> bool {
+        false
+    }
+
     /// Runs on a thread of its own until the desk is closed. Delivers the roots first, then
     /// everything below them, then what changes.
     fn run(self: Box<Self>, desk: Desk);
@@ -33,7 +43,7 @@ pub struct Root {
 #[derive(Clone, Debug, Default)]
 pub struct Listing {
     names: Vec<u16>,
-    items: Vec<(u32, Details)>,
+    items: Vec<(u32, Details, bool, bool)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,8 +56,13 @@ pub struct Details {
 
 impl Listing {
     pub fn push(&mut self, name: &[u16], details: Details) {
+        self.record(name, details, false, false);
+    }
+
+    pub(crate) fn record(&mut self, name: &[u16], details: Details, hidden: bool, away: bool) {
         self.names.extend(name);
-        self.items.push((self.names.len() as u32, details));
+        self.items
+            .push((self.names.len() as u32, details, hidden, away));
     }
 
     pub fn len(&self) -> usize {
@@ -59,11 +74,15 @@ impl Listing {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&[u16], Details)> {
+        self.entries().map(|(name, details, _, _)| (name, details))
+    }
+
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (&[u16], Details, bool, bool)> {
         let mut begin = 0;
-        self.items.iter().map(move |&(end, details)| {
+        self.items.iter().map(move |&(end, details, hidden, away)| {
             let name = &self.names[begin..end as usize];
             begin = end as usize;
-            (name, details)
+            (name, details, hidden, away)
         })
     }
 }
@@ -81,6 +100,8 @@ pub struct App {
 pub enum Delivery {
     /// All roots of the source. Those of an earlier run that are missing here are forgotten.
     Roots(Vec<Root>),
+    /// A new local drive arrived while the finder was running.
+    Mounted(Root),
     /// From here to the end everything below these folders is delivered. What was not named by
     /// then no longer exists.
     Begin(Vec<PathBuf>),
@@ -95,6 +116,7 @@ pub enum Delivery {
     Scanned,
     End,
     Put(PathBuf, Details),
+    Tracked(PathBuf, Details, bool, bool),
     Gone(PathBuf),
     Renamed(PathBuf, PathBuf),
     /// Everything below a root of apps.
@@ -148,6 +170,7 @@ pub(crate) struct Signals {
     quiet: Mutex<Option<Instant>>,
     resume: Condvar,
     pub building: AtomicBool,
+    pub tables: AtomicBool,
     pub deferred: AtomicUsize,
     /// Some folder could not be reached.
     missing: AtomicBool,
@@ -205,6 +228,13 @@ impl Signals {
         {
             bell();
         }
+    }
+
+    pub fn on_ring(&self, bell: impl Fn() + Send + 'static) {
+        self.bells
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Box::new(bell));
     }
 
     pub fn closed(&self) -> bool {
@@ -266,11 +296,6 @@ impl Desk {
     /// The bell rings when the desk closes, before the index is saved, and when somebody asks to look
     /// for lost folders again.
     pub fn on_ring(&self, bell: impl Fn() + Send + 'static) {
-        let mut bells = self
-            .signals
-            .bells
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        bells.push(Box::new(bell));
+        self.signals.on_ring(bell);
     }
 }

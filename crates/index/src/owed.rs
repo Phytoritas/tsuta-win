@@ -132,6 +132,7 @@ mod tests {
     fn overflow_revisits_only_the_affected_root() {
         let wide = |name: &str| name.encode_utf16().collect::<Wide>();
         let plan = Plan {
+            profiles: None,
             roots: vec![wide("C:\\field"), wide("C:\\other")],
             rules: Rules::default(),
         };

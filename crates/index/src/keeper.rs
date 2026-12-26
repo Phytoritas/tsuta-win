@@ -12,7 +12,7 @@ use std::{
     collections::{HashMap, HashSet},
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
-    sync::{PoisonError, RwLock, atomic::AtomicUsize, atomic::Ordering},
+    sync::{PoisonError, RwLock, RwLockReadGuard, atomic::AtomicUsize, atomic::Ordering},
 };
 
 /// So much changed memory may gather before the file is written again and takes its place.
@@ -23,6 +23,10 @@ pub(crate) struct Shelf {
     index: RwLock<Index>,
     /// Readers at the door. The writer lets them go first between two folders.
     waiting: AtomicUsize,
+    version: AtomicUsize,
+    /// A content search releases the shelf between batches, but still
+    /// needs stable entry numbers. Only compacting changes those numbers.
+    numbers: RwLock<()>,
 }
 
 impl Shelf {
@@ -30,6 +34,8 @@ impl Shelf {
         Shelf {
             index: RwLock::new(index),
             waiting: AtomicUsize::new(0),
+            version: AtomicUsize::new(0),
+            numbers: RwLock::new(()),
         }
     }
 
@@ -44,20 +50,31 @@ impl Shelf {
         drop(self.write(|old| std::mem::replace(old, index)));
     }
 
+    /// Read under the same lock as the entries. Includes changes in usage order.
+    pub fn version(&self) -> usize {
+        self.version.load(Ordering::Relaxed)
+    }
+
+    pub fn keep_numbers(&self) -> RwLockReadGuard<'_, ()> {
+        self.numbers.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn write<R>(&self, change: impl FnOnce(&mut Index) -> R) -> R {
         while self.waiting.load(Ordering::Acquire) > 0 {
             std::thread::yield_now();
         }
-        change(&mut self.index.write().unwrap_or_else(PoisonError::into_inner))
+        let mut index = self.index.write().unwrap_or_else(PoisonError::into_inner);
+        self.version.fetch_add(1, Ordering::Relaxed);
+        change(&mut index)
     }
 }
 
 /// One set of numbers, a bit for each.
 #[derive(Default)]
-struct Marks(Vec<u64>);
+pub(crate) struct Marks(Vec<u64>);
 
 impl Marks {
-    fn set(&mut self, id: u32) {
+    pub fn set(&mut self, id: u32) {
         let word = id as usize / 64;
         if word >= self.0.len() {
             self.0.resize(word + 1, 0);
@@ -65,7 +82,7 @@ impl Marks {
         self.0[word] |= 1 << (id % 64);
     }
 
-    fn has(&self, id: u32) -> bool {
+    pub fn has(&self, id: u32) -> bool {
         self.0
             .get(id as usize / 64)
             .is_some_and(|word| word >> (id % 64) & 1 == 1)
@@ -167,6 +184,15 @@ impl<'a> Keeper<'a> {
     /// Applies one delivery and tells whether the state is worth showing.
     pub fn take(&mut self, source: usize, delivery: Delivery) -> bool {
         match delivery {
+            Delivery::Mounted(root) => {
+                let path = wide(&root.path);
+                let names: Vec<&str> = root.names.iter().map(String::as_str).collect();
+                self.shelf.write(|index| {
+                    index.put_root(&names, &path, root.distance);
+                });
+                self.roots.entry(source).or_default().push(path);
+                true
+            }
             Delivery::Roots(roots) => {
                 self.shelf.write(|index| {
                     for root in &roots {
@@ -250,7 +276,11 @@ impl<'a> Keeper<'a> {
                 true
             }
             Delivery::Put(path, details) => {
-                self.put(&wide(&path), details);
+                self.put(&wide(&path), details, false, false);
+                false
+            }
+            Delivery::Tracked(path, details, hidden, away) => {
+                self.put(&wide(&path), details, hidden, away);
                 false
             }
             Delivery::Gone(path) => {
@@ -313,7 +343,7 @@ impl<'a> Keeper<'a> {
         let mut pass = self.passes.get_mut(&source);
         // Only the keeper writes. The folder number survives a reader's turn, even
         // in a directory large enough to take many milliseconds in one go.
-        let mut items = listing.iter();
+        let mut items = listing.entries();
         let mut folder = None;
         loop {
             let more = self.shelf.write(|index| {
@@ -329,11 +359,12 @@ impl<'a> Keeper<'a> {
                 }
                 let folder = folder.unwrap();
                 for _ in 0..256 {
-                    let Some((name, details)) = items.next() else {
+                    let Some((name, details, hidden, away)) = items.next() else {
                         return false;
                     };
                     let (id, _) =
                         index.put(folder, name, details.folder, details.size, details.modified);
+                    index.visibility(id as usize, hidden, away);
                     if let Some(pass) = &mut pass {
                         pass.seen.set(id);
                     }
@@ -425,7 +456,10 @@ impl<'a> Keeper<'a> {
                 .push((source as u32, crate::journal::PARTIAL.to_vec()));
             self.tail_changed = true;
         }
-        self.next_checkpoint = self.altered().saturating_add(32_768);
+        // Each checkpoint rewrites all preceding names. Grow the interval
+        // with the table so the total bytes written stay linear.
+        let count = self.altered();
+        self.next_checkpoint = count.saturating_add((count / 2).max(32_768));
         self.save_if_changed();
         self.reopen();
     }
@@ -442,6 +476,12 @@ impl<'a> Keeper<'a> {
     }
 
     fn reopen(&mut self) {
+        // Mapping a compacted file can wait. Mapping a tight checkpoint
+        // releases private pages without changing numbers.
+        let renumber = self.shelf.numbers.try_write().ok();
+        if renumber.is_none() && !self.shelf.read(Index::is_tight) {
+            return;
+        }
         let Some((place, altered)) = &self.saved else {
             return;
         };
@@ -450,11 +490,12 @@ impl<'a> Keeper<'a> {
         {
             index.altered = *altered;
             self.shelf.replace(index);
+            drop(renumber);
             self.mark_used();
         }
     }
 
-    fn put(&mut self, path: &[u16], details: Details) {
+    fn put(&mut self, path: &[u16], details: Details, hidden: bool, away: bool) {
         let Some((folder, name)) = split(path) else {
             return;
         };
@@ -463,7 +504,8 @@ impl<'a> Keeper<'a> {
             let folder = find_folder(index, folder).filter(|&folder| !index.is_shut(folder));
             let Some(folder) = folder else { return };
             let gone = index.gone();
-            index.put(folder, name, details.folder, details.size, details.modified);
+            let (id, _) = index.put(folder, name, details.folder, details.size, details.modified);
+            index.visibility(id as usize, hidden, away);
             if index.gone() > gone {
                 index.sweep();
             }
@@ -592,7 +634,9 @@ impl<'a> Keeper<'a> {
     }
 
     fn compact(&mut self) {
-        if self.passes.is_empty() {
+        if self.passes.is_empty()
+            && let Ok(_renumber) = self.shelf.numbers.try_write()
+        {
             // Searches go on while the copy is made.
             let fresh = self.shelf.read(Index::compact);
             self.shelf.replace(fresh);
