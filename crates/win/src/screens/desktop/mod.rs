@@ -34,6 +34,11 @@ pub struct Pane {
     pressed: Option<At>,
     pointer: Option<Point>,
     hover: Option<(At, Instant)>,
+    /// The corner of the window on the monitor.
+    origin: Point,
+    /// Where the pointer was on the monitor, and whether only keys were used since.
+    rest: Option<Point>,
+    still: bool,
     chosen: bool,
     load: bool,
 }
@@ -170,6 +175,23 @@ impl Pane {
             cx.orders.repaint();
         }
     }
+
+    /// Windows also tells of the pointer when a list opens or closes beneath it. Keys keep their place then.
+    fn resting(&mut self, pointer: Pointer) -> bool {
+        match pointer {
+            Pointer::Move(at) => {
+                let now = Point { x: at.x + self.origin.x, y: at.y + self.origin.y };
+                let rest = *self.rest.get_or_insert(now);
+                self.still &= (rest.x - now.x).abs() < 1.5 && (rest.y - now.y).abs() < 1.5;
+                if !self.still {
+                    self.rest = Some(now);
+                }
+            }
+            Pointer::Leave => {}
+            _ => self.still = false,
+        }
+        self.still
+    }
 }
 
 impl Panel for Pane {
@@ -178,11 +200,14 @@ impl Panel for Pane {
         if self.menu.as_ref().is_none_or(|current| !Arc::ptr_eq(current, &menu)) {
             *self = Self::default();
             self.lists.push(List::new(rows(&menu, &[], state.dark, false), menu.keyboard));
+            self.still = menu.keyboard;
             self.menu = Some(menu);
         }
         let free = room.free().inset(8.0, 8.0);
         let at = room.anchor.unwrap_or(free).center();
-        layout::place(&mut self.lists, free, at, canvas, state.dark)
+        let window = layout::place(&mut self.lists, free, at, canvas, state.dark);
+        self.origin = Point { x: window.x, y: window.y };
+        window
     }
 
     fn backdrop(&self, _: &View) -> Backdrop {
@@ -239,6 +264,9 @@ impl Panel for Pane {
     }
 
     fn pointer(&mut self, pointer: Pointer, _: Mods, cx: &mut Cx) {
+        if self.resting(pointer) {
+            return;
+        }
         self.pointer = if let Pointer::Move(at) = pointer { Some(at) } else { None };
         match pointer {
             Pointer::Move(at) => self.point(self.at(at), cx),
@@ -289,6 +317,7 @@ impl Panel for Pane {
         self.hover = None;
         self.pressed = None;
         self.pointer = None;
+        self.still = true;
         if let Some(loaded) = self.waiting.take() {
             self.loaded(loaded, cx);
         }

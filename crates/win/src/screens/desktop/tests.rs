@@ -61,6 +61,18 @@ impl Walk {
     fn pointer(&mut self, event: Pointer) {
         self.panel.pointer(&self.state, &mut self.canvas, event, Mods::default());
     }
+
+    fn wait(&mut self) {
+        self.panel.ask(&self.state, &mut self.canvas, |panel, cx| {
+            cx.view.now += Duration::from_secs(1);
+            panel.woke(cx);
+        });
+        self.panel.place(&self.state, &mut self.canvas);
+    }
+
+    fn shows(&self, name: &str) -> bool {
+        self.names().iter().any(|row| row.name == name)
+    }
 }
 
 #[test]
@@ -101,6 +113,31 @@ fn pointing_opens_a_list_only_after_the_short_wait() {
         walk.panel.orders.commands.as_slice(),
         [Command::DesktopAction(Action::Size(tsuta_shell::desk_menu::Size::Small))]
     ));
+}
+
+// Near this corner the lists open to the left, so the corner of the window moves with them.
+#[test]
+fn a_resting_pointer_never_opens_a_closed_list_again() {
+    let _turn = words::speak(Language::English);
+    let mut walk = Walk::new("");
+    let view = walk.at("View");
+    walk.pointer(Pointer::Move(view));
+    walk.wait();
+    assert!(walk.shows("Small icons"));
+    walk.press(Key::Escape);
+    let view = walk.at("View");
+    walk.pointer(Pointer::Move(view));
+    walk.wait();
+    assert!(!walk.shows("Small icons"));
+    walk.press(Key::Down);
+    walk.press(Key::Right);
+    let view = walk.at("View");
+    walk.pointer(Pointer::Move(view));
+    walk.wait();
+    assert!(walk.shows("Date modified"));
+    walk.pointer(Pointer::Move(Point { x: view.x + 4.0, ..view }));
+    walk.wait();
+    assert!(walk.shows("Small icons") && !walk.shows("Date modified"));
 }
 
 #[test]
