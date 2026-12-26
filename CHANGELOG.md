@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.0
+
+### New
+
+- Right-click the leaf and open **In place of Windows** to choose which parts of Windows Tsuta Win takes over. Every switch starts off, Windows asks an administrator where it is needed, and **Turn all off** brings everything back. Removing Tsuta Win does the same.
+- Replace the Explorer desktop and taskbar. Tsuta Win then starts at sign-in in place of Explorer and draws the desktop with your icons on every monitor. Hold Shift while you sign in to start Explorer for that session. If Tsuta Win ends unexpectedly twice within a minute, Explorer comes back by itself.
+- Turn off Windows Search. The search of Tsuta Win keeps working.
+- Search NTFS file tables to find files on every NTFS drive of the PC. The folders of other accounts stay out of the results.
+- Type text: or 내용: before a word to find it inside text, PDF and Office files.
+- Eight tools share the look of Trellis, in light and dark, in English and Korean. Choose the ones that open from Tsuta Win and Trellis in place of those of Windows. Other programs keep opening the tools of Windows.
+- Notepad opens files of several gigabytes, keeps encodings and line ends, brings back unsaved tabs and replaces with regular expressions.
+- Task Manager shows processes, performance, startup apps, users, details and services. It ends and restarts programs and sets efficiency mode, priority and affinity.
+- Registry Editor searches keys, values and data, and imports and exports .reg files.
+- Event Viewer reads the logs of Windows, Device Manager lists the devices and Disk Management shows disks and partitions. Disk Management leaves the system, boot and recovery partitions alone.
+- Calculator has standard, scientific, programmer, date and unit modes. Media Player plays sound and video with subtitles, playlists and a small window.
+- Choose Notepad, Registry Editor and Media Player for your files in Windows Default apps.
+
+### Faster
+
+- The search answers sooner, and a large index is built with less work.
+- Trellis shows the names of a large folder sooner and draws thumbnails with far fewer reads.
+
 ## 0.2.2
 
 ### New
