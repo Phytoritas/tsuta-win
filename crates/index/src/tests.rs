@@ -460,6 +460,27 @@ fn write(path: impl AsRef<Path>) {
 }
 
 #[test]
+fn replay_forgets_names_in_a_closed_folder_even_without_a_full_walk() {
+    use crate::keeper::{Keeper, Shelf};
+
+    let mut index = Index::new();
+    let root = index.put_root(&["home"], &wide(r"C:\home"), 0);
+    let branch = index.put(root, &wide("closed"), true, 0, 1).0;
+    let nested = index.put(branch, &wide("deep"), true, 0, 1).0;
+    index.put(nested, &wide("old.txt"), false, 1, 1);
+    let kept = index.put(root, &wide("near.txt"), false, 1, 1).0;
+    let shelf = Shelf::new(index);
+    let mut keeper = Keeper::new(&shelf, Default::default(), 1, saved::Loaded::default());
+    keeper.take(0, Delivery::Begin(Vec::new()));
+    keeper.take(0, Delivery::Shut(r"C:\home\closed".into()));
+    keeper.take(0, Delivery::Scanned);
+    shelf.read(|index| {
+        assert_eq!(index.count(), 3);
+        assert!(index.is_shut(branch) && index.exists(kept));
+    });
+}
+
+#[test]
 fn saving_inside_the_tree_does_not_index_the_save_itself() {
     let dir = Folder::new("own");
     let file = dir.path().join("dbmarker.bin");

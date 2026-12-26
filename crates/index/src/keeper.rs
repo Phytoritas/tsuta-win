@@ -239,9 +239,15 @@ impl<'a> Keeper<'a> {
                 false
             }
             Delivery::Shut(path) => {
+                let pass = self.passes.get_mut(&source);
                 self.shelf.write(|index| {
                     if let Some(id) = find_folder(index, &wide(&path)) {
                         index.shut(id, true);
+                        // Journal replay can report a shut folder without
+                        // a full walk of its parent. Forget its old contents.
+                        if let Some(pass) = pass {
+                            pass.folders.set(id);
+                        }
                     }
                 });
                 false
@@ -457,9 +463,11 @@ impl<'a> Keeper<'a> {
             self.tail_changed = true;
         }
         // Each checkpoint rewrites all preceding names. Grow the interval
-        // with the table so the total bytes written stay linear.
+        // with the table so the total bytes written stay linear. Start
+        // with room for about 13 MiB of new columns and keep the private
+        // tail small compared with the mapped part on large volumes.
         let count = self.altered();
-        self.next_checkpoint = count.saturating_add((count / 2).max(32_768));
+        self.next_checkpoint = count.saturating_add(131_072 + count / 12);
         self.save_if_changed();
         self.reopen();
     }

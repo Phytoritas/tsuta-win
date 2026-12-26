@@ -144,7 +144,13 @@ impl Job {
                         other => other,
                     });
                 }
-                Err(error) => retry.push(Failure::new(folder.clone(), &error)),
+                Err(error) => {
+                    let failure = Failure::new(folder.clone(), &error);
+                    if plan.profiles.is_some() && failure.denied {
+                        desk.deliver(Delivery::Shut(path_buf(folder)));
+                    }
+                    retry.push(failure);
+                }
             }
         }
         if plan.profiles.is_some() {
@@ -293,13 +299,19 @@ fn read_queue(
         let (delivery, mut next) = match read {
             Ok(Ok(done)) => done,
             failed => {
-                let delivery = Delivery::Unreadable(path_buf(&folder));
                 let failure = match failed {
                     Ok(Err(error)) => Failure::new(folder, &error),
                     _ => Failure {
                         path: folder,
                         denied: true,
                     },
+                };
+                // A transient error keeps the last good listing, but not
+                // after we lose permission to list a drive directory.
+                let delivery = if plan.profiles.is_some() && failure.denied {
+                    Delivery::Shut(path_buf(&failure.path))
+                } else {
+                    Delivery::Unreadable(path_buf(&failure.path))
                 };
                 missed
                     .lock()
@@ -335,7 +347,10 @@ fn read_one(
         if !journal::real_path(&handle).is_some_and(|real| crate::index::same_path(&real, folder)) {
             return Ok((Delivery::Shut(path), Vec::new()));
         }
-        let (listing, children) = disk::all(plan, desk, folder, &handle, buffer)?;
+        let mut children = Vec::new();
+        let listing = disk::all(plan, desk, folder, &handle, buffer, |path| {
+            children.push(path)
+        })?;
         return Ok((Delivery::Folder(path, listing), children));
     }
     let elsewhere = |name: &[u16]| plan.is_root(&join(folder, name));

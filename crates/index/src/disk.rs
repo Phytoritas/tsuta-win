@@ -202,9 +202,9 @@ pub(crate) fn all(
     path: &[u16],
     folder: &Owned,
     buffer: &mut Buffer,
-) -> windows::core::Result<(Listing, Vec<Wide>)> {
+    mut descend: impl FnMut(Wide),
+) -> windows::core::Result<Listing> {
     let mut listing = Listing::default();
-    let mut below = Vec::new();
     let saving = desk.signals.writes_in(path);
     read_handle(desk, folder, buffer, |seen| {
         if saving && desk.signals.writes(&join(path, seen.name)) {
@@ -216,12 +216,12 @@ pub(crate) fn all(
                 return;
             }
             if !seen.away {
-                below.push(child);
+                descend(child);
             }
         }
         listing.record(seen.name, seen.details, seen.hidden, seen.away);
     })?;
-    Ok((listing, below))
+    Ok(listing)
 }
 
 /// What there is at a path, from its folder. None when there is nothing.

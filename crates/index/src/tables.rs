@@ -129,7 +129,7 @@ pub(crate) fn read(plan: &Plan, desk: &Desk, drive: &[u16]) -> io::Result<()> {
         || desk.can_scan(),
         |first, level| {
             if first {
-                let (listing, _) = disk::all(plan, desk, drive, &volume, &mut Buffer::new())?;
+                let listing = disk::all(plan, desk, drive, &volume, &mut Buffer::new(), |_| {})?;
                 desk.deliver(Delivery::Folder(path_buf(drive), listing));
             } else {
                 read_level(plan, desk, &volume, drive, level)?;
@@ -268,7 +268,7 @@ fn list(
         return Err(windows::Win32::Foundation::ERROR_INVALID_DATA.into());
     };
     if starts_with_path(&path, root) && plan.holds(&path) {
-        let (listing, _) = disk::all(plan, desk, &path, &folder, buffer)?;
+        let listing = disk::all(plan, desk, &path, &folder, buffer, |_| {})?;
         desk.deliver(Delivery::Folder(path_buf(&path), listing));
     }
     Ok(())

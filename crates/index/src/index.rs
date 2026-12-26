@@ -20,6 +20,13 @@ const LONG: u8 = u8::MAX;
 /// Marks a folder whose contents are not kept.
 const SHUT: u32 = 1 << 31;
 
+fn capitals(keys: &[u8]) -> usize {
+    keys.iter()
+        .filter(|key| key.is_ascii_lowercase())
+        .count()
+        .div_ceil(8)
+}
+
 /// A path in the units of Windows, which may hold what Unicode does not allow.
 pub(crate) type Wide = Vec<u16>;
 
@@ -175,11 +182,8 @@ impl Index {
         match self.how(id) {
             Rest::Nothing => &[],
             Rest::Capitals => {
-                let letters = self.names[begin..end]
-                    .iter()
-                    .filter(|key| key.is_ascii_lowercase())
-                    .count();
-                &self.names[end..end + letters.div_ceil(8)]
+                let bytes = capitals(&self.names[begin..end]);
+                &self.names[end..end + bytes]
             }
             Rest::Name | Rest::Label => {
                 let length = u16::from_le_bytes([self.names[end], self.names[end + 1]]);
@@ -405,7 +409,7 @@ impl Index {
         self.bits.set(at, matching::signature(&coded.keys));
         let (hidden, away) = (self.hidden(at), self.away(at));
         crate::sieve::leave(&mut self.rows, at);
-        crate::sieve::enter(&mut self.rows, at, &coded.keys, kind);
+        crate::sieve::enter(&mut self.rows, at, &coded.keys, kind, false);
         self.visibility(at, hidden, away);
         let used = self.about[at] & USED;
         self.about.set(at, used | about(kind, coded));
@@ -474,6 +478,7 @@ impl Index {
                 at,
                 self.name(id).keys(),
                 self.kind(id as u32),
+                true,
             );
             fresh.visibility(at, self.hidden(id), self.away(id));
         }
@@ -534,7 +539,7 @@ impl Index {
         self.size.push(size);
         self.time.push(time);
         self.bits.push(matching::signature(&coded.keys));
-        crate::sieve::enter(&mut self.rows, id as usize, &coded.keys, kind);
+        crate::sieve::enter(&mut self.rows, id as usize, &coded.keys, kind, true);
         self.enter(id, hash(parent, &coded.keys));
         id
     }
@@ -634,7 +639,7 @@ impl Index {
     }
 
     /// Checks everything that later code relies on. For what was read from a file.
-    pub(crate) fn is_sound(&mut self) -> bool {
+    pub(crate) fn is_sound(&self) -> bool {
         let count = self.begin.len();
         let columns = [self.parent.len(), self.size.len(), self.time.len()];
         if columns.iter().any(|&length| length != count)
@@ -664,25 +669,34 @@ impl Index {
             if keys + length > end {
                 return false;
             }
-            if matches!(self.how(id), Rest::Name | Rest::Label) {
-                let after = keys + length;
-                let rest = u16::from_le_bytes([self.names[after], self.names[after + 1]]);
-                if after + 2 + usize::from(rest) > end {
-                    return false;
+            let after = keys + length;
+            let bytes = match self.how(id) {
+                Rest::Nothing => 0,
+                Rest::Capitals => capitals(&self.names[keys..after]),
+                Rest::Name | Rest::Label => {
+                    let rest = u16::from_le_bytes([self.names[after], self.names[after + 1]]);
+                    2 + usize::from(rest)
                 }
-            }
-            if self.extent(id).end > end {
+            };
+            if after + bytes > end {
                 return false;
             }
-            let about = self.about[id] & !USED;
-            self.about.set(id, about);
         }
-        self.table_used = self.table.iter().filter(|&&id| id != NONE).count();
-        self.table_used == count
+        self.table.iter().filter(|&&id| id != NONE).count() == count
             && self
                 .table
                 .iter()
                 .all(|&id| id == NONE || (id as usize) < count)
+    }
+
+    /// Uses are restored separately from the tail after loading a file.
+    pub(crate) fn restore(&mut self) {
+        self.trust();
+        for id in 0..self.len() {
+            if self.about[id] & USED != 0 {
+                self.about.set(id, self.about[id] & !USED);
+            }
+        }
     }
 }
 

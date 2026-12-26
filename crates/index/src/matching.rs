@@ -157,6 +157,26 @@ impl Word {
         (pattern.minus == 0 && pattern.units.is_empty()).then_some(*key)
     }
 
+    /// Largest score away from the beginning for a key whose row proves
+    /// the match. A single literal can cover at most half of such a name.
+    pub fn inside_bound(&self) -> Option<(u8, u32)> {
+        let [pattern] = &self.patterns[..] else {
+            return None;
+        };
+        let (key, fraction) = match (&pattern.keys[..], &pattern.units[..]) {
+            ([key], []) if !is_lead(*key) => (*key, 50),
+            ([], [Unit::Lead(key)]) => (*key, 100),
+            _ => return None,
+        };
+        crate::sieve::single(key)?;
+        Some((
+            key,
+            (WORD_START + END_BONUS + fraction)
+                .saturating_sub(pattern.minus)
+                .max(1),
+        ))
+    }
+
     /// Whether the name can contain the word at all.
     #[inline]
     pub fn possible(&self, signature: u64) -> bool {
@@ -279,6 +299,10 @@ impl<'a> Name<'a> {
 
     pub fn keys(self) -> &'a [u8] {
         &self.names[self.begin..self.begin + self.length]
+    }
+
+    pub fn away_from_start(self, key: u8) -> bool {
+        !self.several && self.keys().first() != Some(&key)
     }
 
     /// Whether this is the name, or one of several.
@@ -525,6 +549,8 @@ fn end_of_unit(keys: &[u8], begin: usize) -> usize {
 }
 
 const START: u32 = 700;
+const WORD_START: u32 = 500;
+const END_BONUS: u32 = 60;
 
 /// Points for a word that was found from one place to another.
 #[inline]
@@ -556,13 +582,13 @@ fn points(name: Name, at: usize, end: usize) -> u32 {
     let base = match place {
         Place::Whole => 1000,
         Place::Start => START,
-        Place::WordStart => 500,
+        Place::WordStart => WORD_START,
         Place::Inside => 250,
     };
     // The word ends where a word of the name ends, or at least with its syllable.
     let ends = match keys.get(end) {
-        None => 60,
-        Some(&next) if class(next) != class(keys[end - 1]) => 60,
+        None => END_BONUS,
+        Some(&next) if class(next) != class(keys[end - 1]) => END_BONUS,
         Some(&next) if is_lead(next) && starts_unit(keys, end) => 30,
         Some(_) => 0,
     };
