@@ -155,7 +155,7 @@ impl Ui<'_> {
             t.chosen
         } else if area.contains(self.point) {
             t.hover
-        } else if plain && t.light {
+        } else if plain && !t.dark {
             t.accent.alpha(0.055)
         } else if plain {
             t.capsule
