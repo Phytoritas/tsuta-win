@@ -18,6 +18,14 @@ enum Asked {
 }
 
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).as_deref() == Some(OsStr::new("--properties")) {
+        let given: Vec<_> = std::env::args_os().skip(2).map(PathBuf::from).collect();
+        let paths = if given.is_empty() { trellis_actions::desktop::property_paths() } else { Ok(given) };
+        return match paths {
+            Ok(paths) if paths.iter().all(|p| p.is_absolute()) => ExitCode::from(u8::from(window::properties(paths).is_err())),
+            _ => ExitCode::FAILURE,
+        };
+    }
     // Installer requests never open a window or go through the running instance.
     if std::env::args_os().len() == 2 {
         let result = match std::env::args_os().nth(1).as_deref().and_then(OsStr::to_str) {

@@ -859,6 +859,11 @@ impl App {
 
     pub fn context(&self) -> Option<Context> {
         let pane = self.tab().active;
+        if self.detached.is_some() {
+            let card = self.properties.as_ref()?;
+            let folder = card.paths[0].parent().unwrap_or(&card.paths[0]).to_owned();
+            return Some(Context { pane, parent: folder.clone(), folder, items: Vec::new() });
+        }
         if let Some(find) = self.found() {
             return Some(found_context(find));
         }

@@ -45,6 +45,7 @@ const EXTRA: PCWSTR = w!("TsutaTrellisExtra");
 const CLASS: PCWSTR = w!("TsutaTrellisWindow");
 /// Another class, so nobody who looks for the usual window finds one that only waits for an answer.
 const CHOOSER: PCWSTR = w!("TsutaTrellisChooser");
+const PROPERTIES: PCWSTR = w!("TsutaTrellisProperties");
 const TIMER: usize = 1;
 /// Looks whether the window that waits for a folder is still there.
 const OWNER_TIMER: usize = 2;
@@ -171,6 +172,27 @@ pub fn choose(question: Question) -> Result<Option<PathBuf>> {
     live(app, opening, None, Some(waiting))
 }
 
+/// No restored tabs, tray icon, hotkey or connection to a running Trellis.
+pub fn properties(paths: Vec<PathBuf>) -> Result<()> {
+    if paths.is_empty() {
+        return Err(E_INVALIDARG.into());
+    }
+    begin()?;
+    let mut engine = Engine::for_a_question();
+    let settings = Settings::load(&mut engine.store);
+    let height = if paths.len() > 1 {
+        342.0
+    } else if paths[0].parent().is_none() {
+        312.0
+    } else {
+        456.0
+    };
+    let app = App::for_properties(engine, settings, paths, Instant::now());
+    let area = first_area((514.0, height), None);
+    let opening = Opening { class: PROPERTIES, style: WS_POPUP | WS_SYSMENU, owner: None, area, placement: None, hidden: false };
+    live(app, opening, None, None).map(|_| ())
+}
+
 fn begin() -> Result<()> {
     // The folder this was started from stays free.
     if let Some(windows) = std::env::var_os("SystemRoot") {
@@ -195,6 +217,7 @@ struct Opening {
 fn create(mut app: App, opening: Opening) -> Result<Rc<Window>> {
     let Opening { class, style, owner, area, placement, hidden } = opening;
     let choosing = app.choosing.is_some();
+    let detached = app.detached.is_some();
     unsafe {
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
         RegisterClassExW(&WNDCLASSEXW {
@@ -257,7 +280,7 @@ fn create(mut app: App, opening: Opening) -> Result<Rc<Window>> {
         });
         SetWindowLongPtrW(handle, GWLP_USERDATA, Rc::as_ptr(&window) as isize);
         SetWindowPos(handle, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)?;
-        if !choosing {
+        if !choosing && !detached {
             *window.drops.borrow_mut() = shell::accept_drops(handle.0 as isize, Rc::new(Drops(handle))).ok();
         }
 
@@ -267,6 +290,9 @@ fn create(mut app: App, opening: Opening) -> Result<Rc<Window>> {
             state.app.events(events);
             state.paint(handle);
         });
+        if window.closing.get() {
+            return Ok(window);
+        }
         let maximized = placement.is_some_and(|placement| placement.maximized);
         window.first_show.set(Some(first_show(maximized)));
         window.hold_owner(true);
@@ -274,14 +300,14 @@ fn create(mut app: App, opening: Opening) -> Result<Rc<Window>> {
             true => {
                 window.with(|state| state.app.hide());
             }
-            false if choosing => window.appear(),
+            false if choosing || detached => window.appear(),
             false => window.show(),
         }
         window.state.borrow().app.engine.results.announce_to(handle.0 as isize);
-        if !hidden {
+        if !hidden && !detached {
             window.with(|state| state.app.read_places());
         }
-        if class != EXTRA {
+        if class != EXTRA && !detached {
             let _ = PostMessageW(Some(handle), WM_READY, WPARAM(0), LPARAM(0));
         }
         Ok(window)
@@ -289,8 +315,10 @@ fn create(mut app: App, opening: Opening) -> Result<Rc<Window>> {
 }
 
 fn live(app: App, opening: Opening, only: Option<Only>, waiting: Option<questions::Waiting>) -> Result<Option<PathBuf>> {
-    let enabled = app.choosing.is_none() && (app.resident || settings::own_home().is_some());
+    let detached = app.detached.is_some();
+    let enabled = !detached && app.choosing.is_none() && (app.resident || settings::own_home().is_some());
     let window = create(app, opening)?;
+    let card = detached.then(|| window.clone());
     let question = window.state.borrow().app.choosing.is_some().then(|| window.clone());
     let mut desk = win::Desk::new(window, enabled);
     desk.call();
@@ -318,6 +346,10 @@ fn live(app: App, opening: Opening, only: Option<Only>, waiting: Option<question
         drop(only);
         let answer =
             question.and_then(|window| window.state.borrow_mut().app.choosing.take()).and_then(|choosing| choosing.answer);
+        let native = card.and_then(|window| window.state.borrow_mut().app.detached.take());
+        if let Some(card) = native.filter(|card| !card.native.is_empty()) {
+            let _ = trellis_actions::desktop::windows_properties(&card.native);
+        }
         trellis_actions::wait_for_shell();
         OleUninitialize();
         Ok(answer)
@@ -724,6 +756,9 @@ impl Window {
             WM_NCCALCSIZE if wparam.0 != 0 => Some(self.frame(message, wparam, lparam)),
             WM_NCHITTEST => Some(self.part_at(message, wparam, lparam)),
             WM_GETMINMAXINFO => {
+                if self.state.try_borrow().is_ok_and(|state| state.app.detached.is_some()) {
+                    return None;
+                }
                 let scale = unsafe { GetDpiForWindow(handle) } as f32 / 96.0;
                 let limits = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
                 limits.ptMinTrackSize = POINT { x: (SMALLEST.0 * scale) as i32, y: (SMALLEST.1 * scale) as i32 };
@@ -774,7 +809,7 @@ impl Window {
                 }
                 None
             }
-            WM_COPYDATA if self.closing.get() => DONE,
+            WM_COPYDATA if self.closing.get() || self.state.try_borrow().is_ok_and(|state| state.app.detached.is_some()) => DONE,
             WM_COPYDATA => {
                 let data = unsafe { &*(lparam.0 as *const COPYDATASTRUCT) };
                 if data.dwData == END {
@@ -890,7 +925,7 @@ impl Window {
         };
         let app = &state.app;
         let point = self.client_point(halves(lparam), app.scale);
-        if !app.maximized && point.y < EDGE {
+        if app.detached.is_none() && !app.maximized && point.y < EDGE {
             return match point.x {
                 x if x < CORNER => part(HTTOPLEFT),
                 x if x > app.width - CORNER => part(HTTOPRIGHT),
@@ -1411,6 +1446,9 @@ impl Window {
 
     /// Keeps what the next start needs.
     fn note(&self) {
+        if self.state.try_borrow().is_ok_and(|state| state.app.detached.is_some()) {
+            return;
+        }
         let mut area = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
         // A window that waited in the tray since the start keeps the place it had the last time.
         let seen = self.first_show.get().is_none();

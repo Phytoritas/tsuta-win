@@ -27,6 +27,12 @@ use trellis_files::{
 use trellis_words::words;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
+#[derive(Default)]
+pub(crate) struct Detached {
+    pub native: Vec<PathBuf>,
+    pub unblocking: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
     Name,
@@ -175,6 +181,9 @@ impl App {
     fn native_properties(&mut self, paths: Vec<PathBuf>) {
         if system::trial() {
             self.say(words().properties_failed, None, true);
+        } else if let Some(window) = &mut self.detached {
+            window.native = paths;
+            self.close();
         } else {
             self.engine.actions.show_properties(paths);
         }
@@ -205,10 +214,21 @@ impl App {
     }
 
     pub(crate) fn close_properties(&mut self) {
+        if self.detached.is_some() {
+            self.close();
+            return;
+        }
         if self.properties.take().is_some() {
             self.cancel_editing();
             self.dirty = true;
         }
+    }
+
+    pub(crate) fn refresh_properties(&mut self, renamed: Option<&PathBuf>) {
+        let (Some(window), Some(card)) = (&mut self.detached, &self.properties) else { return };
+        window.unblocking = false;
+        let paths = renamed.map_or_else(|| card.paths.as_ref().clone(), |path| vec![path.clone()]);
+        self.show_properties(paths);
     }
 
     pub(crate) fn property_result(&mut self, id: Arc<AtomicBool>, reply: Reply) {
@@ -226,6 +246,10 @@ impl App {
     }
 
     pub(crate) fn property_button(&mut self, button: Button) {
+        let detached = self.detached.is_some();
+        if detached && button != Button::Close && (self.is_busy() || self.detached.as_ref().is_some_and(|w| w.unblocking)) {
+            return;
+        }
         let Some(card) = &mut self.properties else { return };
         card.focus = button;
         if button != Button::Unblock {
@@ -235,20 +259,25 @@ impl App {
             Button::Close => self.close_properties(),
             Button::Native => {
                 let paths = card.paths.as_ref().clone();
-                self.close_properties();
+                if !detached {
+                    self.close_properties();
+                }
                 self.native_properties(paths);
             }
             Button::Done if self.editing.is_some() => {
                 card.focus = Button::Name;
-                if self.finish_editing() {
+                if self.finish_editing() && !detached {
                     self.close_properties();
                 }
             }
             Button::Done => {
                 let (read_only, hidden) = card.changes();
                 let items = card.details.take().map(|details| details.items).unwrap_or_default();
-                self.close_properties();
-                if (read_only.is_some() || hidden.is_some()) && !system::trial() {
+                let apply = (read_only.is_some() || hidden.is_some()) && !system::trial();
+                if !detached || !apply {
+                    self.close_properties();
+                }
+                if apply {
                     self.ask(api::Request::Attributes { items, read_only, hidden }, Asked::default());
                 }
             }
@@ -278,6 +307,19 @@ impl App {
                     }
                     Button::Target => {
                         if let Some(target) = details.target.take() {
+                            if detached {
+                                if !system::trial()
+                                    && std::env::current_exe()
+                                        .and_then(|exe| std::process::Command::new(exe).arg("--select").arg(&target).spawn())
+                                        .is_err()
+                                {
+                                    details.target = Some(target);
+                                    self.say(words().properties_failed, None, true);
+                                    return;
+                                }
+                                self.close_properties();
+                                return;
+                            }
                             self.close_properties();
                             if let Some(parent) = target.parent() {
                                 self.go_to_path(parent);
@@ -297,12 +339,17 @@ impl App {
                     Button::Unblock => {
                         if let Some(mark) = details.mark.take() {
                             let path = card.paths[0].clone();
-                            self.close_properties();
+                            if let Some(window) = &mut self.detached {
+                                window.unblocking = true;
+                            } else {
+                                self.close_properties();
+                            }
                             if !system::trial()
                                 && !self.engine.ask(move |results| {
                                     results.push(Event::Unblocked(trellis_actions::unblock(&path, &mark)));
                                 })
                             {
+                                self.refresh_properties(None);
                                 self.say(words().paths_busy, None, true);
                             }
                         }
@@ -332,6 +379,7 @@ impl App {
                 VK_HOME => card.scroll(isize::MIN),
                 VK_END => card.scroll(isize::MAX),
                 VK_F2 if card.controls.contains(&Button::Name) => self.property_button(Button::Name),
+                VK_Z if mods.ctrl && !repeat && self.detached.is_some() => self.run(crate::app::Command::Undo),
                 VK_RETURN | VK_SPACE if !repeat => {
                     let focus = card.focus;
                     self.property_button(focus);

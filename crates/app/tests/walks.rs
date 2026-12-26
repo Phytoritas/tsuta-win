@@ -349,6 +349,35 @@ fn entry(name: &str, folder: bool, size: u64) -> Entry {
 }
 
 #[test]
+fn desktop_properties_can_rename_undo_and_close_without_opening_a_folder() {
+    use tsuta_trellis::properties::Button as Key;
+    let mut walk = Walk::new("desktop-properties", &["one.txt"]);
+    let settings = walk.app.settings.clone();
+    walk.app = App::for_properties(Engine::for_a_question(), settings, vec![walk.path("one.txt")], Instant::now());
+    (walk.app.width, walk.app.height, walk.app.scale) = (514.0, 456.0, 1.0);
+    walk.requests.clear();
+    let ready = |app: &App| app.properties.as_ref().is_some_and(|c| c.details.is_some()) && !app.is_busy();
+    walk.until("desktop file", ready);
+    assert!(walk.app.pane().column().is_none());
+    assert!(!walk.app.resident);
+    walk.key(VK_F2, NONE);
+    walk.letters("두 번째");
+    walk.key(VK_RETURN, NONE);
+    walk.until("desktop name", ready);
+    assert_eq!(walk.app.properties.as_ref().unwrap().paths[0], walk.path("두 번째.txt"));
+    walk.key(VK_Z, CTRL);
+    walk.until("undo from desktop", ready);
+    assert_eq!(walk.app.properties.as_ref().unwrap().paths[0], walk.path("one.txt"));
+    assert!(walk.path("one.txt").is_file());
+    walk.click_on(Target::Property(Key::Hidden), NONE);
+    assert!(walk.app.properties.as_ref().unwrap().dirty());
+    assert!(!walk.requests.contains(&Request::Close));
+    walk.key(VK_ESCAPE, NONE);
+    walk.settle();
+    assert!(walk.requests.contains(&Request::Close));
+}
+
+#[test]
 fn properties_follows_the_selection_cancels_and_renames_with_undo() {
     use tsuta_trellis::properties::Button as Key;
     let mut walk = Walk::new("properties", &["one.txt", "two.txt", r"folder\child.txt"]);

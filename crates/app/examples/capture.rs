@@ -3,7 +3,8 @@
 //!     capture <sample folder> [lang=en|ko] [favorites=Name,Name] [size=1240x780] [scale=2] [look=light|dark] [wall=picture] [at=folder] step...
 //! With recent=folder,folder it shows the window that chooses a folder for another program.
 //! With places=on it shows invented cloud roots, a portable device, WSL and the editor command.
-//! After Alt+Enter, properties:sample substitutes an invented location and application for a picture.
+//! properties=one.txt,two.txt shows the standalone card. After Alt+Enter,
+//! properties:sample substitutes an invented location and application for a picture.
 //! Steps are for example click:100,80 row:0,name key:ctrl+f type:text wait:300 shot:file.png, and visit:path
 //! for a path that comes from another program.
 //! With pointer=on, move:200,100 film:frames,30 glide:320,150,400 click:320,150 rest:600
@@ -146,6 +147,10 @@ fn main() -> Result<()> {
                 Instant::now(),
             )
         }
+        None if let Some(paths) = option("properties") => {
+            let paths = paths.split(',').map(|path| sample.join(path)).collect();
+            App::for_properties(Engine::for_a_question(), settings, paths, Instant::now())
+        }
         None => App::new(Engine::start(), settings, Some(start), Instant::now()),
     };
     (app.width, app.height, app.scale) = (width, height, scale);
@@ -258,7 +263,10 @@ impl Stage {
                 } else {
                     let card = self.app.properties.as_mut().expect("open Properties first");
                     let d = card.details.as_mut().expect("file or folder");
-                    if Language::current() != Language::windows() && d.entry.as_ref().is_some_and(|e| !e.folder) {
+                    if Language::current() != Language::windows()
+                        && d.kind != words().file_various
+                        && d.entry.as_ref().is_some_and(|e| !e.folder)
+                    {
                         let ext = card.paths[0].extension().unwrap_or_default().to_string_lossy().to_uppercase();
                         d.kind = (words().file_type)(&ext);
                     }

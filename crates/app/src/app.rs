@@ -661,6 +661,8 @@ pub struct App {
     pub save_due: Option<Instant>,
     /// This window is only there to choose a folder for another program.
     pub choosing: Option<Choosing>,
+    /// The desktop asked for only the Properties card.
+    pub(crate) detached: Option<crate::properties::Detached>,
     /// Closing the window may hide it instead, because it can be called back.
     pub resident: bool,
     /// The window is out of sight. Nothing is drawn until it comes back.
@@ -786,13 +788,30 @@ impl App {
     }
 
     pub(crate) fn with_tags(
-        mut engine: Engine,
+        engine: Engine,
         settings: Settings,
         start: Option<PathBuf>,
         choosing: Option<Choosing>,
         now: Instant,
         tags: Option<Tags>,
     ) -> Self {
+        let mut app = App::empty(engine, settings, choosing, now, tags);
+        app.restore(start);
+        if !app.engine.store.troubles.is_empty() {
+            app.say(app.engine.store.troubles.join(" "), None, true);
+        }
+        app
+    }
+
+    pub fn for_properties(engine: Engine, settings: Settings, paths: Vec<PathBuf>, now: Instant) -> Self {
+        let mut app = App::empty(engine, settings, None, now, Some(Tags::default()));
+        app.tabs.push(Tab::default());
+        app.detached = Some(Default::default());
+        app.show_properties(paths);
+        app
+    }
+
+    fn empty(mut engine: Engine, settings: Settings, choosing: Option<Choosing>, now: Instant, tags: Option<Tags>) -> Self {
         let language = settings.language.unwrap_or_else(trellis_words::Language::windows);
         if language != trellis_words::Language::current() {
             language.select();
@@ -804,6 +823,7 @@ impl App {
             settings,
             save_due: None,
             choosing,
+            detached: None,
             resident: false,
             hidden: false,
             starts_with_windows: false,
@@ -888,10 +908,6 @@ impl App {
             requests: Vec::new(),
         };
         app.apply_look();
-        app.restore(start);
-        if !app.engine.store.troubles.is_empty() {
-            app.say(app.engine.store.troubles.join(" "), None, true);
-        }
         app
     }
 
@@ -1217,7 +1233,10 @@ impl App {
                 Event::Files(event) => self.files_event(event),
                 Event::Windows(result) => self.windows_result(result),
                 Event::Properties(id, result) => self.property_result(id, result),
-                Event::Unblocked(ok) => self.say(if ok { words().unblocked } else { words().unblock_failed }, None, !ok),
+                Event::Unblocked(ok) => {
+                    self.refresh_properties(None);
+                    self.say(if ok { words().unblocked } else { words().unblock_failed }, None, !ok);
+                }
                 Event::Names { field, pattern, plan } => self.names_checked(field, pattern, plan),
                 Event::Holders(retry, holders) if !holders.is_empty() => {
                     self.ask_user(Dialog::Held(Box::new(crate::held::Held::new(*retry, holders))))
@@ -1528,6 +1547,8 @@ impl App {
 
     fn action_ended(&mut self, status: actions::ActionStatus, quick: bool) {
         let mut asked = self.asked.remove(&status.id).unwrap_or_default();
+        let rename = status.kind == actions::ActionKind::Rename || asked.undoes == Some(actions::ActionKind::Rename);
+        self.refresh_properties(status.results.first().filter(|_| rename));
         let count = asked.count.max(status.results.len()).max(1);
         if let Some(retry) = crate::held::Retry::of(&status, &mut asked) {
             self.find_holder(retry);

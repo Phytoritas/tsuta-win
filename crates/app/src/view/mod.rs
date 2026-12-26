@@ -59,6 +59,25 @@ impl App {
         self.wanted.clear();
         self.tip = None;
         self.moving = false;
+        if self.detached.is_some() {
+            self.covered = false;
+            canvas.fill(Rect::new(0.0, 0.0, self.width, self.height), self.theme.popup);
+            self.paint_properties(canvas);
+            if self.notice.is_some() || self.is_busy() {
+                self.paint_status(canvas, Rect::new(0.0, self.height - STATUS, self.width, STATUS));
+            }
+            self.paint_dialog(canvas);
+            self.speak_controls();
+            self.paint_tip(canvas);
+            self.keep_thumbnails();
+            self.ask_colours();
+            if self.title != words().properties {
+                self.title = words().properties.to_owned();
+                self.requests.push(Request::Title(self.title.clone()));
+            }
+            self.dirty = false;
+            return self.moving;
+        }
         self.glide(seconds);
 
         let frame = self.arrange();

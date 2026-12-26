@@ -1,6 +1,7 @@
 //! Write side of Trellis. See [api] for the contract.
 pub mod api;
 pub mod archive;
+pub mod desktop;
 pub mod locks;
 pub mod naming;
 pub mod window;

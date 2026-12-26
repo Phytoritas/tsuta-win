@@ -56,7 +56,7 @@ unsafe extern "system" fn subclass(
     unsafe { DefSubclassProc(hwnd, msg, w, l) }
 }
 
-struct Popup(HMENU);
+pub(crate) struct Popup(pub HMENU);
 impl Drop for Popup {
     fn drop(&mut self) {
         let _ = unsafe { DestroyMenu(self.0) };
@@ -83,11 +83,11 @@ struct ProcessReference {
 }
 impl IAgileObject_Impl for ProcessReference_Impl {}
 
-struct Host {
+pub(crate) struct Host {
     _reference: IAgileObject,
 }
 impl Host {
-    fn install() -> Option<Self> {
+    pub(crate) fn install() -> Option<Self> {
         if unsafe { SHGetInstanceExplorer() }.is_ok() {
             return None;
         }

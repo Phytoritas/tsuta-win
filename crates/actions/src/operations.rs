@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn create(parent: &Path, name: &OsStr) -> Result<(Step, PathBuf)> {
+pub(crate) fn create(parent: &Path, name: &OsStr) -> Result<(Step, PathBuf)> {
     safe_path(parent)?;
     let base = named(parent, name)?;
     let mut path = base.clone();

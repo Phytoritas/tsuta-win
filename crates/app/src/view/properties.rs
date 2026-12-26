@@ -112,8 +112,13 @@ impl App {
         if let Some(parts) = &mut self.spoken {
             parts.clear();
         }
-        self.react(all, Target::Property(Key::Close));
-        canvas.fill(all, Color::rgb(0x04110B).alpha(if t.dark { 0.36 } else { 0.18 }));
+        let detached = self.detached.is_some();
+        if detached {
+            self.react(Rect { h: 76.0, ..all }, Target::Title);
+        } else {
+            self.react(all, Target::Property(Key::Close));
+            canvas.fill(all, Color::rgb(0x04110B).alpha(if t.dark { 0.36 } else { 0.18 }));
+        }
         let rows = self.property_rows(&card);
         let naming = self.editing.is_some();
         let changing = card.dirty();
@@ -125,12 +130,23 @@ impl App {
             0.0
         };
         let fixed = 34.0 + 64.0 + extra + 55.0;
-        let room = (all.h - 28.0 - fixed).max(26.0);
+        let margin = if !detached {
+            28.0
+        } else if self.notice.is_some() || self.is_busy() {
+            STATUS
+        } else {
+            0.0
+        };
+        let room = (all.h - margin - fixed).max(26.0);
         let step = (room / rows.len() as f32).clamp(26.0, 32.0);
         card.rows = rows.len();
         card.visible = (((room + 0.01) / step).floor() as usize).clamp(1, card.rows);
         card.first = card.first.min(card.rows - card.visible);
-        let inner = self.moment(canvas, 514.0, fixed + step * card.visible as f32);
+        let inner = if detached {
+            Rect { h: all.h - margin, ..all }.inset(19.0, 17.0)
+        } else {
+            self.moment(canvas, 514.0, fixed + step * card.visible as f32)
+        };
         card.controls.clear();
         self.property_heading(canvas, &mut card, inner, naming, changing);
         let table = Rect::new(inner.x, inner.y + 64.0, inner.w, step * card.visible as f32);
