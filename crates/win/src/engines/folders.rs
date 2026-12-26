@@ -15,6 +15,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use tsuta_ui::emblems::Tone;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNE_UPDATEITEM, SHCNF_IDLIST, SHCNF_PATHW, SHChangeNotify};
 use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, EnumWindows, GetClassNameW, PostMessageW, WM_COMMAND};
 use windows::core::{BOOL, HSTRING};
@@ -61,6 +62,23 @@ fn tell(folders: &[PathBuf]) {
     for folder in folders {
         let path = HSTRING::from(folder.as_path());
         unsafe { SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, Some(path.as_ptr().cast()), None) };
+    }
+}
+
+/// The previews of folders need COM on their own thread. Borrowed from another thread, it ends with that one.
+struct Com(bool);
+
+impl Com {
+    fn enter() -> Self {
+        Self(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok())
+    }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() }
+        }
     }
 }
 
@@ -121,16 +139,12 @@ impl Engines {
         let (post, home, latest) = (self.post.clone(), self.home.clone(), self.folder_icons.clone());
         let number = latest.fetch_add(1, Ordering::Relaxed) + 1;
         let work = move || {
-            use windows::Win32::System::Com::*;
             let _turn = turn();
             if latest.load(Ordering::Relaxed) != number {
                 return;
             }
-            let entered = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+            let _com = Com::enter();
             post.put(News::FolderIcons(number, sync(&home, wanted).map_err(|_| ())));
-            if entered {
-                unsafe { CoUninitialize() }
-            }
         };
         if std::thread::Builder::new().name("folder icons".to_owned()).spawn(work).is_err() {
             self.post.put(News::FolderIcons(number, Err(())));

@@ -82,6 +82,7 @@ pub(super) fn apply(home: &Path, desktop: &Path, icon: &str) -> Result<Vec<PathB
     if !stays_here(desktop) {
         return Ok(Vec::new());
     }
+    let _com = super::Com::enter();
     let found: Vec<_> = fs::read_dir(desktop)?.flatten().filter(wants).map(|entry| entry.path()).collect();
     if found.is_empty() {
         return Ok(found);
@@ -171,6 +172,7 @@ fn shows(folder: &Path, icon: &str) -> bool {
 
 /// Takes our icons away again, also from folders that were moved. What somebody else wrote since then stays.
 pub(super) fn restore(home: &Path, icon: &str) -> Result<Vec<PathBuf>> {
+    let _com = super::Com::enter();
     let mut changed = Vec::new();
     for mut one in recorded(home)? {
         let ours = |folder: &Path| read(folder, "IconResource").is_some_and(|now| now.eq_ignore_ascii_case(icon));
@@ -259,12 +261,8 @@ impl Watch {
         let leave = Arc::new(Signal(unsafe { CreateEventW(None, true, false, None) }.ok()?));
         let watch = Watch(leave.clone());
         let run = move || {
-            use windows::Win32::System::Com::*;
-            let entered = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+            let _com = super::Com::enter();
             let _ = follow(&home, &leave);
-            if entered {
-                unsafe { CoUninitialize() }
-            }
         };
         std::thread::Builder::new().name("desktop folders".to_owned()).stack_size(512 * 1024).spawn(run).ok()?;
         Some(watch)
