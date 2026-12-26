@@ -1,7 +1,7 @@
 //! Follow a system move loop without installing a mouse hook.
 
 use super::arrows::{corner, side};
-use super::place::{self, Start};
+use super::place::{self, Placed, Start};
 use super::resize::Resize;
 use super::{CANCELLED, DRAG, Engine, Hit, Plan, SnapChange, cursor, inside, zones};
 use crate::monitors::monitor_of;
@@ -88,6 +88,30 @@ fn sizing(window: WindowId, at: (i32, i32)) -> bool {
     (HTLEFT..=HTBOTTOMRIGHT).contains(&(hit as u32))
 }
 
+/// The first news of a fast drag comes when the pointer is already ahead of the window, often above its upper edge.
+/// Only what the window does next tells a move from a change of size.
+enum Way {
+    Unsure,
+    Move,
+    /// None for a window that we did not place. Windows changes its size alone.
+    Size(Option<Resize>),
+}
+
+fn resized(before: Rect, now: Rect) -> bool {
+    (now.width() - before.width()).abs() > 3 || (now.height() - before.height()).abs() > 3
+}
+
+/// Whether it is a change of size, as soon as that shows.
+fn sized(before: Rect, now: Rect) -> Option<bool> {
+    if resized(before, now) {
+        return Some(true);
+    }
+    let steps = (now.left - before.left)
+        .abs()
+        .max((now.top - before.top).abs());
+    (steps > 4).then_some(false)
+}
+
 pub(super) struct Drag {
     window: WindowId,
     all: Vec<Monitor>,
@@ -97,7 +121,8 @@ pub(super) struct Drag {
     min: Smallest,
     held: (i32, i32),
     previous: Option<Selection>,
-    resize: Option<Resize>,
+    way: Way,
+    placed: Option<Placed>,
     restore: bool,
     moved: bool,
 }
@@ -116,20 +141,46 @@ impl Drag {
         held_frame(self.initial, self.held, at, size, monitor.dpi)
     }
 
-    fn update(&mut self, engine: &mut Engine, at: (i32, i32)) {
-        if let Some(resize) = self.resize.as_mut() {
-            resize.follow(self.window);
+    fn decide(&mut self, engine: &Engine, far: i32, last: bool) {
+        let Some(now) = seen_frame(self.window.handle()) else {
+            return;
+        };
+        let size = match sized(self.initial, now) {
+            Some(size) => size,
+            // Windows can also draw only an outline until the button goes up.
+            None if far >= pixels(16, self.dpi) => sizing(self.window, self.held),
+            None if last && self.placed.is_some_and(|p| resized(p.frame, now)) => true,
+            None => return,
+        };
+        self.moved = !size;
+        self.way = if size {
+            let resize = self.placed.and_then(|p| {
+                let monitor = self.all.iter().find(|m| m.handle == p.monitor)?;
+                Some(Resize::new(p, &engine.places, monitor, &self.all))
+            });
+            Way::Size(resize)
+        } else {
+            Way::Move
+        };
+    }
+
+    fn update(&mut self, engine: &mut Engine, at: (i32, i32), last: bool) {
+        let far = (at.0 - self.held.0).abs().max((at.1 - self.held.1).abs());
+        if matches!(self.way, Way::Unsure) {
+            self.decide(engine, far, last);
+        }
+        match &mut self.way {
+            Way::Move => self.moved |= far >= pixels(5, self.dpi),
+            Way::Size(Some(resize)) => resize.follow(self.window),
+            _ => {}
+        }
+        if !self.moved {
             return;
         }
         let Some(monitor) = self.all.iter().find(|m| inside(m.area, at)) else {
             return;
         };
-        if !self.moved
-            && ((at.0 - self.held.0).abs().max((at.1 - self.held.1).abs()) >= pixels(5, self.dpi))
-        {
-            self.moved = true;
-        }
-        if self.restore && self.moved {
+        if self.restore {
             let wanted = self.restored(at, monitor);
             if unsafe { IsZoomed(self.window.handle()) }.as_bool() {
                 let _ = unsafe { ShowWindowAsync(self.window.handle(), SW_RESTORE) };
@@ -189,31 +240,21 @@ impl Engine {
         let Some(frame) = seen_frame(window.handle()) else {
             return;
         };
-        let sizing = sizing(window, at);
         let placed = self.places.iter().copied().find(|p| {
             p.window == window
                 && p.same()
-                && if sizing {
-                    // A fast resize can reach us after the first edge has already moved.
-                    ((p.frame.left - frame.left).abs() <= 3
+                // A fast drag can reach us after the window or one of its edges has already moved.
+                && (!resized(p.frame, frame)
+                    || ((p.frame.left - frame.left).abs() <= 3
                         || (p.frame.right - frame.right).abs() <= 3)
                         && ((p.frame.top - frame.top).abs() <= 3
-                            || (p.frame.bottom - frame.bottom).abs() <= 3)
-                } else {
-                    (p.frame.width() - frame.width()).abs() <= 3
-                        && (p.frame.height() - frame.height()).abs() <= 3
-                }
+                            || (p.frame.bottom - frame.bottom).abs() <= 3))
         });
-        let resize = if sizing {
-            let Some(p) = placed else { return };
-            Some(Resize::new(p, &self.places, monitor, &all))
-        } else {
-            None
-        };
         if let Some(p) = placed {
             start.original = p.original;
         }
-        let restore = placed.is_some() || unsafe { IsZoomed(window.handle()) }.as_bool();
+        // A maximized window has no edges to pull, and Windows leaves it where it is.
+        let zoomed = unsafe { IsZoomed(window.handle()) }.as_bool();
         let dpi = monitor.dpi;
         let min = tidy::smallest(window);
         self.drag = Some(Drag {
@@ -225,8 +266,9 @@ impl Engine {
             min,
             held: at,
             previous: None,
-            resize,
-            restore,
+            way: if zoomed { Way::Move } else { Way::Unsure },
+            placed,
+            restore: placed.is_some() || zoomed,
             moved: false,
         });
         if unsafe { SetTimer(Some(self.window), DRAG, 16, None) } == 0 {
@@ -245,9 +287,12 @@ impl Engine {
             && drag.start.before.is_same()
             && let Some(at) = cursor()
         {
-            drag.update(self, at);
+            drag.update(self, at, false);
             self.drag = Some(drag);
-            if !down() {
+            let ours = |drag: &Drag| !matches!(drag.way, Way::Size(None));
+            if !self.drag.as_ref().is_some_and(ours) {
+                self.take_drag();
+            } else if !down() {
                 // Windows normally sends MOVESIZEEND first. The window may also have closed.
                 self.end_drag(window);
             }
@@ -262,7 +307,7 @@ impl Engine {
         let _ = unsafe { KillTimer(Some(self.window), DRAG) };
         self.pane = None;
         self.hits.clear();
-        if drag.resize.is_none() {
+        if matches!(drag.way, Way::Move) {
             self.tell(SnapChange::DragEnded);
         }
         Some(drag)
@@ -270,7 +315,7 @@ impl Engine {
 
     pub(super) fn cancel_drag(&mut self) {
         if let Some(drag) = self.take_drag() {
-            if let Some(resize) = drag.resize {
+            if let Way::Size(Some(resize)) = drag.way {
                 resize.cancel();
             }
             if drag.restore && drag.moved && drag.start.before.is_same() {
@@ -292,14 +337,16 @@ impl Engine {
             return;
         };
         let mut drag = self.drag.take().unwrap();
-        drag.update(self, at);
+        drag.update(self, at, true);
         self.drag = Some(drag);
         let drag = self.take_drag().unwrap();
         if !drag.start.before.is_same() {
             return;
         }
-        if let Some(resize) = drag.resize {
-            resize.finish(self, window, drag.start.before);
+        if let Way::Size(resize) = drag.way {
+            if let Some(resize) = resize {
+                resize.finish(self, window, drag.start.before);
+            }
             return;
         }
         let Some(monitor) = drag.all.iter().find(|m| inside(m.area, at)) else {
@@ -346,6 +393,19 @@ mod tests {
         assert!(preview.pane);
         assert_eq!(preview.target, Some(Zone(Thirds, 2)));
         assert!(!one(-960, 200).pane);
+    }
+
+    #[test]
+    fn a_quick_drag_is_judged_by_what_the_window_does() {
+        let before = Rect::new(220, 210, 740, 460);
+        assert_eq!(sized(before, before.moved(2, -3)), None);
+        assert_eq!(sized(before, before.moved(40, -90)), Some(false));
+        let mut pulled = before;
+        pulled.top -= 90;
+        assert_eq!(sized(before, pulled), Some(true));
+        pulled.top = before.top;
+        pulled.right -= 20;
+        assert_eq!(sized(before, pulled), Some(true));
     }
 
     #[test]

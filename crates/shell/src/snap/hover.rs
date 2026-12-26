@@ -5,6 +5,8 @@ use crate::monitors::monitor_of;
 use crate::{Monitor, Rect, WindowId, monitors, pixels, tidy};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_BUTTON_BOUNDS, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -82,7 +84,8 @@ impl Engine {
 }
 
 fn maximize_button((x, y): (i32, i32)) -> Option<(WindowId, Rect, Monitor)> {
-    let window = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
+    let under = unsafe { WindowFromPoint(POINT { x, y }) };
+    let window = unsafe { GetAncestor(under, GA_ROOT) };
     let whole = tidy::whole_window(window)?;
     if y > whole.top + pixels(76, unsafe { GetDpiForWindow(window) }.max(96))
         || !super::place::resizable(window.into())
@@ -94,41 +97,65 @@ fn maximize_button((x, y): (i32, i32)) -> Option<(WindowId, Rect, Monitor)> {
     if y > whole.top + pixels(76, monitor.dpi) || !super::place::movable(window.into()) {
         return None;
     }
-    let ask = |what, l| {
+    let at = (x as u16 as isize) | ((y as u16 as isize) << 16);
+    let ask = |window| {
         let mut reply = 0;
         let how = SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT;
         let done = unsafe {
             SendMessageTimeoutW(
                 window,
-                what,
+                WM_NCHITTEST,
                 WPARAM(0),
-                LPARAM(l),
+                LPARAM(at),
                 how,
                 30,
                 Some(&mut reply),
             )
         };
-        (done.0 != 0).then_some(reply)
+        if done.0 != 0 { reply as u32 } else { 0 }
     };
-    let at = (x as u16 as isize) | ((y as u16 as isize) << 16);
-    if ask(WM_NCHITTEST, at)? != HTMAXBUTTON as usize {
-        return None;
-    }
-    let mut bar = TITLEBARINFOEX {
-        cbSize: size_of::<TITLEBARINFOEX>() as u32,
-        ..Default::default()
-    };
-    ask(WM_GETTITLEBARINFOEX, &raw mut bar as isize);
-    let rect = Rect::from(bar.rgrect[3]);
-    let button = if inside(rect, (x, y)) {
-        rect
-    } else {
-        // A custom caption may answer HTMAXBUTTON without publishing its bounds.
-        let w = pixels(46, monitor.dpi);
-        let h = pixels(32, monitor.dpi);
+    let (w, h) = (pixels(46, monitor.dpi), pixels(32, monitor.dpi));
+    let mut corner = POINT::default();
+    let _ = unsafe { ClientToScreen(window, &mut corner) };
+    let button = if corner.y >= whole.top + pixels(20, monitor.dpi) {
+        // The usual title bar. Windows answers with the narrower buttons of older versions, so only the
+        // bounds of those on the screen tell which one lies under the pointer.
+        let style = unsafe { GetWindowLongPtrW(window, GWL_STYLE) } as u32;
+        if style & WS_MAXIMIZEBOX.0 == 0
+            || ![HTMINBUTTON, HTMAXBUTTON, HTCLOSE].contains(&ask(window))
+        {
+            return None;
+        }
+        middle_button(caption_buttons(window)?.moved(whole.left, whole.top), w)
+    } else if ask(under) == HTMAXBUTTON || (under != window && ask(window) == HTMAXBUTTON) {
+        // A title bar of its own, sometimes with the buttons in a child window. It need not tell their bounds.
         Rect::new(x - w / 2, y - h / 2, w, h).kept_in(&whole)
+    } else {
+        return None;
     };
-    Some((window.into(), button, monitor))
+    inside(button, (x, y)).then(|| (window.into(), button, monitor))
+}
+
+/// All three together, from the corner of the window.
+fn caption_buttons(window: HWND) -> Option<Rect> {
+    let mut area = RECT::default();
+    let (place, size) = ((&raw mut area).cast(), size_of::<RECT>() as u32);
+    unsafe { DwmGetWindowAttribute(window, DWMWA_CAPTION_BUTTON_BOUNDS, place, size) }.ok()?;
+    Some(Rect::from(area)).filter(|area| !area.is_empty())
+}
+
+/// The bounds can have a little room to the left of the buttons.
+fn middle_button(all: Rect, width: i32) -> Rect {
+    let width = width.min(all.width() / 3);
+    Rect::new(all.right - 2 * width, all.top, width, all.height())
+}
+
+#[test]
+fn the_maximize_button_lies_where_windows_paints_it() {
+    // Notepad on Windows 11 at 100 %. Its right edge on the screen is 953.
+    let button = middle_button(Rect::new(807, 210, 146, 30), 46);
+    assert_eq!((button.left, button.right), (861, 907));
+    assert_eq!(middle_button(Rect::new(0, 0, 90, 30), 46).width(), 30);
 }
 
 #[test]
