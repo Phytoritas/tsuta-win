@@ -11,8 +11,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Storage::FileSystem::*;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects, WaitForSingleObject};
-use windows::Win32::UI::Shell::{FOLDERID_Desktop, SHFILEINFOW, SHGFI_ICONLOCATION, SHGetFileInfoW};
+use windows::Win32::UI::Shell::{
+    FOLDERID_Desktop, IShellItem, IThumbnailCache, LocalThumbnailCache, SHCreateItemFromParsingName, SHFILEINFOW,
+    SHGFI_ICONLOCATION, SHGetFileInfoW, WTS_FORCEEXTRACTION,
+};
 use windows::core::HSTRING;
 
 const RECORD: &str = "desktop-folders.json";
@@ -128,7 +132,21 @@ fn dress(one: &mut Dressed, icon: &str) -> Result<()> {
     if flags & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_SYSTEM).0 == 0 && !shows(&one.folder, icon) {
         one.marked |= mark(&one.folder, flags | FILE_ATTRIBUTE_READONLY.0).is_ok();
     }
+    preview_again(&one.folder);
     Ok(())
+}
+
+/// Windows finds the preview it once made of a folder by the time of the last change, which stays as it was. So the
+/// yellow one would remain on the desktop. Making it again throws the old one away, even when nothing comes of it.
+fn preview_again(folder: &Path) {
+    let again = || -> windows::core::Result<()> {
+        unsafe {
+            let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(folder), None)?;
+            let kept: IThumbnailCache = CoCreateInstance(&LocalThumbnailCache, None, CLSCTX_INPROC_SERVER)?;
+            kept.GetThumbnail(&item, 96, WTS_FORCEEXTRACTION, None, None, None)
+        }
+    };
+    let _ = again();
 }
 
 fn mark(folder: &Path, flags: u32) -> windows::core::Result<()> {
@@ -189,6 +207,7 @@ fn undress(one: &Dressed) -> Result<()> {
     if one.marked {
         mark(&one.folder, folder.metadata()?.file_attributes() & !FILE_ATTRIBUTE_READONLY.0)?;
     }
+    preview_again(&one.folder);
     Ok(())
 }
 
