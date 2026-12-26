@@ -1966,6 +1966,15 @@ mod tests {
         (engines, state, home)
     }
 
+    /// A thread of the engines may still finish a file of its own in there.
+    fn away(home: &Path) {
+        let until = Instant::now() + Duration::from_secs(3);
+        while let Err(error) = std::fs::remove_dir_all(home) {
+            assert!(Instant::now() < until, "{error}");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+
     #[test]
     fn alerts_ignore_a_late_answer_and_only_a_visible_visit_counts_as_read() {
         use trellis_words::Language;
@@ -1993,7 +2002,7 @@ mod tests {
         engines.visit_alerts(&mut state, false, &mut reply);
         assert!(state.alerts.rows.is_empty());
         drop(engines);
-        std::fs::remove_dir_all(home).unwrap();
+        away(&home);
     }
 
     #[test]
@@ -2019,7 +2028,7 @@ mod tests {
         assert_eq!(state.alerts.problem, Some(Problem::Read));
         assert!(state.alerts.pending.is_none());
         drop(engines);
-        std::fs::remove_dir_all(home).unwrap();
+        away(&home);
     }
 
     #[test]
@@ -2036,7 +2045,7 @@ mod tests {
         engines.shell_news(&mut state, Event::Start, &mut reply);
         assert!(reply.commands.is_empty());
         drop(engines);
-        std::fs::remove_dir_all(home).unwrap();
+        away(&home);
     }
 
     #[test]
@@ -2058,7 +2067,7 @@ mod tests {
             }
         }
         drop(engines);
-        std::fs::remove_dir_all(home).unwrap();
+        away(&home);
     }
 
     #[test]
@@ -2084,7 +2093,7 @@ mod tests {
         engines.carry_out(&mut state, Command::Unpin(second));
         assert_eq!(engines.pins, [pin("First")]);
         drop(engines);
-        std::fs::remove_dir_all(home).unwrap();
+        away(&home);
     }
 
     #[test]
@@ -2099,7 +2108,7 @@ mod tests {
         engines.shell_news(&mut state, Event::Windows(failure), &mut reply);
         assert!(refused(reply));
         drop(engines);
-        std::fs::remove_dir_all(home).unwrap();
+        away(&home);
     }
 
     #[test]
@@ -2124,7 +2133,7 @@ mod tests {
         state.tidying.sharing = false;
         assert!(opens(&ask(&mut engines, &mut state, "three")));
         drop(engines);
-        std::fs::remove_dir_all(home).unwrap();
+        away(&home);
     }
 
     #[test]
@@ -2199,7 +2208,7 @@ mod tests {
         assert!(state.moments.front().is_none());
         assert_eq!(state.moments.missed.len(), 3);
         drop(engines);
-        std::fs::remove_dir_all(home).unwrap();
+        away(&home);
     }
 
     #[test]
@@ -2241,7 +2250,7 @@ mod tests {
         wait_for(&mut engines, &mut state, |state| state.drawer.is_empty());
         assert_eq!(std::fs::read_to_string(original).unwrap(), "tomato");
         drop(engines);
-        std::fs::remove_dir_all(home).unwrap();
+        away(&home);
     }
 
     #[test]
@@ -2287,7 +2296,7 @@ mod tests {
         assert_eq!(crate::drawer::sources(&state.drawer).unwrap(), std::slice::from_ref(&original));
         assert_eq!(std::fs::read_to_string(original).unwrap(), "harvest");
         drop(engines);
-        std::fs::remove_dir_all(home).unwrap();
+        away(&home);
     }
 
     #[test]
@@ -2299,7 +2308,7 @@ mod tests {
         assert!(!state.settings.windows_colours);
         assert!(engines.end_colours().is_none());
         drop(engines);
-        std::fs::remove_dir_all(home).unwrap();
+        away(&home);
     }
 
     #[test]
@@ -2312,7 +2321,7 @@ mod tests {
         assert!(!engines.wall_busy);
         assert!(!wallpaper::pending(&home));
         drop(engines);
-        std::fs::remove_dir_all(home).unwrap();
+        away(&home);
     }
 
     #[test]
@@ -2331,7 +2340,7 @@ mod tests {
         assert_eq!(state.starts, None);
         assert!(!crate::bar::own_menu(&state).items.iter().any(|item| item.text == words::with_windows()));
         drop(engines);
-        std::fs::remove_dir_all(home).unwrap();
+        away(&home);
     }
 
     #[test]
@@ -2344,6 +2353,6 @@ mod tests {
         assert!((0.0..=1.0).contains(&load.processor) && load.memory_used < load.memory && load.memory > 0);
         assert!(load.graphics.is_none());
         drop(engines);
-        std::fs::remove_dir_all(home).unwrap();
+        away(&home);
     }
 }
