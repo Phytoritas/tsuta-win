@@ -14,7 +14,7 @@ use std::{
 };
 use trellis_words::words;
 
-/// Threads that copy small files at the same time.
+/// With a full batch of one-mebibyte files keep the same total buffer space.
 pub(crate) const LANES: usize = 16;
 
 struct Node {
@@ -626,7 +626,14 @@ fn copy_batch(job: &mut Job, nodes: &[Node], start: usize, dirs: &mut Vec<Direct
     job.status.items_done += (index - start - files.len()) as u64;
     job.status.bytes_done += weigh(&nodes[start..index]) - bytes;
     let order = line::spread(files.iter().map(|(folder, ..)| folder));
-    let threads = LANES.min(files.len().div_ceil(4));
+    let largest = files
+        .iter()
+        .map(|(_, n, _)| size(&n.meta))
+        .max()
+        .unwrap_or(0);
+    let threads = line::threads(files.len(), bytes)
+        .min(files.len().div_ceil(4))
+        .min(LANES * 1024 * 1024 / (largest as usize).max(1));
     let stopped = AtomicBool::new(job.cancelled);
     line::run(
         line::Size {

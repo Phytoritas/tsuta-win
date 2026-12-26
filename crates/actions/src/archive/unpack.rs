@@ -368,7 +368,7 @@ fn run(job: &mut Job, archive: &Path, into: &Path, gather: Gather) -> Result<()>
     let order = line::spread(layout.files.iter().map(|(_, path)| path.parent()));
     let mut stamps = vec![None; layout.files.len()];
     let mut failure = None;
-    let threads = super::threads();
+    let threads = line::threads(layout.files.len(), layout.bytes);
     line::run(
         line::Size {
             count: layout.files.len(),

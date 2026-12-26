@@ -11,11 +11,11 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-// Keep at most two decoders active on each volume. A replacement updates the
-// visible set atomically, including requests already in flight.
+// Replacing the visible set also changes how many decoders that volume needs.
 #[derive(Default)]
 struct Queue {
     running: usize,
+    decoders: usize,
     pending: VecDeque<ThumbnailKey>,
     active: HashSet<ThumbnailKey>,
     wanted: HashSet<ThumbnailKey>,
@@ -36,8 +36,27 @@ impl Queue {
             }
         }
         self.pending.append(&mut existing);
+        self.decoders = self.width();
+    }
+    fn width(&self) -> usize {
+        // Shell extensions and large pictures can each hold a full bitmap.
+        // For small images, share out batches of six and leave room for painting.
+        if self.wanted.len() <= 12
+            || !self.wanted.iter().all(|key| {
+                key.size <= 1024 * 1024
+                    && key.edge <= 256
+                    && preview::image(&preview::extension(&key.path))
+            })
+        {
+            return 2;
+        }
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        self.wanted.len().div_ceil(6).min(cores.div_ceil(4)).max(2)
     }
     fn take(&mut self) -> Option<ThumbnailKey> {
+        if self.running > self.decoders {
+            return None;
+        }
         let key = self.pending.pop_front()?;
         self.active.insert(key.clone());
         Some(key)
@@ -75,7 +94,7 @@ impl Thumbnails {
             }
             for (volume, q) in all.iter_mut() {
                 q.update(groups.remove(volume).unwrap_or_default());
-                for _ in 0..q.pending.len().min(2 - q.running) {
+                for _ in 0..q.pending.len().min(q.decoders.saturating_sub(q.running)) {
                     q.running += 1;
                     workers.push(volume.clone());
                 }

@@ -3,6 +3,11 @@
 Build the release binaries and cargo build --release -p tsuta-trellis --example measure_speed.
 Run from pwsh -NoProfile -STA. Without -Desktop this only runs the windowless example.
 -ReferenceBin <older release folder> alternates the two probes over the same fixture.
+To reproduce the 0.2.2 baseline from a checkout with full history, first run
+  ./scripts/benchmark.ps1 -PrepareReference target/before
+  cargo build --release --manifest-path target/before/Cargo.toml -p tsuta-trellis --example measure_speed
+Then pass -ReferenceBin target/before/target/release to the comparison.
+Keep the two target directories separate so Cargo cannot reuse the other build.
 For a single long file spanning many compression workers use -Files 1 -BytesPerFile 33554432.
 -Desktop adds Explorer, Windows Search and all tool pairs. Use a disposable interactive
 desktop, first with the Windows shell and then with -Shell Tsuta -Suite Windows when it is
@@ -10,10 +15,11 @@ already active. Use an indexed folder for -OutFile so Windows Search can find th
 Pass the first report's marker to -Marker for exactly the same query on the second run.
 The script never switches the shell or changes search or tool settings. Keep each JSON.
 #>
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName='Run')]
 param(
-    [Parameter(Mandatory)][string]$Bin,
-    [Parameter(Mandatory)][string]$OutFile,
+    [Parameter(Mandatory,ParameterSetName='Prepare')][string]$PrepareReference,
+    [Parameter(Mandatory,ParameterSetName='Run')][string]$Bin,
+    [Parameter(Mandatory,ParameterSetName='Run')][string]$OutFile,
     [string]$ReferenceBin,
     [ValidateRange('Positive')][int]$Runs = 7,
     [ValidateRange('Positive')][int]$Entries = 3000000,
@@ -26,6 +32,29 @@ param(
     [ValidateSet('All','Files','Index','Windows')][string]$Suite = 'All'
 )
 $ErrorActionPreference = 'Stop'
+if ($PrepareReference) {
+    $base = (New-Item -ItemType Directory -Path $PrepareReference).FullName
+    $commit = 'b7c7cfcb5b50574e8484b79ce853ad2df48a488e' # v0.2.2
+    $zip = Join-Path $base 'v0.2.2.zip'
+    git -C "$PSScriptRoot/.." archive --format=zip "--output=$zip" $commit
+    if ($LASTEXITCODE -ne 0) { throw 'The checkout must include v0.2.2.' }
+    [IO.Compression.ZipFile]::ExtractToDirectory($zip, $base)
+    $app = Join-Path $base 'crates/app'
+    Add-Content -LiteralPath "$app/Cargo.toml" -Value @'
+
+[dev-dependencies]
+tsuta-index = { path = "../index" }
+'@
+    # Only the new live Finder has this pipe. The reference runs only generated inputs.
+    $example = Get-Content -Raw -LiteralPath "$PSScriptRoot/../crates/app/examples/measure_speed.rs"
+    $start = $example.IndexOf('fn below(')
+    $end = $example.IndexOf('fn main()')
+    if ($start -lt 0 -or $end -lt $start) { throw 'Unexpected probe layout' }
+    $absent = 'fn below(_: &str) -> Value { json!({"unavailable":"no live Finder in 0.2.2"}) }'
+    $probe = $example.Substring(0, $start) + $absent + [Environment]::NewLine + $example.Substring($end)
+    Set-Content -LiteralPath "$app/examples/measure_speed.rs" -Value $probe
+    return
+}
 if ($Suite -eq 'Windows' -and !$Desktop) { throw '-Suite Windows needs -Desktop' }
 $Bin = (Resolve-Path -LiteralPath $Bin).Path
 $probe = Join-Path $Bin 'examples\measure_speed.exe'
@@ -69,8 +98,9 @@ function Get-Summary {
             $data = $valid[0].data
             $row.perKeyMs = @{ n=$data['keys'].Count; median=$data.medianMs; p95=$data.p95Ms }
         }
-        $metrics = 'ms','firstMs','completeMs','visibleMs','nameMs','contentMs','privateBytes','listedBytes','peakBytes',
-                   'readyBytes','buildMs','probeCpuMs','reads','writes','otherIo','readBytes','writtenBytes','zipBytes'
+        $metrics = 'ms','firstMs','completeMs','visibleMs','nameMs','openMs','queryMs','contentMs','privateBytes','listedBytes','peakBytes',
+                   'readyBytes','readyResidentBytes','indexFileBytes','peakResidentBytes','buildMs','probeCpuMs',
+                   'reads','writes','otherIo','readBytes','writtenBytes','zipBytes'
         foreach ($key in $metrics) {
             $numbers = @($valid | ForEach-Object { if ($null -ne $_.data[$key]) { $_.data[$key] } } | Sort-Object)
             if (!$numbers.Count) { continue }
@@ -233,6 +263,8 @@ public static class FrameProbe {
     }
     public static void Close(IntPtr window) {
         PostMessage(window, 0x10, IntPtr.Zero, IntPtr.Zero);
+        var end = Stopwatch.StartNew();
+        while (IsWindowVisible(window) && end.ElapsedMilliseconds < 3000) Thread.Sleep(20);
     }
     public static void Chord(byte letter) {
         keybd_event(0x5B,0,0,IntPtr.Zero);
@@ -387,13 +419,7 @@ function Measure-Window([string]$Program,[string[]]$Arguments,[string[]]$Owners,
         $result.hresult = $_.Exception.HResult
         return $result
     } finally {
-        if ($handle -ne [IntPtr]::Zero) {
-            [FrameProbe]::Close($handle)
-            $end = [Diagnostics.Stopwatch]::StartNew()
-            while ([FrameProbe]::IsWindowVisible($handle) -and $end.ElapsedMilliseconds -lt 3000) {
-                Start-Sleep -Milliseconds 20
-            }
-        }
+        if ($handle -ne [IntPtr]::Zero) { [FrameProbe]::Close($handle) }
         if ($owner) { $owner.Dispose() }
         if ($launch) { $launch.Dispose() }
     }
@@ -473,20 +499,30 @@ function Measure-SearchWindow([string]$Word) {
         [FrameProbe]::Chord(0x53)
         $handle = [FrameProbe]::Wait($before,@('tsuta-win'),'TsutaWin',8000)
         if ($handle -eq [IntPtr]::Zero) { return @{ unavailable='no new search window' } }
-        $window = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
         $type = [System.Windows.Automation.AutomationElement]::ControlTypeProperty
         $scope = [System.Windows.Automation.TreeScope]::Descendants
         $field = [System.Windows.Automation.PropertyCondition]::new($type,[System.Windows.Automation.ControlType]::Edit)
         $list = [System.Windows.Automation.PropertyCondition]::new($type,[System.Windows.Automation.ControlType]::ListItem)
-        if (!$window.FindFirst($scope,$field)) { return @{ unavailable='no search field' } }
+        # A visible frame can precede the first accessibility tree.
+        $edit = $null
+        do {
+            try {
+                $window = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
+                $edit = $window.FindFirst($scope,$field)
+                if ($edit) { break }
+            } catch [System.Windows.Automation.ElementNotAvailableException] { }
+            Start-Sleep -Milliseconds 1
+        } while ($clock.ElapsedMilliseconds -lt 15000)
+        if (!$edit) { return @{ unavailable='no search field' } }
         $opened = $clock.Elapsed.TotalMilliseconds
-        $clock.Restart()
+        # nameMs, like Explorer's, includes opening the window. Also retain query time alone.
         if (![FrameProbe]::Type($handle,$Word)) { return @{ unavailable='search field unavailable' } }
         do {
             foreach ($row in $window.FindAll($scope,$list)) {
                 $name = $row.Current.Name
-                if ($name -eq $Word -or $name.StartsWith("$Word ", [StringComparison]::OrdinalIgnoreCase)) {
-                    return @{ openMs=$opened; nameMs=$clock.Elapsed.TotalMilliseconds }
+                if (!$row.Current.IsOffscreen -and ($name -eq $Word -or $name.StartsWith("$Word ", [StringComparison]::OrdinalIgnoreCase))) {
+                    $shown = $clock.Elapsed.TotalMilliseconds
+                    return @{ openMs=$opened; nameMs=$shown; queryMs=$shown-$opened }
                 }
             }
             Start-Sleep -Milliseconds 1

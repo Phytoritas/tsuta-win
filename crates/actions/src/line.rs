@@ -11,6 +11,17 @@ use std::{
 /// Progress inside long pieces that the reader has not seen yet, in bytes.
 const AHEAD: u64 = 16 * 1024 * 1024;
 
+/// With tiny files, opening and closing names in one directory costs more than
+/// compression. Keep several workers busy without setting up a codec per core.
+pub(crate) fn threads(count: usize, bytes: u64) -> usize {
+    let cores = std::thread::available_parallelism().map_or(4, usize::from);
+    if bytes <= count as u64 * 16 * 1024 {
+        (cores - cores / 4).min(count.div_ceil(16).max(8))
+    } else {
+        cores
+    }
+}
+
 struct State<T> {
     claimed: usize,
     /// The piece the reader waits for. Its place is the front of `done`.

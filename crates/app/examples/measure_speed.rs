@@ -17,13 +17,13 @@ use windows::Win32::System::{
 
 const WAIT: Duration = Duration::from_secs(300);
 
-fn memory() -> (usize, usize) {
+fn memory() -> PROCESS_MEMORY_COUNTERS_EX {
     let mut info = PROCESS_MEMORY_COUNTERS_EX::default();
     unsafe {
         GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut info).cast(), size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32)
             .expect("private memory");
     }
-    (info.PrivateUsage, info.PeakPagefileUsage)
+    info
 }
 
 fn io() -> IO_COUNTERS {
@@ -119,7 +119,7 @@ fn read(root: &Path, images: bool) -> Value {
         first.get_or_insert_with(|| ms(begin));
         if list.complete {
             let elapsed = ms(begin);
-            let private = memory().0;
+            let private = memory().PrivateUsage;
             let mut order = DefaultHasher::new();
             for entry in &list.entries {
                 entry.name.hash(&mut order);
@@ -241,7 +241,7 @@ fn index(root: &Path, count: usize, runs: usize) -> Value {
         assert!(start.elapsed() < WAIT);
     }
     let built = ms(start);
-    let ready = memory().0;
+    let ready = memory();
     let state = finder.state();
     assert_eq!(state.entries, count, "incomplete index fixture");
     let mut keys = Vec::new();
@@ -266,7 +266,10 @@ fn index(root: &Path, count: usize, runs: usize) -> Value {
             }
         }
     }
-    json!({"buildMs":built,"count":state.entries,"readyBytes":ready, "keys":keys})
+    drop(finder);
+    let saved = fs::metadata(path).map(|m| m.len()).ok();
+    json!({"buildMs":built,"count":state.entries,"readyBytes":ready.PrivateUsage,
+           "readyResidentBytes":ready.WorkingSetSize,"indexFileBytes":saved,"keys":keys})
 }
 
 // The running Finder serves this client. Missing drives invalidate a comparison.
@@ -310,7 +313,7 @@ fn main() {
     let kind = args.next().expect("operation");
     let root = PathBuf::from(args.next().expect("fixture"));
     let mut take = || args.next().expect("argument");
-    let before = memory().0;
+    let before = memory().PrivateUsage;
     let start = io();
     let ticks = cpu();
     let mut sample = match kind.as_str() {
@@ -326,11 +329,12 @@ fn main() {
     let end = io();
     // Process counters include opening and closing the engine but not work in other processes.
     sample["probeCpuMs"] = ((cpu() - ticks) as f64 / 10_000.0).into();
-    let (after, peak) = memory();
+    let after = memory();
     sample["version"] = env!("CARGO_PKG_VERSION").into();
     sample["beforeBytes"] = before.into();
-    sample["afterBytes"] = after.into();
-    sample["peakBytes"] = peak.into();
+    sample["afterBytes"] = after.PrivateUsage.into();
+    sample["peakBytes"] = after.PeakPagefileUsage.into();
+    sample["peakResidentBytes"] = after.PeakWorkingSetSize.into();
     sample["reads"] = (end.ReadOperationCount - start.ReadOperationCount).into();
     sample["readBytes"] = (end.ReadTransferCount - start.ReadTransferCount).into();
     sample["writes"] = (end.WriteOperationCount - start.WriteOperationCount).into();
