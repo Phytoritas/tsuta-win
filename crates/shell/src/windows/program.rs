@@ -2,7 +2,9 @@
 
 use crate::text::{taken, wide};
 use std::path::{Path, PathBuf};
-use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, FILETIME, HANDLE, HWND};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_SUCCESS, FILETIME, HANDLE, HWND, STILL_ACTIVE,
+};
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
@@ -119,7 +121,13 @@ impl Process {
     }
 
     /// Together with the number this names a process for good, because Windows uses numbers again.
+    /// None after its end, although it can still be opened while another program holds on to it.
     pub fn started(&self) -> Option<u64> {
+        let mut code = 0;
+        unsafe { GetExitCodeProcess(self.0, &mut code) }.ok()?;
+        if code != STILL_ACTIVE.0 as u32 {
+            return None;
+        }
         self.times().map(|(started, _, _)| started)
     }
 
@@ -200,6 +208,16 @@ mod tests {
         assert!(own.app_id().is_none());
         assert!(own.started().unwrap() > 0);
         assert!(Process::open(0).is_none());
+    }
+
+    #[test]
+    fn a_process_that_ended_does_not_count_while_somebody_holds_on_to_it() {
+        let mut child = std::process::Command::new("cmd")
+            .args(["/c", "exit"])
+            .spawn()
+            .unwrap();
+        child.wait().unwrap();
+        assert_eq!(Process::open(child.id()).unwrap().started(), None);
     }
 
     #[test]
