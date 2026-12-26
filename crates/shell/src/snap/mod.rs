@@ -1,26 +1,8 @@
 //! Screen splitting. All positions are in physical screen pixels.
 
 use crate::{Monitor, Rect, WindowId};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Plan {
-    Halves,
-    TwoThirds,
-    Thirds,
-    HalfAndQuarters,
-    Quarters,
-    WideMiddle,
-}
-
-/// In the order shown. Number keys start at one, vector indices at zero.
-pub fn plans(_monitor: &Monitor) -> Vec<Plan> {
-    Vec::new()
-}
-
-/// Visible window rectangles, with the margins of Tidy. Zone indices start at zero.
-pub fn zones(_monitor: &Monitor, _plan: Plan) -> Vec<Rect> {
-    Vec::new()
-}
+mod layout;
+pub use layout::{Plan, plans, zones};
 
 /// A miniature zone and its hit rectangle in the pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

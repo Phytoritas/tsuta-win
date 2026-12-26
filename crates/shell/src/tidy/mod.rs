@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::Result;
 
 /// The space between two windows in the design.
-const GAP: i32 = 12;
+pub(crate) const GAP: i32 = 12;
 const UNDO_STEPS: usize = 20;
 
 #[derive(Clone, Debug)]
