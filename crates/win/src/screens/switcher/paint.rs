@@ -10,7 +10,7 @@ use tsuta_ui::geometry::Color;
 use tsuta_ui::icons::Icon;
 use tsuta_ui::outline::Stem;
 
-fn icon(canvas: &mut Canvas, view: &View, app: &App, area: Rect) {
+pub(in crate::screens) fn icon(canvas: &mut Canvas, view: &View, app: &App, area: Rect) {
     if app.is_trellis() {
         canvas.emblem(Emblem::Folder(Tone::Jade), area, 1.0);
     } else if let Some(icon) = &app.icon {

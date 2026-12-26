@@ -320,9 +320,25 @@ impl Host {
     /// The panel gets a key before Windows makes a letter of it.
     fn key(&mut self, message: &MSG) -> bool {
         let mods = glass::mods();
-        let Some(key) = glass::key_of(VIRTUAL_KEY(message.wParam.0 as u16), mods) else { return false };
+        let code = VIRTUAL_KEY(message.wParam.0 as u16);
+        let digit = matches!(code.0, 0x31..=0x39 | 0x61..=0x69) && mods == Mods::default();
+        let key = glass::key_of(code, mods);
+        if key.is_none() && !digit {
+            return false;
+        }
         let mut program = self.program.borrow_mut();
         let Some(pane) = program.panes.iter().find(|pane| pane.frame.window == message.hwnd) else { return false };
+        let key = match key {
+            Some(key) => key,
+            // Holding the layout number must never also pick a zone.
+            None if pane.shown.screen == Some(Screen::Snap) => {
+                if message.lParam.0 & (1 << 30) != 0 {
+                    return true;
+                }
+                Key::Letter((b'0' + (code.0 & 15) as u8) as char)
+            }
+            None => return false,
+        };
         if message.lParam.0 & (1 << 30) != 0 && matches!(key, Key::Enter | Key::Space) && pane.shown.panel.confirming() {
             return true;
         }

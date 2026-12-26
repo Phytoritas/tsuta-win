@@ -4,7 +4,7 @@ use super::layout::*;
 use super::small::icon;
 use crate::panel::*;
 use crate::parts;
-use crate::state::State;
+use crate::state::{State, What};
 use crate::words;
 use std::cell::RefCell;
 use std::time::Duration;
@@ -69,6 +69,7 @@ struct Plate {
 pub struct Landing {
     plates: Vec<Plate>,
     open: bool,
+    snap: bool,
 }
 
 /// The largest part of a place beside, over or under another area. None when nothing is left.
@@ -104,9 +105,26 @@ fn colours(desk: &Desk) -> (Color, Color) {
 }
 
 impl Landing {
+    pub(crate) fn snap() -> Self {
+        Self { snap: true, ..Self::default() }
+    }
+
+    fn wanted(&self, view: &View) -> Places {
+        if !self.snap {
+            return PLACES.with(|own| own.borrow().clone());
+        }
+        let mut wanted = Places { at_once: true, ..Places::default() };
+        if let Some(split) = &view.state.split
+            && let Some(area) = split.plate(view.scale)
+        {
+            wanted.places.push(Place { window: split.window, zoom: 1.0, area, behind: 0, held: false });
+        }
+        wanted
+    }
+
     /// Brings the plates to the wanted places. New windows get new plates.
     fn follow(&mut self, motion: Motion, cx: &mut Cx) {
-        let wanted = PLACES.with(|own| own.borrow().clone());
+        let wanted = self.wanted(cx);
         let known = self.plates.iter().map(|plate| (plate.place.window, plate.place.behind, plate.place.held, plate.place.zoom));
         let same = known.eq(wanted.places.iter().map(|place| (place.window, place.behind, place.held, place.zoom)));
         if !same {
@@ -122,7 +140,7 @@ impl Landing {
             let seen = name.unwrap_or(place.area);
             let width = (seen.w - 16.0).clamp(PLACE_ICON * zoom, PLACE_WORDS.0 * zoom);
             if !same {
-                let plate = make(*place, width, zoom, cx);
+                let plate = make(*place, width, self.snap, cx);
                 cx.stage.above.add(&plate.glass);
                 cx.stage.above.add(&plate.words);
                 self.plates.push(plate);
@@ -131,7 +149,7 @@ impl Landing {
             let at = if same { index } else { self.plates.len() - 1 };
             let plate = &mut self.plates[at];
             if plate.width != width {
-                let old = std::mem::replace(&mut plate.words, words_of(*place, width, zoom, cx));
+                let old = std::mem::replace(&mut plate.words, words_of(*place, width, self.snap, cx));
                 plate.words.move_to(old.place(cx.now), Motion::AT_ONCE);
                 cx.stage.above.remove(&old);
                 cx.stage.above.add(&plate.words);
@@ -149,7 +167,7 @@ impl Landing {
                 let shared = below.area.overlap(place.area);
                 !below.held && shared.w > 1.0 && shared.h > 1.0
             });
-            let opacity = if covers { 1.0 } else { PLACE_COVERS };
+            let opacity = if covers || self.snap { 1.0 } else { PLACE_COVERS };
             plate.glass.fade_to(if place.held { PLACE_HELD } else { opacity }, motion);
             let middle = seen.center();
             let height = PLACE_WORDS.1 * zoom;
@@ -162,28 +180,45 @@ impl Landing {
     }
 }
 
-fn make(place: Place, width: f32, zoom: f32, cx: &mut Cx) -> Plate {
+fn make(place: Place, width: f32, snap: bool, cx: &mut Cx) -> Plate {
+    let zoom = place.zoom;
     let (line, ground) = colours(cx.desk);
     let (line, ground) = if place.held { (cx.desk.ink_faint, cx.desk.ground) } else { (line, ground) };
     let (w, h, border) = (place.area.w, place.area.h, PLACE_RIM * zoom);
     let glass = cx.stage.group();
-    let outer = cx.stage.plate(w, h, PLACE_RADIUS * zoom, line);
+    let outer = if snap {
+        cx.stage.outline(w, h, PLACE_RADIUS * zoom, border, line)
+    } else {
+        cx.stage.plate(w, h, PLACE_RADIUS * zoom, line)
+    };
+    let ground = if snap { ground.alpha(0.42) } else { ground };
     let inner =
         cx.stage.plate((w - border * 2.0).max(1.0), (h - border * 2.0).max(1.0), (PLACE_RADIUS - PLACE_RIM) * zoom, ground);
     glass.add(&outer);
     glass.add(&inner);
-    Plate { place, glass, outer, inner, words: words_of(place, width, zoom, cx), width }
+    Plate { place, glass, outer, inner, words: words_of(place, width, snap, cx), width }
 }
 
-fn words_of(place: Place, width: f32, zoom: f32, cx: &mut Cx) -> Layer {
+fn words_of(place: Place, width: f32, snap: bool, cx: &mut Cx) -> Layer {
+    let zoom = place.zoom;
     let (state, ink, soft, dark) = (cx.view.state, cx.desk.ink, cx.desk.ink_soft, cx.desk.theme.dark);
+    let desk = cx.view.desk;
     cx.stage.painted(cx.canvas, width, PLACE_WORDS.1 * zoom, |canvas| {
         let side = PLACE_ICON * zoom;
-        icon(canvas, state, place.window, Rect::new((width - side) / 2.0, 0.0, side, side), ink);
         let title = state.title(place.window);
-        let (first, height) = (side + PLACE_SPACE * zoom, PLACE_LINE * zoom);
-        let line = Rect::new(0.0, first, width, height);
         let style = Style { size: PLACE_NAME * zoom, ..parts::strong() }.aligned(Align::Center);
+        // Leave the desktop visible under the drag target. Only the name needs a quiet background.
+        let edge = if snap { 10.0 } else { 0.0 };
+        if snap {
+            let w = (canvas.width(title, style) + 2.0 * PADDING).max(96.0).min(width);
+            let area = Rect::new((width - w) / 2.0, 0.0, w, PLACE_WORDS.1);
+            canvas.round(area, PLACE_RADIUS, desk.ground.alpha(0.60));
+            canvas.pane_ground(area, PLACE_RADIUS, desk, state.ground);
+            canvas.bevel_rim(area, PLACE_RADIUS, desk);
+        }
+        icon(canvas, state, place.window, Rect::new((width - side) / 2.0, edge, side, side), ink);
+        let (first, height) = (edge + side + PLACE_SPACE * zoom, PLACE_LINE * zoom);
+        let line = Rect::new(edge, first, width - 2.0 * edge, height);
         let more = match (place.held, place.behind) {
             (true, _) => words::either("이 창은 그대로 있어요", "This window stays here").to_owned(),
             (_, 0) => String::new(),
@@ -200,7 +235,7 @@ fn words_of(place: Place, width: f32, zoom: f32, cx: &mut Cx) -> Layer {
 
 impl Panel for Landing {
     fn place(&mut self, room: &Room, _: &State, _: &mut Canvas) -> Rect {
-        PLACES.with(|own| own.borrow().area).unwrap_or(room.work)
+        if self.snap { room.screen } else { PLACES.with(|own| own.borrow().area).unwrap_or(room.work) }
     }
 
     /// Lies below the bar and the board.
@@ -210,6 +245,11 @@ impl Panel for Landing {
 
     fn layers(&mut self, cx: &mut Cx) {
         self.plates.clear();
+        if self.snap {
+            // No veil over the rest of the desktop while the user is dragging.
+            self.follow(Motion::AT_ONCE, cx);
+            return;
+        }
         let mut screens = PLACES.with(|own| own.borrow().screens.clone());
         if screens.is_empty() {
             screens.push(cx.area);
@@ -228,13 +268,22 @@ impl Panel for Landing {
     fn opened(&mut self, cx: &mut Cx) {
         self.follow(if self.open { MOVES } else { Motion::AT_ONCE }, cx);
         self.open = true;
-        cx.stage.all.fade_to(1.0, COMES);
+        cx.stage.all.fade_to(1.0, if self.snap { Motion::AT_ONCE } else { COMES });
     }
 
     fn closing(&mut self, cx: &mut Cx) -> Duration {
         self.open = false;
+        if self.snap {
+            return Duration::ZERO;
+        }
         cx.stage.all.fade_to(0.0, GOES);
         GOES.time
+    }
+
+    fn changed(&mut self, what: What, cx: &mut Cx) {
+        if self.snap && what == What::Snap {
+            self.follow(Motion::AT_ONCE, cx);
+        }
     }
 
     fn paint(&mut self, _: &mut Canvas, _: Rect, _: &View) {}

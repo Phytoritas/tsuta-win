@@ -135,7 +135,7 @@ pub enum Key {
     Delete,
     /// F2 is 2.
     Function(u8),
-    /// A letter or digit pressed together with Ctrl or Alt, as printed on the key, in upper case.
+    /// A letter or digit with Ctrl or Alt, or a number in the pane opened by Win+Z.
     Letter(char),
 }
 

@@ -309,6 +309,12 @@
       "alt": "A row of app icons with previews of the windows of the chosen app below it."
     },
     {
+      "clip": "win-split",
+      "title": "Side by side",
+      "text": "Hover over the maximize button, press [[Win+Z]] or drag a window to the top of the screen. Choose a layout, then pick a live preview to fill the empty space. Drag the shared edge to resize both windows. Quit Tsuta Win and Windows Snap returns.",
+      "alt": "A guide snaps to the left. A greenhouse photo fills the right half. Dragging the shared edge gives the guide more room."
+    },
+    {
       "clip": "win-resume",
       "title": "Pick up where you left off",
       "text": "Save a desk in Pick up work. Bring its folders and windows back together, then use Tidy windows to place them side by side or in three columns, on one monitor or on all of them. You can undo the layout.",

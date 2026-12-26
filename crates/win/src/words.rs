@@ -140,6 +140,9 @@ words! {
     instead: "Windows 작업 표시줄 대신 쓰기", "Replace the Windows taskbar";
     notification_shortcuts: "작업 표시줄에서 Windows 키 조합 사용", "Use Windows key shortcuts on the bar";
     group_alt_tab: "Alt+Tab을 앱별로 묶기", "Group Alt+Tab by app";
+    snap: "화면 분할에 Tsuta Win 사용", "Split the screen with Tsuta Win";
+    snap_pick: "빈칸에 놓을 창 고르기", "Choose a window for this space";
+    snap_skip: "Esc  비워 두기", "Esc  Leave empty";
     switch_all: "모든 모니터", "All monitors";
     switch_here: "이 모니터만", "This monitor only";
     switch_bring: "이 모니터로 가져오기", "Bring to this monitor";

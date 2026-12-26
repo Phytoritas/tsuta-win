@@ -255,6 +255,7 @@ pub fn switcher(state: &mut State, programs: usize, windows: usize) {
                 monitor: (1 + j % 3) as isize,
                 active: i == 0,
                 minimized: i == 1 && j % 5 == 2,
+                held: false,
                 attention: i == 7,
             });
         }
@@ -963,6 +964,71 @@ pub struct Demo {
 impl Demo {
     pub fn new(art: Option<PathBuf>) -> Demo {
         Demo { art, photos: HashMap::new(), song: 0, radios: None, finder: None }
+    }
+
+    /// The same messages as an actual gesture, with an imaginary monitor and windows.
+    pub fn split(
+        &mut self,
+        state: &mut State,
+        screen: Screen,
+        which: &str,
+        size: (u32, u32),
+        scale: f32,
+        bottom: bool,
+    ) -> Command {
+        use tsuta_shell::snap::{Plan, SnapChange, zones};
+        let px = |n: f32| (n * scale).round() as i32;
+        let area = Pixels::new(0, 0, size.0 as i32, size.1 as i32);
+        let bar = px(tsuta_ui::desk::BAR_HEIGHT);
+        let work = Pixels::new(0, if bottom { 0 } else { bar }, area.width(), area.height() - bar);
+        let monitor = Monitor { handle: 1, name: "1".into(), area, work, dpi: px(96.0) as u32, primary: true };
+        state.settings.instead = true;
+        state.tidying.monitors = vec![monitor.clone()];
+        let window = WindowId(1);
+        let plan = if which == "quarter" { Plan::Quarters } else { Plan::Halves };
+        let mut spaces = zones(&monitor, plan).into_iter().enumerate();
+        let target = spaces.next().map(|(_, place)| place);
+        let change = match screen {
+            Screen::SnapPicker => {
+                run(state, &["word"]);
+                let count = match which {
+                    "one" => 1,
+                    "many" => 26,
+                    "long" => 5,
+                    _ => 6,
+                };
+                let photos = files();
+                for i in 0..count {
+                    let id = WindowId(100 + i as isize);
+                    let app = &mut state.apps[[0, 1, 2, 4, 5, 7][i % 6]];
+                    let title = if which == "long" {
+                        format!("{} – {}.docx", crate::words::switch_sample(), i + 1)
+                    } else {
+                        photos[i % 11].0.to_owned()
+                    };
+                    app.windows.push(Open { id, title, here: true, monitor: 1, ..Open::default() });
+                    state.switches.recent.push(id);
+                }
+                state.switches.samples =
+                    photos.into_iter().take(11).filter_map(|(_, name, ..)| self.photo(name, "jpg", Some((620, 370)))).collect();
+                SnapChange::Placed { window, monitor, plan, zone: 0, free: spaces.collect(), occupied: vec![window] }
+            }
+            Screen::SnapPlate => SnapChange::Drag { window, monitor, at: (0, 0), pane: false, target, over: None },
+            _ if which == "keys" => SnapChange::Ask { window: WindowId(0), monitor },
+            _ if matches!(which, "top" | "lit" | "drag") => SnapChange::Drag {
+                window,
+                monitor,
+                at: (0, 0),
+                pane: true,
+                target: target.filter(|_| which == "drag"),
+                over: (which != "top").then_some((plan, 0)),
+            },
+            _ => {
+                let button = Pixels::new(work.right - px(92.0), work.top + px(12.0), px(46.0), px(32.0));
+                SnapChange::HoverMaximize { window, button, monitor }
+            }
+        };
+        Command::SnapChanged(Box::new(change))
     }
 
     fn photo(&mut self, name: &str, ending: &str, size: Option<(u32, u32)>) -> Option<Arc<Picture>> {

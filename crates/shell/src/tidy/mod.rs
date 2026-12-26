@@ -5,13 +5,12 @@ mod place;
 
 pub use layout::{Layout, Smallest, WIDE_SHARE, frames, frames_with};
 pub(crate) use place::whole as whole_window;
+pub(crate) use place::{Before, normal, nudge, put, strength, take_down};
 pub use place::{is_held, smallest};
-pub(crate) use place::{put, strength};
 
 use crate::errands::Errands;
 use crate::pump::lock;
 use crate::{Event, Monitor, Rect, Sink, WindowId, monitors, pixels};
-use place::Before;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -20,7 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::Result;
 
 /// The space between two windows in the design.
-const GAP: i32 = 12;
+pub(crate) const GAP: i32 = 12;
 const UNDO_STEPS: usize = 20;
 
 #[derive(Clone, Debug)]
@@ -54,13 +53,39 @@ pub struct Order {
 pub struct Tidy {
     sink: Sink,
     errands: Errands,
-    before: Arc<Mutex<Vec<Vec<Before>>>>,
+    before: History,
     on_top: Arc<Mutex<BTreeSet<WindowId>>>,
     sharing: bool,
     own: Vec<WindowId>,
 }
 
+/// Snap and Tidy share one undo stack, including the start of a pointer drag.
+pub(crate) type History = Arc<Mutex<Vec<Vec<Before>>>>;
+
+pub(crate) fn record(
+    history: &History,
+    before: Vec<Before>,
+    failed: Option<WindowId>,
+) -> TidyChange {
+    let mut moved = Moved {
+        before,
+        ..Default::default()
+    };
+    if let Some(window) = failed {
+        if exists(window) {
+            moved.refused.push(window);
+        } else {
+            moved.gone.push(window);
+        }
+    }
+    moved.remembered(history)
+}
+
 impl Tidy {
+    pub(crate) fn history(&self) -> History {
+        self.before.clone()
+    }
+
     pub(crate) fn new(sink: Sink) -> Tidy {
         let errands = Errands::new("window places");
         Tidy {

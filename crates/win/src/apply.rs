@@ -103,6 +103,10 @@ impl State {
                 self.settings.group_alt_tab = *on;
                 return Some(What::Settings);
             }
+            Command::Snap(on) => {
+                self.settings.snap = *on;
+                return Some(What::Settings);
+            }
             Command::SwitchThisMonitor(on) => {
                 self.settings.switch_this_monitor = *on;
                 return Some(What::Settings);

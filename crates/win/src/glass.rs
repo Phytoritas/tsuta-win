@@ -617,7 +617,13 @@ impl Frames for Glass {
             if !is_ours(front) && !tsuta_shell::windows::is_start(front) {
                 self.before = Destination::remember(front);
             }
-            let _ = SetForegroundWindow(frame.window);
+            if !SetForegroundWindow(frame.window).as_bool() || GetForegroundWindow() != frame.window {
+                // Windows lets only the program with the last input come to the front. After a window was dropped
+                // that is its own program. An input without any movement makes it us.
+                let nothing = INPUT { r#type: INPUT_MOUSE, ..Default::default() };
+                SendInput(&[nothing], size_of::<INPUT>() as i32);
+                let _ = SetForegroundWindow(frame.window);
+            }
             // Foreground promotion can bypass WM_WINDOWPOSCHANGING.
             let bar = HWND(GetWindowLongPtrW(frame.window, GWLP_USERDATA) as *mut _);
             if is_ours(bar) {

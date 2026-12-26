@@ -1,6 +1,7 @@
 //! The rules of Tsuta Win. Which panels are open, what closes what, who gets a key and when something is painted.
 //! Windows are behind [Frames], so the examples walk through the same rules without any.
 
+mod splitting;
 mod switching;
 
 use crate::bar::Bar;
@@ -234,6 +235,9 @@ impl<F: Frames> Program<F> {
 
     pub fn tidy_monitors(&mut self, monitors: Vec<tsuta_shell::Monitor>) {
         if self.state.tidying.monitors != monitors {
+            if self.state.split.as_ref().is_some_and(|split| !monitors.contains(&split.monitor)) {
+                self.stop_splitting();
+            }
             self.state.tidying.monitors = monitors;
             self.tell(What::Tidying);
         }
@@ -241,12 +245,17 @@ impl<F: Frames> Program<F> {
 
     /// Puts a bar on each of these monitors. Open screens follow theirs, and close when it is gone.
     pub fn set_sites(&mut self, sites: Vec<Site>) {
+        if self.sites != sites {
+            self.stop_splitting();
+        }
         let before = std::mem::replace(&mut self.sites, sites);
         self.allow_switching();
         for pane in std::mem::take(&mut self.panes) {
             let site = self.sites.iter().find(|site| site.room.monitor == pane.shown.room.monitor).copied();
             let old = before.iter().find(|site| site.room.monitor == pane.shown.room.monitor);
             match (site, old) {
+                // The user can split a screen even with its secondary bar turned off.
+                (None, None) if pane.is_open() && pane.shown.screen.is_some_and(Screen::splitting) => self.panes.push(pane),
                 (Some(site), Some(old)) if site == *old => self.panes.push(pane),
                 (Some(site), Some(old)) if site.slim == old.slim && pane.is_seen() => self.follow(pane, site),
                 _ => self.drop_pane(pane),
@@ -289,6 +298,9 @@ impl<F: Frames> Program<F> {
             return;
         };
         site.covered = covered;
+        if covered && self.state.split.as_ref().is_some_and(|split| split.monitor.handle == monitor) {
+            self.stop_splitting();
+        }
         for index in 0..self.panes.len() {
             let pane = &mut self.panes[index];
             if pane.shown.room.monitor != monitor || !pane.is_seen() {
@@ -327,11 +339,11 @@ impl<F: Frames> Program<F> {
     }
 
     fn make(&mut self, screen: Option<Screen>, panel: Box<dyn Panel>, site: Site, part: Part) -> Option<Pane<F::Frame>> {
-        let manners = panel.manners();
         let device = self.canvas.device.clone();
         let draft = Stage::without_window(&device, site.scale);
         let mut shown = Shown::new(screen, panel, draft, site.room, site.scale, part);
         shown.place(&self.state, &mut self.canvas);
+        let manners = shown.panel.manners();
         let made = self.frames.make(&device, manners, site.pixels(shown.area));
         let (mut frame, stage) = made.inspect_err(|_| self.trouble = true).ok()?;
         if matches!(screen, Some(Screen::Drawer | Screen::Handle)) {
@@ -383,7 +395,9 @@ impl<F: Frames> Program<F> {
                 place = index;
             }
         }
-        let site = if screen == Screen::Switcher
+        let site = if screen.splitting() {
+            self.state.split.as_ref().and_then(|split| self.switch_site(split.monitor.handle)).filter(|site| !site.covered)
+        } else if screen == Screen::Switcher
             && let Some(visit) = &self.state.switches.visit
         {
             self.switch_site(visit.monitor)
@@ -400,7 +414,11 @@ impl<F: Frames> Program<F> {
         let known = self.panes.iter().position(|pane| pane.shown.screen == Some(screen));
         let index = match known {
             // A window stays on the monitor it was made for.
-            Some(index) if self.panes[index].shown.room.monitor == room.monitor => {
+            Some(index)
+                if self.panes[index].shown.room.monitor == room.monitor
+                    && (screen != Screen::Snap
+                        || self.state.split.as_ref().is_some_and(|split| split.manners() == self.panes[index].manners)) =>
+            {
                 let pane = &mut self.panes[index];
                 let other = pane.shown.scale != site.scale;
                 (pane.shown.room, pane.shown.scale, pane.shown.part) = (room, site.scale, part);
@@ -458,6 +476,12 @@ impl<F: Frames> Program<F> {
     fn show(&mut self, index: usize) {
         let monitor = self.panes[index].shown.room.monitor;
         let bar = self.panes.iter().position(|pane| pane.is_bar() && pane.shown.room.monitor == monitor);
+        let bar = bar.or_else(|| {
+            // A secondary monitor need not have a bar to keep the plate below the choices.
+            (self.panes[index].shown.screen == Some(Screen::SnapPlate))
+                .then(|| self.panes.iter().position(|pane| pane.shown.screen == Some(Screen::Snap) && pane.is_open()))
+                .flatten()
+        });
         let manners = self.panes[index].manners;
         match bar.filter(|bar| manners.under_bar && *bar != index) {
             Some(bar) => {
@@ -479,6 +503,11 @@ impl<F: Frames> Program<F> {
         pane.wake = None;
         if pane.shown.screen == Some(Screen::Preview) {
             (self.state.hint, self.state.hint_held) = (None, false);
+        }
+        if matches!(pane.shown.screen, Some(Screen::Snap | Screen::SnapPicker))
+            && self.state.split.as_ref().is_some_and(|split| !split.dragging())
+        {
+            self.state.split = None;
         }
         // Commands of the last moment still count, all other wishes are too late.
         let orders = std::mem::take(&mut pane.shown.orders);
@@ -551,6 +580,9 @@ impl<F: Frames> Program<F> {
     /// The user locked the session, or came back.
     pub fn lock(&mut self, locked: bool) {
         self.locked = locked;
+        if locked {
+            self.stop_splitting();
+        }
         self.allow_switching();
         self.settle();
     }
@@ -597,6 +629,9 @@ impl<F: Frames> Program<F> {
                     Screen::Volume,
                     Screen::Notice,
                     Screen::Switcher,
+                    Screen::Snap,
+                    Screen::SnapPlate,
+                    Screen::SnapPicker,
                 ];
                 screens.iter().filter(|screen| !small.contains(screen)).copied().collect()
             };
@@ -634,6 +669,7 @@ impl<F: Frames> Program<F> {
         }
         match command {
             Command::Switch(signal) => self.switch(signal),
+            Command::SnapChanged(change) => self.snap(*change),
             Command::Shortcut(shortcut) => self.shortcut(shortcut),
             Command::Open(screen, part) => self.open(screen, part, origin),
             Command::Toggle(screen, part) => {
@@ -767,6 +803,9 @@ impl<F: Frames> Program<F> {
     }
 
     fn tell(&mut self, what: What) {
+        if what == What::Settings && !(self.state.settings.instead && self.state.settings.snap) {
+            self.stop_splitting();
+        }
         if matches!(what, What::Windows | What::Settings) {
             self.allow_switching();
             if what == What::Windows {
@@ -819,6 +858,7 @@ impl<F: Frames> Program<F> {
     /// Goes on with another device after the old one was lost.
     pub fn change_device(&mut self, device: Device) -> Result<()> {
         // Layers cannot change their device, so the windows are made again. Open screens close.
+        self.stop_splitting();
         for mut pane in std::mem::take(&mut self.panes) {
             self.last_words(&mut pane);
         }
@@ -1047,7 +1087,8 @@ impl<F: Frames> Program<F> {
     }
 
     pub fn waits_to_paint(&self, pane: &Pane<F::Frame>) -> bool {
-        pane.is_seen() && pane.paint.is_some() && (self.is_looked_at() || pane.shown.screen == Some(Screen::Switcher))
+        let own_monitor = matches!(pane.shown.screen, Some(Screen::Switcher | Screen::Snap | Screen::SnapPicker));
+        pane.is_seen() && pane.paint.is_some() && (self.is_looked_at() || own_monitor)
     }
 
     fn draw(&mut self, index: usize) {
@@ -1058,7 +1099,7 @@ impl<F: Frames> Program<F> {
         let (shown, state) = (&mut pane.shown, &self.state);
         shown.dark = state.dark;
         // Landing consists entirely of layers. A blank swap chain could span several 4K monitors.
-        if shown.screen == Some(Screen::Landing) {
+        if matches!(shown.screen, Some(Screen::Landing | Screen::SnapPlate)) {
             return;
         }
         let scale = shown.scale;

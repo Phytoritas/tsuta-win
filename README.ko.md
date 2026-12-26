@@ -46,6 +46,7 @@ Direct2D와 Windows Composition으로 직접 그려 메모리를 적게 씁니�
 | 배경화면 | 표시줄의 그림 아이콘을 눌러 다섯 풍경 중 하나를 모든 모니터에 깝니다. 그 풍경의 소리도 함께 들리고, 옆의 단추로 재생하거나 멈춥니다. 마지막 칸을 누르면 이전 배경화면이 돌아옵니다. |
 | 밝게와 어둡게 | 표시줄의 반쪽 원을 눌러 테마를 바꿉니다. 배경 바꾸는 창 위쪽에도 같은 단추가 있고, Windows 테마를 따르게 할 수도 있습니다. |
 | 창 전환 | <kbd>Alt</kbd>를 누른 채 <kbd>Tab</kbd>을 누르세요. 창이 앱별로 묶이고, 창마다 실시간 미리보기와 놓인 모니터가 보입니다. |
+| 화면 분할 | Tsuta Win이 작업 표시줄을 대신할 때 최대화 버튼에 포인터를 올리거나 창을 화면 위쪽으로 끌어 보세요. 창을 놓을 칸을 고르면 빈칸에 다른 창의 실시간 미리보기가 뜹니다. 두 창 사이의 경계를 끌면 두 창의 크기가 함께 바뀝니다. 잎을 오른쪽 버튼으로 눌러 **화면 분할에 Tsuta Win 사용**을 끌 수 있습니다. |
 | 한 줄 찾기 | <kbd>Alt</kbd>+<kbd>Space</kbd>로 파일을 찾고 앱을 엽니다. Windows 설정 화면도 이름으로 열립니다. 계산을 하거나 일정도 추가할 수 있습니다. |
 | 앱 아이콘 | 표시줄의 앱을 오른쪽 버튼으로 눌러 최근에 연 파일과 그 앱의 작업을 봅니다. 파일을 아이콘 위에 끌어다 놓으면 그 앱에서 열립니다. |
 | 작업 이어하기 | 지금 쓰는 책상을 메모와 함께 저장했다가 폴더와 창을 다시 엽니다. 활동 기록을 켜면 오늘 한 일을 돌아볼 수도 있습니다. |
@@ -273,6 +274,8 @@ gh attestation verify .\Tsuta-Win-Setup.exe --repo Phytoritas/tsuta-win
 | 작업 이어하기 | <kbd>Ctrl</kbd>+<kbd>Tab</kbd>, <kbd>Ctrl</kbd>+<kbd>N</kbd>, <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | 책상과 하루 사이를 전환, 책상 화면에서 새 책상 만들기, 저장 |
 | 저장한 책상 | <kbd>F2</kbd>, <kbd>Ctrl</kbd>+<kbd>E</kbd>, <kbd>Delete</kbd> | 이름 바꾸기, 메모 고치기, 삭제 |
 | 창 정리 | <kbd>Ctrl</kbd>+<kbd>←</kbd>, <kbd>Ctrl</kbd>+<kbd>→</kbd>, <kbd>Ctrl</kbd>+<kbd>Z</kbd> | 주로 쓰는 창을 둘 쪽 고르기, 배치 되돌리기 |
+| 화면 분할 | <kbd>Win</kbd>+<kbd>Z</kbd>를 누른 뒤 숫자 두 개 | 배치 번호와 칸 번호 고르기. 방향키나 <kbd>Tab</kbd>으로 옮긴 뒤 <kbd>Enter</kbd>를 눌러도 됩니다. <kbd>Esc</kbd>를 누르면 남은 칸을 비워 둡니다. |
+| 화면 분할 | <kbd>Win</kbd> + 방향키 | 창을 가장자리나 모서리, 다른 모니터로 옮기기, 최대화, 이전 크기로 복원, 최소화 |
 | 모음 서랍 | <kbd>Ctrl</kbd>+<kbd>D</kbd>, <kbd>Alt</kbd>+<kbd>↑</kbd>, <kbd>Alt</kbd>+<kbd>↓</kbd>, <kbd>Delete</kbd> | 마지막으로 복사한 항목 담기, 순서 바꾸기, 목록에서 빼기 |
 | 서랍 목록 | <kbd>Enter</kbd>, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> | 한 폴더에 모으기, ZIP으로 묶기 |
 | 그때그때 | <kbd>Tab</kbd>, <kbd>Enter</kbd>, <kbd>Ctrl</kbd>+<kbd>C</kbd> | 버튼 사이로 이동, 실행, 복사가 가능할 때 복사 |

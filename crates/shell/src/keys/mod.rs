@@ -146,6 +146,7 @@ impl Keeper {
     fn read(&mut self) {
         let mut take = Take {
             start: self.mode == Mode::Instead,
+            snap: false,
             panels: self.mode == Mode::Instead && self.panels,
             trellis: false,
             folders: false,

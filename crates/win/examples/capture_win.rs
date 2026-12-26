@@ -9,6 +9,10 @@
 //!     screen=sheet part=calendar [with=busy-day|empty-day]
 //!     screen=connections [with=crowded|empty|hotspot|mixed]
 //!     screen=load [part=cpu|ram|gpu|startup] [with=empty|crowded]
+//!     screen=snap [with=top|lit|keys|drag] or screen=plate
+//!     screen=picker [with=many|one|long|quarter] [size=900x1600]
+//!     with=split split:move,x,y split:top split:drag split:drop split:picker split:pick,x,y split:edge,x
+//!     A move, drop, pick or change of edge takes the length of the next film step.
 //!     open:sheet,notes toggle:sheet close:sheet theme:dark time:864 run:word,excel say:text share:on
 //!     bar:hover:word sheet:step, for steps only this panel knows
 //!     back:file.jpg for another background, names for the areas of everything that has a name
@@ -20,11 +24,13 @@ use std::sync::Arc;
 use std::time::Duration;
 use trellis_files::api::Picture;
 use trellis_words::Language;
+use tsuta_shell::snap::{Plan, SnapChange, zones};
 use tsuta_shell::{Rect as Pixels, WindowId};
 use tsuta_ui::canvas::Canvas;
 use tsuta_ui::desk::BAR_HEIGHT;
-use tsuta_ui::geometry::{Point, Rect};
+use tsuta_ui::geometry::{Color, Point, Rect};
 use tsuta_ui::graphics::Device;
+use tsuta_ui::icons::Icon;
 use tsuta_ui::layers::{self, Stage};
 use tsuta_ui::theme::Desk;
 use tsuta_win::demo::{self, Demo};
@@ -33,8 +39,8 @@ use tsuta_win::program::{Frames, Program, Site};
 use tsuta_win::screens::Screen;
 use tsuta_win::settings::ThemeChoice;
 use tsuta_win::shown::Shown;
-use tsuta_win::state::{Command, Part};
-use tsuta_win::{assets, words};
+use tsuta_win::state::{Command, Part, State};
+use tsuta_win::{assets, parts, words};
 use windows::core::Result;
 
 /// The blur of Windows behind glass, as a standard deviation.
@@ -102,6 +108,7 @@ struct Walk {
     wall: Arc<Picture>,
     size: (u32, u32),
     scale: f32,
+    split: Option<Split>,
     /// The panel that has the pointer, and whether a button holds it there.
     over: Option<u64>,
     held: bool,
@@ -130,7 +137,7 @@ fn main() -> Result<()> {
     let file = if wall.contains('.') { PathBuf::from(wall) } else { art.join(format!("{wall}.jpg")) };
     let wall = assets::decoded(&std::fs::read(&file).expect("the wallpaper, see art and wall"), Some(size))?;
 
-    let mut demo = Demo::new(Some(art));
+    let mut demo = Demo::new(Some(art.clone()));
     let mut state = demo::state_of(screen, part, dark);
     match option("with") {
         Some(which) if screen == Some(Screen::Load) => demo::programs(&mut state, if which == "empty" { 0 } else { 80 }),
@@ -159,17 +166,28 @@ fn main() -> Result<()> {
         }
         _ => {}
     }
+    let at_bottom = option("edge") == Some("bottom");
+    let initial = screen.map(|screen| match screen {
+        Screen::Snap | Screen::SnapPlate | Screen::SnapPicker => {
+            demo.split(&mut state, screen, option("with").unwrap_or(""), size, scale, at_bottom)
+        }
+        _ => Command::Open(screen, part),
+    });
+    let split = if option("with") == Some("split") {
+        Some(Split::new(&mut demo, &mut state, &art, size, scale, at_bottom)?)
+    } else {
+        None
+    };
     demo.dress(&mut state);
     let mut program = Program::new(state, Box::new(demo), Device::quick()?, Paper::default())?;
     let whole = Rect::new(0.0, 0.0, width, height);
-    let at_bottom = option("edge") == Some("bottom");
     let bar = Rect::new(0.0, if at_bottom { height - BAR_HEIGHT } else { 0.0 }, width, BAR_HEIGHT);
     let room = Room { screen: whole, work: whole, bar, at_bottom, anchor: None, monitor: 1 };
     program.windows_dark = dark;
     program.set_sites(vec![Site { room, scale, corner: (0, 0), slim: false, covered: false }]);
-    let mut walk = Walk { program, wall, size, scale, over: None, held: false };
-    if let Some(screen) = screen {
-        walk.program.command(Command::Open(screen, part));
+    let mut walk = Walk { program, wall, size, scale, split, over: None, held: false };
+    if let Some(initial) = initial {
+        walk.program.command(initial);
         walk.settle();
     }
     let options = ["lang", "theme", "screen", "part", "scale", "size", "art", "wall", "edge", "with"];
@@ -197,6 +215,134 @@ fn part_of(name: &str) -> Part {
         "gpu" => Part::Graphics,
         "startup" => Part::Startup,
         _ => Part::Usual,
+    }
+}
+
+/// The guide and the photograph behind the real panels. These two stand in for the windows moved by the shell.
+struct Split {
+    scenes: std::collections::HashMap<&'static str, Command>,
+    halves: [Rect; 2],
+    from: [Rect; 2],
+    at: [Rect; 2],
+    to: [Rect; 2],
+    garden: Arc<Picture>,
+    truss: Arc<Picture>,
+    flower: Arc<Picture>,
+    leaf: Arc<Picture>,
+}
+
+impl Split {
+    fn new(demo: &mut Demo, state: &mut State, art: &Path, size: (u32, u32), scale: f32, bottom: bool) -> Result<Self> {
+        let mut scene = |screen, name| demo.split(state, screen, name, size, scale, bottom);
+        let scenes = std::collections::HashMap::from([
+            ("top", scene(Screen::Snap, "top")),
+            ("drag", scene(Screen::Snap, "drag")),
+            ("drop", Command::SnapChanged(Box::new(SnapChange::DragEnded))),
+            ("picker", scene(Screen::SnapPicker, "")),
+        ]);
+        let halves = zones(&state.tidying.monitors[0], Plan::Halves);
+        let units = |px: i32| px as f32 / scale;
+        let photo = |name: &str| assets::decoded(&std::fs::read(art.join(name)).expect("the photo for the guide"), None);
+        Ok(Self {
+            scenes,
+            halves: std::array::from_fn(|i| {
+                let area = halves[i];
+                Rect::new(units(area.left), units(area.top), units(area.width()), units(area.height()))
+            }),
+            from: [Rect::default(); 2],
+            at: [Rect::default(); 2],
+            to: [Rect::default(); 2],
+            garden: photo("greenhouse.jpg")?,
+            truss: photo("truss.jpg")?,
+            flower: photo("flower.jpg")?,
+            leaf: photo("leaf.jpg")?,
+        })
+    }
+
+    fn step(&mut self, stage: &str, numbers: &[f32]) -> Option<Command> {
+        self.from = self.at;
+        let [left, right] = self.halves;
+        match stage {
+            "move" => self.to[0] = Rect::new(numbers[0] - 124.0, numbers[1] - 18.0, 584.0, 558.0),
+            "drop" => self.to[0] = left,
+            "pick" => {
+                self.from[1] = Rect::new(numbers[0] - 146.0, numbers[1] - 104.0, 292.0, 208.0);
+                self.to[1] = right;
+            }
+            "edge" => {
+                let dx = numbers[0] - left.right();
+                self.to = [Rect { w: left.w + dx, ..left }, Rect { x: right.x + dx, w: right.w - dx, ..right }];
+            }
+            "top" | "drag" | "picker" => {}
+            _ => panic!("unknown split step {stage}"),
+        }
+        self.scenes.remove(stage)
+    }
+
+    fn advance(&mut self, t: f32) {
+        let mix = |a, b| a + (b - a) * t;
+        self.at = std::array::from_fn(|i| {
+            let (a, b) = (self.from[i], self.to[i]);
+            Rect::new(mix(a.x, b.x), mix(a.y, b.y), mix(a.w, b.w), mix(a.h, b.h))
+        });
+        if t == 1.0 {
+            self.from = self.to;
+        }
+    }
+
+    fn paint(&self, canvas: &mut Canvas, state: &State) {
+        let desk = state.desk();
+        for (i, (key, id)) in [("word", 1), ("chrome", 102)].into_iter().enumerate() {
+            let frame = self.at[i];
+            if frame.is_empty() {
+                continue;
+            }
+            for shade in desk.shades {
+                canvas.shade(frame, 8.0, shade);
+            }
+            let title = state.title(WindowId(id));
+            canvas.clipped_round(frame, 8.0, |canvas| {
+                canvas.fill(frame, desk.ground);
+                let (x, y, w) = (frame.x, frame.y, frame.w);
+                if let Some(icon) = state.icon(key) {
+                    canvas.app_icon(icon, Rect::new(x + 12.0, y + 9.0, 18.0, 18.0));
+                }
+                canvas.text(title, Rect::new(x + 40.0, y, w - 168.0, 36.0), parts::fact(state.dark), desk.ink);
+                for (n, icon) in [Icon::Close, Icon::Maximize, Icon::Minimize].into_iter().enumerate() {
+                    let area = Rect::new(frame.right() - 31.0 - n as f32 * 41.0, y + 8.0, 20.0, 20.0);
+                    canvas.icon(icon, area, 1.25, desk.ink);
+                }
+                let body = Rect::new(x, y + 36.0, w, frame.h - 36.0);
+                if i == 0 {
+                    self.guide(canvas, desk, title, body);
+                } else {
+                    canvas.picture(&self.garden, body, 0.0, 1.0);
+                }
+            });
+            canvas.outline(frame, 8.0, 1.0, desk.line);
+        }
+    }
+
+    fn guide(&self, canvas: &mut Canvas, desk: &Desk, title: &str, body: Rect) {
+        let sheet = if desk.theme.dark { Color::rgb(0x1E2A31) } else { Color::rgb(0xFFFFFD) };
+        canvas.fill(body, desk.ink.fade(0.09));
+        let page = Rect::new((body.center().x - 264.0).round(), body.y + 18.0, 528.0, 672.0);
+        canvas.fill(page, sheet);
+        canvas.outline(page, 0.0, 0.8, desk.line);
+        let line = |x, y, w, h| Rect::new(page.x + x, page.y + y, w, h);
+        let name = words::either("관찰 기록    /    온실", "Field notes    /    Greenhouse");
+        canvas.text(name, line(32.0, 28.0, 464.0, 22.0), parts::bold(13.0), desk.accent);
+        canvas.text(title.trim_end_matches(".docx"), line(30.0, 52.0, 464.0, 50.0), parts::bold(33.0), desk.ink);
+        canvas.picture(&self.truss, line(32.0, 122.0, 464.0, 247.0), 0.0, 1.0);
+        let caption = words::either("익어 가는 화방", "Ripening truss");
+        canvas.text(caption, line(32.0, 373.0, 464.0, 27.0), parts::body(desk.theme.dark), desk.ink_soft);
+        for (x, photo, name) in [
+            (32.0, &self.flower, words::either("첫 화방 개화", "First flowers")),
+            (270.0, &self.leaf, words::either("토마토 잎", "Tomato leaves")),
+        ] {
+            canvas.picture(photo, line(x, 432.0, 226.0, 154.0), 0.0, 1.0);
+            canvas.text(name, line(x, 590.0, 226.0, 27.0), parts::body(desk.theme.dark), desk.ink_soft);
+        }
     }
 }
 
@@ -228,6 +374,13 @@ impl Walk {
             "compose" => self.write(|shown, state, canvas| shown.compose(state, canvas, rest)),
             "commit" => self.write(|shown, state, canvas| shown.commit(state, canvas, rest)),
             "wait" => self.wait(Duration::from_millis(numbers[0] as u64)),
+            "split" => {
+                let stage = rest.split(',').next().unwrap();
+                let split = self.split.as_mut().expect("start with with=split");
+                if let Some(command) = split.step(stage, &numbers) {
+                    self.program.command(command);
+                }
+            }
             "open" => self.program.command({
                 let (screen, part) = of_screen(rest);
                 Command::Open(screen, part)
@@ -273,6 +426,10 @@ impl Walk {
                 let time: u64 = parts.next().and_then(|time| time.parse().ok()).expect("milliseconds between them");
                 std::fs::create_dir_all(&folder).expect("a folder for the pictures");
                 for number in 0..count {
+                    if let Some(split) = &mut self.split {
+                        let t = (number + 1) as f32 / count as f32;
+                        split.advance(t * t * (3.0 - 2.0 * t));
+                    }
                     self.shot(&folder.join(format!("{number:04}.png")))?;
                     self.wait(Duration::from_millis(time));
                 }
@@ -441,6 +598,9 @@ impl Walk {
         let (wall, scale) = (self.wall.clone(), self.scale);
         let picture = program.canvas.picture_of(self.size, scale, |canvas| {
             canvas.picture(&wall, whole, 0.0, 1.0);
+            if let Some(split) = &self.split {
+                split.paint(canvas, state);
+            }
             for index in order {
                 let shown = &mut panes[index].shown;
                 let area = shown.area;

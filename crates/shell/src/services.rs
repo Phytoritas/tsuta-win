@@ -30,6 +30,7 @@ use windows::core::{Error, Result};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Service {
     Keys,
+    Snap,
     /// Keeps room for our bar on every monitor.
     Bars,
     Windows,
@@ -96,6 +97,8 @@ pub struct Shell {
     home: PathBuf,
     sink: Sink,
     options: Options,
+    // The native switch is returned before the keyboard hook or the taskbar.
+    snap: Option<crate::snap::Snap>,
     keys: Option<Keys>,
     notification_shortcuts: bool,
     switches: Option<crate::SwitchKeys>,
@@ -129,6 +132,7 @@ impl Shell {
             trial: pipe.filter(|name| name.starts_with("Trellis test ")),
             home: home.to_owned(),
             options,
+            snap: None,
             keys: None,
             notification_shortcuts: false,
             switches: None,
@@ -168,6 +172,20 @@ impl Shell {
         let (sink, told) = (self.sink.clone(), self.sink.clone());
         let trouble: Trouble = Box::new(move |error| told(Event::Refused { service, error }));
         match service {
+            Service::Snap => {
+                if self.keys.is_some()
+                    && self.options.bars.mode == Mode::Instead
+                    && crate::snap::allowed()
+                {
+                    self.snap = Some(crate::snap::Snap::start(
+                        self.home.clone(),
+                        self.bars.is_none(),
+                        self.tidy.history(),
+                        sink,
+                        trouble,
+                    )?);
+                }
+            }
             Service::Keys => {
                 if !cfg!(test) && std::env::var_os("TSUTA_HOME").is_none() {
                     self.keys = Some(Keys::start(
@@ -237,7 +255,11 @@ impl Shell {
 
     /// Ends the service and everything that belongs to it.
     pub fn stop(&mut self, service: Service) {
+        if matches!(service, Service::Keys | Service::Bars) {
+            self.snap = None;
+        }
         match service {
+            Service::Snap => self.snap = None,
             Service::Keys => self.keys = None,
             Service::Bars => self.bars = None,
             Service::Windows => self.windows = None,
@@ -261,6 +283,7 @@ impl Shell {
 
     pub fn is_running(&self, service: Service) -> bool {
         match service {
+            Service::Snap => self.snap().is_some(),
             Service::Keys => self.keys.is_some(),
             Service::Bars => self.bars.is_some(),
             Service::Windows => self.windows.is_some(),
@@ -283,8 +306,22 @@ impl Shell {
         self.bars.as_ref()
     }
 
+    /// Turn on only while our bar replaces the taskbar, outside a trial.
+    pub fn use_snap(&mut self, on: bool) {
+        if on {
+            self.start(Service::Snap);
+        } else {
+            self.stop(Service::Snap);
+        }
+    }
+
+    pub fn snap(&self) -> Option<&crate::snap::Snap> {
+        self.snap.as_ref()
+    }
+
     /// Restore the desktop before the program waits for colours and other settings.
     pub fn finish_bars(&mut self) {
+        self.snap = None;
         self.bars = None;
         if let Some(tray) = self.tray.take() {
             tray.finish_in_background();
@@ -292,6 +329,9 @@ impl Shell {
     }
 
     pub fn use_start(&mut self, mode: Mode) {
+        if mode != Mode::Instead {
+            self.snap = None;
+        }
         self.options.bars.mode = mode;
         if let Some(keys) = &self.keys {
             keys.set_mode(mode);

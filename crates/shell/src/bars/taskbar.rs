@@ -42,6 +42,11 @@ fn note_file(home: &Path) -> PathBuf {
     home.join("taskbar.json")
 }
 
+pub(crate) fn watching(home: &Path, process: u32, started: u64) -> bool {
+    store::load::<Note>(&note_file(home))
+        .is_some_and(|note| (note.process, note.started) == (process, started))
+}
+
 pub(super) fn windows_of_taskbar() -> Vec<HWND> {
     taskbar()
         .into_iter()
@@ -109,7 +114,7 @@ fn set_state(state: u32) {
 
 // A previous watcher can still be waiting for Explorer when a new run takes over.
 // Do not let it restore the taskbar or erase the note during that handover.
-fn handover(home: &Path) -> io::Result<std::fs::File> {
+pub(crate) fn handover(home: &Path) -> io::Result<std::fs::File> {
     std::fs::OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -118,7 +123,7 @@ fn handover(home: &Path) -> io::Result<std::fs::File> {
         .open(home.join("taskbar.lock"))
 }
 
-fn watch(home: &Path, process: u32, started: u64) -> io::Result<()> {
+pub(crate) fn watch(home: &Path, process: u32, started: u64) -> io::Result<()> {
     let mut watcher = std::process::Command::new(std::env::current_exe()?);
     watcher
         .args([WATCH, &process.to_string(), &started.to_string()])
@@ -214,6 +219,7 @@ pub(crate) fn restore(home: &Path) {
 
 /// Restore a previous run's taskbar, even when this run needs no reserved bar.
 pub fn recover(home: &Path) {
+    crate::snap::recover(home, None);
     let Some(note) = store::load::<Note>(&note_file(home)) else {
         return;
     };
@@ -242,7 +248,7 @@ pub fn give_back(home: &Path) -> bool {
         }
         std::thread::sleep(Duration::from_millis(300));
     }
-    true
+    crate::snap::recover(home, None)
 }
 
 fn bring_back_after_panic(home: &Path) {
@@ -275,7 +281,11 @@ pub fn watch_taskbar_if_asked() -> bool {
     }
     // Explorer can be between processes or still starting its taskbar.
     let deadline = Instant::now() + Duration::from_secs(60);
-    while Instant::now() < deadline && !finish(&home, (process, started), show_and_read) {
+    while Instant::now() < deadline {
+        let snap = crate::snap::recover(&home, Some((process, started)));
+        if finish(&home, (process, started), show_and_read) && snap {
+            break;
+        }
         std::thread::sleep(Duration::from_millis(500));
     }
     true

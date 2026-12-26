@@ -27,6 +27,7 @@ const QUICK_SETTINGS: u32 = WM_OWN + 6;
 const CHECK_BAR: u32 = WM_OWN + 11;
 const BAR: u32 = WM_OWN + 12;
 pub(super) const RETURN_KEY: u32 = WM_OWN + 13;
+const SNAP: u32 = WM_OWN + 14;
 const UNUSED: VIRTUAL_KEY = VIRTUAL_KEY(0xe8);
 /// Marks our own input. Keyboard tools, remote sessions and the screen keyboard send keys as well, and those count.
 pub(crate) const OWN: usize = 0x7473_7574;
@@ -116,6 +117,10 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         // Other tools use the same unused key to keep Start closed.
         if event.dwExtraInfo != OWN && key != UNUSED {
             let down = !event.flags.contains(LLKHF_UP);
+            if down && key == VK_ESCAPE {
+                crate::snap::escape();
+            }
+            state.take.snap = state.take.start && crate::snap::listening();
             crate::system::input::hear(key, down, event.flags.contains(LLKHF_EXTENDED));
             if matches!(key, VK_LWIN | VK_RWIN) {
                 LAST.set(Some(Instant::now()));
@@ -148,6 +153,20 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     post(EXPLORER);
                 }
                 Act::Trellis if post(TRELLIS) => return LRESULT(1),
+                Act::Snap
+                    if ready_front()
+                        && unsafe {
+                            PostMessageW(
+                                Some(state.window),
+                                SNAP,
+                                WPARAM(key.0.into()),
+                                LPARAM(GetForegroundWindow().0 as isize),
+                            )
+                            .is_ok()
+                        } =>
+                {
+                    return LRESULT(1);
+                }
                 Act::Notifications
                     if ready_front() && alt::bar_ready(None) && post(NOTIFICATIONS) =>
                 {
@@ -170,7 +189,11 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 {
                     return LRESULT(1);
                 }
-                Act::Trellis | Act::Notifications | Act::QuickSettings | Act::Shortcut(_) => {
+                Act::Trellis
+                | Act::Notifications
+                | Act::QuickSettings
+                | Act::Shortcut(_)
+                | Act::Snap => {
                     state.press.pass(key);
                     STATE.set(Some(state));
                     post(INTERRUPTED);
@@ -245,6 +268,7 @@ pub(super) struct Hook {
     mouse: Option<HHOOK>,
     waiting: Option<u32>,
     shortcut: Option<Shortcut>,
+    snap: Option<(VIRTUAL_KEY, WindowId)>,
     switches: Option<alt::SwitchKeys>,
     alt: alt::Watch,
     _desktop: Watch,
@@ -272,6 +296,7 @@ impl Hook {
                 mouse: None,
                 waiting: None,
                 shortcut: None,
+                snap: None,
                 switches,
                 alt: alt::Watch::default(),
                 sink,
@@ -358,12 +383,14 @@ impl Hook {
             alt::install(self.window, self.switches.clone());
         }
         crate::system::input::hooked(true);
+        crate::snap::keyboard(self.take.start);
         Ok(())
     }
 
     pub fn renew(&mut self, take: Take) {
         self.take = take;
         if let Err(error) = self.listen() {
+            crate::snap::keyboard(false);
             self.stop();
             crate::system::input::hooked(false);
             (self.sink)(Event::Refused {
@@ -439,6 +466,11 @@ impl Hook {
 
     fn deliver(&mut self) {
         match self.cancel() {
+            Some(SNAP) => {
+                if let Some((key, window)) = self.snap.take() {
+                    crate::snap::shortcut(key, window);
+                }
+            }
             Some(BAR) => {
                 if let Some(shortcut) = self.shortcut.take()
                     && (!alt::bar_ready(Some(shortcut.action)) || !alt::send_shortcut(shortcut))
@@ -467,6 +499,13 @@ impl Hook {
 impl Listener for Hook {
     fn message(&mut self, _: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         match message {
+            SNAP => {
+                self.stop_mouse();
+                self.deliver();
+                self.snap = Some((VIRTUAL_KEY(w.0 as u16), WindowId(l.0)));
+                self.activate(SNAP, None);
+                MASKED.set(false);
+            }
             CHECK_BAR if self.take.panels => check_front(),
             BAR => {
                 self.stop_mouse();
@@ -535,6 +574,7 @@ impl Listener for Hook {
 
 impl Drop for Hook {
     fn drop(&mut self) {
+        crate::snap::keyboard(false);
         self.stop();
         crate::system::input::hooked(false);
         let _ = unsafe { WTSUnRegisterSessionNotification(self.window) };

@@ -1383,6 +1383,8 @@ pub fn own_menu(state: &State) -> Menu {
             items.push(Entry::new(words::notification_shortcuts(), None, Command::NotificationShortcuts(!on)).ticked(on));
             let grouped = state.settings.group_alt_tab;
             items.push(Entry::new(words::group_alt_tab(), None, Command::GroupAltTab(!grouped)).ticked(grouped));
+            let snap = state.settings.snap;
+            items.push(Entry::new(words::snap(), None, Command::Snap(!snap)).ticked(snap));
         }
         items.push(Entry::new(words::wallpaper(), None, Command::Wallpaper(!wallpaper)).ticked(wallpaper));
     }
@@ -1522,6 +1524,23 @@ mod tests {
             assert_eq!(switch.ticked, on);
             assert!(matches!(switch.command, Some(Command::NotificationShortcuts(next)) if next != on));
             state.apply(switch.command.as_ref().unwrap());
+        }
+    }
+
+    #[test]
+    fn splitting_follows_alt_tab_only_while_replacing_the_taskbar() {
+        let _turn = crate::words::speak(Language::Korean);
+        let mut state = demo::state(false);
+        state.settings.instead = false;
+        assert!(!own_menu(&state).items.iter().any(|item| item.text == words::snap()));
+        state.settings.instead = true;
+        for on in [true, false] {
+            let items = own_menu(&state).items;
+            let i = items.iter().position(|item| item.text == words::group_alt_tab()).unwrap();
+            let item = &items[i + 1];
+            assert_eq!((item.text.as_str(), item.ticked), (words::snap(), on));
+            assert!(matches!(item.command, Some(Command::Snap(next)) if next != on));
+            state.apply(item.command.as_ref().unwrap());
         }
     }
 
