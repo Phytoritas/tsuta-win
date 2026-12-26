@@ -3,14 +3,13 @@
 use super::arrows::{corner, side};
 use super::place::{self, Placed, Start};
 use super::resize::Resize;
-use super::{CANCELLED, DRAG, Engine, Hit, Plan, SnapChange, cursor, inside, zones};
+use super::{CANCELLED, DRAG, Engine, Hit, Plan, SnapChange, cursor, hit_test, inside, zones};
 use crate::monitors::monitor_of;
 use crate::tidy::{self, Smallest};
 use crate::windows::seen_frame;
 use crate::{Monitor, Rect, WindowId, monitors, pixels};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -64,7 +63,7 @@ fn select(m: &Monitor, at: (i32, i32), open: bool, pane: Option<Rect>, hits: &[H
     }
 }
 
-fn down() -> bool {
+pub(super) fn down() -> bool {
     let key = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } == 0 {
         VK_LBUTTON
     } else {
@@ -74,20 +73,7 @@ fn down() -> bool {
 }
 
 fn sizing(window: WindowId, at: (i32, i32)) -> bool {
-    let mut hit = 0;
-    let l = (at.0 as u16 as isize) | ((at.1 as u16 as isize) << 16);
-    unsafe {
-        SendMessageTimeoutW(
-            window.handle(),
-            WM_NCHITTEST,
-            WPARAM(0),
-            LPARAM(l),
-            SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT,
-            20,
-            Some(&mut hit),
-        );
-    }
-    (HTLEFT..=HTBOTTOMRIGHT).contains(&(hit as u32))
+    (HTLEFT..=HTBOTTOMRIGHT).contains(&hit_test(window.handle(), at))
 }
 
 /// Windows can draw only an outline until the button goes up, and a window at its smallest size stands still. Any
@@ -191,7 +177,7 @@ impl Drag {
         if self.restore {
             let wanted = self.restored(at, monitor);
             if unsafe { IsZoomed(self.window.handle()) }.as_bool() {
-                let _ = unsafe { ShowWindowAsync(self.window.handle(), SW_RESTORE) };
+                let _ = tidy::take_down(self.window, wanted, monitor);
             } else if seen_frame(self.window.handle()).is_some_and(|now| !place::near(now, wanted))
             {
                 let _ = tidy::nudge(self.window, wanted);
@@ -235,8 +221,12 @@ impl Engine {
         if !down() || !place::resizable(window) || !place::movable(window) {
             return;
         }
-        CANCELLED.store(false, Ordering::Release);
         let Some(at) = cursor() else { return };
+        self.grab(window, at);
+    }
+
+    pub(super) fn grab(&mut self, window: WindowId, at: (i32, i32)) {
+        CANCELLED.store(false, Ordering::Release);
         let all = monitors();
         let current = monitor_of(window.handle());
         let Some(monitor) = all.iter().find(|m| m.handle == current) else {

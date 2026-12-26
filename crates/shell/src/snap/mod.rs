@@ -6,6 +6,7 @@ mod hover;
 mod layout;
 mod native;
 mod place;
+mod pull;
 mod resize;
 
 pub use layout::{Plan, plans, zones};
@@ -164,6 +165,22 @@ fn inside(rect: Rect, (x, y): (i32, i32)) -> bool {
     (rect.left..rect.right).contains(&x) && (rect.top..rect.bottom).contains(&y)
 }
 
+/// The innermost window here and the one it belongs to.
+fn under((x, y): (i32, i32)) -> (HWND, HWND) {
+    let part = unsafe { WindowFromPoint(POINT { x, y }) };
+    (part, unsafe { GetAncestor(part, GA_ROOT) })
+}
+
+/// Nowhere when the program does not answer soon.
+fn hit_test(window: HWND, (x, y): (i32, i32)) -> u32 {
+    let mut hit = 0;
+    let at = (x as u16 as isize) | ((y as u16 as isize) << 16);
+    let how = SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT;
+    let (w, l) = (WPARAM(0), LPARAM(at));
+    let done = unsafe { SendMessageTimeoutW(window, WM_NCHITTEST, w, l, how, 30, Some(&mut hit)) };
+    if done.0 != 0 { hit as u32 } else { HTNOWHERE }
+}
+
 struct Engine {
     window: HWND,
     sink: Sink,
@@ -175,6 +192,7 @@ struct Engine {
     screen: Option<Rect>,
     covered: bool,
     hover: hover::Hover,
+    pull: pull::Pull,
     pane: Option<Rect>,
     hits: Vec<Hit>,
     drag: Option<drag::Drag>,
@@ -197,9 +215,7 @@ impl Engine {
             (EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_DESKTOPSWITCH),
         ];
         let watch = Watch::new(window, 0, &ranges);
-        if !watch.is_complete(ranges.len())
-            || unsafe { SetCoalescableTimer(Some(window), REST, 180, None, 24) } == 0
-        {
+        if !watch.is_complete(ranges.len()) {
             return Err(E_FAIL.into());
         }
         let native = native::Native::begin(home, standalone)?;
@@ -214,12 +230,16 @@ impl Engine {
             screen: None,
             covered: false,
             hover: hover::Hover::default(),
+            pull: pull::Pull::default(),
             pane: None,
             hits: Vec::new(),
             drag: None,
             places: Vec::new(),
             last: None,
         };
+        if !engine.look_again(false) {
+            return Err(E_FAIL.into());
+        }
         TARGET.store(window.0 as isize, Ordering::Release);
         engine.focus();
         Ok(engine)

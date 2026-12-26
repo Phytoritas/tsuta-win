@@ -1,6 +1,6 @@
 //! One hit test per rest. No hook or window queries while the pointer moves.
 
-use super::{Engine, SnapChange, cursor, inside};
+use super::{Engine, SnapChange, cursor, hit_test, inside, under};
 use crate::monitors::monitor_of;
 use crate::{Monitor, Rect, WindowId, monitors, pixels, tidy};
 use std::time::{Duration, Instant};
@@ -59,6 +59,10 @@ impl Engine {
             self.close_hover();
             return;
         };
+        self.pull(at);
+        if self.drag.is_some() {
+            return;
+        }
         let now = Instant::now();
         if let Some(button) = self.hover.button {
             if inside(button, at) || self.pane.is_some_and(|pane| inside(pane, at)) {
@@ -86,8 +90,8 @@ impl Engine {
 }
 
 fn maximize_button((x, y): (i32, i32)) -> Option<(WindowId, Rect, Monitor)> {
-    let under = unsafe { WindowFromPoint(POINT { x, y }) };
-    let window = unsafe { GetAncestor(under, GA_ROOT) };
+    let at = (x, y);
+    let (part, window) = under(at);
     let whole = tidy::whole_window(window)?;
     if y > whole.top + pixels(76, unsafe { GetDpiForWindow(window) }.max(96))
         || !super::place::resizable(window.into())
@@ -99,23 +103,6 @@ fn maximize_button((x, y): (i32, i32)) -> Option<(WindowId, Rect, Monitor)> {
     if y > whole.top + pixels(76, monitor.dpi) || !super::place::movable(window.into()) {
         return None;
     }
-    let at = (x as u16 as isize) | ((y as u16 as isize) << 16);
-    let ask = |window| {
-        let mut reply = 0;
-        let how = SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT;
-        let done = unsafe {
-            SendMessageTimeoutW(
-                window,
-                WM_NCHITTEST,
-                WPARAM(0),
-                LPARAM(at),
-                how,
-                30,
-                Some(&mut reply),
-            )
-        };
-        if done.0 != 0 { reply as u32 } else { 0 }
-    };
     let (w, h) = (pixels(46, monitor.dpi), pixels(32, monitor.dpi));
     let mut corner = POINT::default();
     let _ = unsafe { ClientToScreen(window, &mut corner) };
@@ -124,12 +111,14 @@ fn maximize_button((x, y): (i32, i32)) -> Option<(WindowId, Rect, Monitor)> {
         // bounds of those on the screen tell which one lies under the pointer.
         let style = unsafe { GetWindowLongPtrW(window, GWL_STYLE) } as u32;
         if style & WS_MAXIMIZEBOX.0 == 0
-            || ![HTMINBUTTON, HTMAXBUTTON, HTCLOSE].contains(&ask(window))
+            || ![HTMINBUTTON, HTMAXBUTTON, HTCLOSE].contains(&hit_test(window, at))
         {
             return None;
         }
         middle_button(caption_buttons(window)?.moved(whole.left, whole.top), w)
-    } else if ask(under) == HTMAXBUTTON || (under != window && ask(window) == HTMAXBUTTON) {
+    } else if hit_test(part, at) == HTMAXBUTTON
+        || (part != window && hit_test(window, at) == HTMAXBUTTON)
+    {
         // A title bar of its own, sometimes with the buttons in a child window. It need not tell their bounds.
         Rect::new(x - w / 2, y - h / 2, w, h).kept_in(&whole)
     } else {

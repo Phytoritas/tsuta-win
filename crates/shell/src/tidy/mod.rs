@@ -5,7 +5,7 @@ mod place;
 
 pub use layout::{Layout, Smallest, WIDE_SHARE, frames, frames_with};
 pub(crate) use place::whole as whole_window;
-pub(crate) use place::{Before, normal, nudge, put, strength};
+pub(crate) use place::{Before, normal, nudge, put, strength, take_down};
 pub use place::{is_held, smallest};
 
 use crate::errands::Errands;
