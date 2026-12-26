@@ -34,6 +34,7 @@ const CLOSE: u64 = u64::MAX;
 pub(super) const PRESS: u32 = WM_APP + 151;
 pub(super) const FOCUS: u32 = WM_APP + 152;
 const CARD: u32 = WM_APP + 153;
+pub(super) const SET_VALUE: u32 = WM_APP + 154;
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -752,7 +753,23 @@ impl State {
                     self.dispatch(Event::Drop(files));
                 }
                 CARD => {}
-                WAKE | WM_TIMER => self.dispatch(Event::Tick),
+                WAKE | WM_TIMER | SET_VALUE => {
+                    if let Some(page) = &self.accessible {
+                        for (id, text) in page.edits() {
+                            if self.hits.iter().any(|h| h.id == id && matches!(h.role, Role::Field(_))) {
+                                if let Some((active, editor)) = &mut self.editing
+                                    && *active == id
+                                {
+                                    *editor = TextField::new(&text);
+                                }
+                                self.dispatch(Event::Input(id, text));
+                            }
+                        }
+                    }
+                    if message != SET_VALUE {
+                        self.dispatch(Event::Tick);
+                    }
+                }
                 WM_GETOBJECT => {
                     let page = self.accessible.get_or_insert_with(|| aloud::Page::new(WindowId(hwnd.0 as isize)));
                     page.write(self.hits.clone(), self.cx.scale, self.cx.focused);
@@ -820,7 +837,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wp: WPARAM, lp: LP
                 if let Some(result) = result {
                     return result;
                 }
-            } else if message == WAKE {
+            } else if matches!(message, WAKE | SET_VALUE) {
                 window.pending.set(true);
                 return LRESULT(0);
             } else if message == WM_CLOSE {

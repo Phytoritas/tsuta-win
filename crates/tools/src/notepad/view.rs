@@ -193,7 +193,7 @@ impl Notepad {
             }
             at = next;
         }
-        ui.hit(area, EDIT, if accessible.trim().is_empty() { tr("본문", "Document") } else { &accessible });
+        ui.document(area, EDIT, if accessible.trim().is_empty() { tr("본문", "Document") } else { &accessible });
         let visible = self.rows.last().map_or(1, |r| r.next.saturating_sub(doc.top) + usize::from(r.next == doc.len()));
         ui.scrollbar(Rect::new(area.right() - 10., area.y, 10., area.h), SCROLL, doc.top, visible, doc.len().saturating_add(1));
         let status = if let Some((ln, col)) = current.filter(|_| visible_caret) {
