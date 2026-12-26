@@ -2735,12 +2735,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "tsuta-takeover"
+version = "0.2.2"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "tsuta-tools"
 version = "0.2.2"
 dependencies = [
  "chrono",
  "encoding_rs",
  "regex",
+ "roxmltree 0.21.3",
  "serde",
  "serde_json",
  "trellis-words",
