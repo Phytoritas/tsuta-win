@@ -71,7 +71,7 @@ pub enum SnapChange {
 pub struct Snap(Pump<Engine>);
 
 impl Snap {
-    /// False while a full-screen or elevated program owns the keyboard.
+    /// False while a full-screen program or one with more rights than ours owns the keyboard.
     pub fn active(&self) -> bool {
         listening()
     }

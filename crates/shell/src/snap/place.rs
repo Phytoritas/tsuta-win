@@ -5,14 +5,18 @@ use crate::monitors::monitor_of;
 use crate::tidy::{self, Before, Smallest};
 use crate::windows::{self as apps, Facts, Process, process_of, seen_frame, top_windows};
 use crate::{Event, Monitor, Rect, WindowId, monitors, pixels};
-use windows::Win32::System::SystemServices::SECURITY_MANDATORY_HIGH_RID;
+use std::sync::LazyLock;
+use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-/// Fail closed for an inaccessible process, even if our own program is elevated.
+/// Windows moves the windows of programs with at most our own rights for us. Native splitting stays for the others,
+/// and for those we cannot look into. Without the consent prompts of Windows every program has the same rights.
 pub(super) fn permitted(window: WindowId) -> bool {
+    static OWN: LazyLock<u32> =
+        LazyLock::new(|| unsafe { tidy::strength(GetCurrentProcess()) }.unwrap_or(0));
     Process::open(process_of(window.handle()))
         .and_then(|p| unsafe { tidy::strength(p.0) }.ok())
-        .is_some_and(|level| level < SECURITY_MANDATORY_HIGH_RID as u32)
+        .is_some_and(|level| level <= *OWN)
 }
 
 pub(super) fn movable(window: WindowId) -> bool {
