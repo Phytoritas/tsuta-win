@@ -472,6 +472,11 @@ impl Follower {
     fn watch(&mut self, path: &[u16], reach: Reach) -> Option<usize> {
         let key = self.next_key;
         self.next_key += 1;
+        let reach = if self.plan.profiles.is_some() && reach == Reach::Below {
+            Reach::Drive
+        } else {
+            reach
+        };
         let watch = Watch::new(&self.port, key, path, reach).ok()?;
         self.watches.insert(key, watch);
         Some(key)
@@ -505,6 +510,9 @@ impl Follower {
             if watch::is_missing(&root) {
                 self.lose(number);
             } else if error.code() == windows::Win32::Foundation::ERROR_ACCESS_DENIED.to_hresult() {
+                if self.plan.profiles.is_some() && std::mem::take(&mut self.known[number]) {
+                    self.forget.push(number);
+                }
                 self.defer(root);
             } else {
                 self.retry(root, true);
@@ -753,7 +761,7 @@ impl Follower {
                 Ok(Some(Some((path, details, hidden, away)))) => {
                     self.desk
                         .deliver(Delivery::Tracked(path_buf(&path), details, hidden, away));
-                    if details.folder && added && !away {
+                    if details.folder && !away && (added || self.access_changed(&path)) {
                         self.watch_beside(&path);
                         want(&self.plan, &mut self.wanted.whole, path);
                     }
@@ -781,6 +789,18 @@ impl Follower {
         self.recent.push_back((Instant::now(), self.marks()));
     }
 
+    /// A directory modification can be a change to its access list. A
+    /// normal write in the directory should not start another tree walk.
+    fn access_changed(&self, path: &[u16]) -> bool {
+        use windows::Win32::{
+            Foundation::ERROR_ACCESS_DENIED, Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+        self.plan.profiles.is_some()
+            && (self.owed.contains(&self.plan, path)
+                || disk::open_folder(path, FILE_FLAG_OPEN_REPARSE_POINT)
+                    .is_err_and(|error| error.code() == ERROR_ACCESS_DENIED.to_hresult()))
+    }
+
     /// Notices when a root is gone, back, or another folder under the old name.
     fn look_at_root(&mut self, path: &[u16], added: bool) {
         let missing = watch::is_missing(path);
@@ -804,7 +824,7 @@ impl Follower {
     fn watch_beside(&mut self, path: &[u16]) {
         let covered = self.watches.values().any(|watch| {
             starts_with_path(path, &watch.path)
-                && (watch.reach == Reach::Below || same_path(path, &watch.path))
+                && (watch.reach.recursive() || same_path(path, &watch.path))
         });
         if !covered && self.watch(path, Reach::Below).is_none() {
             self.retry(path.to_vec(), true);

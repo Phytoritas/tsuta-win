@@ -106,10 +106,18 @@ const ROOM: usize = 16 * 1024;
 pub(crate) enum Reach {
     /// Everything at any depth.
     Below,
+    /// A complete drive also tracks changes of visibility and permissions.
+    Drive,
     /// Only what lies in the folder itself.
     Here,
     /// Only the names of the folders in it.
     Folders,
+}
+
+impl Reach {
+    pub fn recursive(self) -> bool {
+        matches!(self, Self::Below | Self::Drive)
+    }
 }
 
 pub(crate) struct Watch {
@@ -157,7 +165,7 @@ impl Watch {
         if self.waiting {
             return Ok(());
         }
-        let changes = match self.reach {
+        let mut changes = match self.reach {
             Reach::Folders => FILE_NOTIFY_CHANGE_DIR_NAME,
             _ => {
                 FILE_NOTIFY_CHANGE_FILE_NAME
@@ -166,6 +174,9 @@ impl Watch {
                     | FILE_NOTIFY_CHANGE_LAST_WRITE
             }
         };
+        if self.reach == Reach::Drive {
+            changes |= FILE_NOTIFY_CHANGE_ATTRIBUTES | FILE_NOTIFY_CHANGE_SECURITY;
+        }
         *self.overlapped = OVERLAPPED {
             hEvent: self.ended.0,
             ..Default::default()
@@ -176,7 +187,7 @@ impl Watch {
                 self.folder.0,
                 self.room.as_mut_ptr().cast(),
                 ROOM as u32,
-                self.reach == Reach::Below,
+                self.reach.recursive(),
                 changes,
                 None,
                 Some(&raw mut *self.overlapped),

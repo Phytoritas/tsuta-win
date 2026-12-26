@@ -113,6 +113,9 @@ pub(crate) fn since(
         | USN_REASON_FILE_DELETE
         | USN_REASON_RENAME_OLD_NAME
         | USN_REASON_RENAME_NEW_NAME
+        | USN_REASON_HARD_LINK_CHANGE
+        | USN_REASON_REPARSE_POINT_CHANGE
+        | USN_REASON_SECURITY_CHANGE
         | USN_REASON_BASIC_INFO_CHANGE;
     let mut touched = HashSet::new();
     let mut arrived = HashSet::new();
@@ -153,8 +156,16 @@ pub(crate) fn since(
             }
             touched.insert(record.ParentFileReferenceNumber);
             let came = record.Reason & (USN_REASON_FILE_CREATE | USN_REASON_RENAME_NEW_NAME) != 0;
-            if came && record.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0 {
-                arrived.insert(record.FileReferenceNumber);
+            if record.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0 {
+                if record.Reason & (USN_REASON_REPARSE_POINT_CHANGE | USN_REASON_SECURITY_CHANGE)
+                    != 0
+                {
+                    // A new link target or a denied directory need not
+                    // resolve by ID any more. Walk from its parent instead.
+                    arrived.insert(record.ParentFileReferenceNumber);
+                } else if came {
+                    arrived.insert(record.FileReferenceNumber);
+                }
             }
             at += record.RecordLength as usize;
         }
