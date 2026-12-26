@@ -1377,7 +1377,12 @@ pub fn own_menu(state: &State) -> Menu {
         let instead = state.settings.instead;
         let wallpaper = state.settings.wallpaper;
         items.push(Entry::new(words::with_windows(), None, Command::StartWithWindows(!starts)).ticked(starts).apart());
-        items.push(Entry::new(words::instead(), None, Command::Instead(!instead)).ticked(instead));
+        items.push(Entry::new(words::takeover(), Some(Icon::Windows), Command::Open(Screen::Takeover, Part::Usual)));
+        let desktop =
+            std::env::args_os().nth(1).is_some_and(|arg| arg == "--shell" || arg == "--shell-live" || arg == "--shell-recover");
+        if !desktop {
+            items.push(Entry::new(words::instead(), None, Command::Instead(!instead)).ticked(instead));
+        }
         if instead {
             let on = state.settings.notification_shortcuts;
             items.push(Entry::new(words::notification_shortcuts(), None, Command::NotificationShortcuts(!on)).ticked(on));

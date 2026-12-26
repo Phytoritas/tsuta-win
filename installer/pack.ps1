@@ -1,11 +1,11 @@
-# Build with cargo first. Both programs and their licenses travel together.
+# Build with cargo first. All three programs and their licenses travel together.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $root = Split-Path $PSScriptRoot
 $version = & (Join-Path $PSScriptRoot 'version.ps1')
 $dist = Join-Path $root 'dist'
 $release = Join-Path $root 'target\release'
-$programs = 'tsuta-win.exe', 'tsuta-trellis.exe'
+$programs = 'tsuta-win.exe', 'tsuta-trellis.exe', 'tsuta-tools.exe'
 foreach ($name in $programs) {
     if ((Get-Item -LiteralPath (Join-Path $release $name)).VersionInfo.ProductVersion -cne $version) {
         throw "Rebuild $name for version $version."
@@ -28,6 +28,11 @@ if (!(Test-Path -LiteralPath $compiler)) {
 }
 
 [void] [IO.Directory]::CreateDirectory($dist)
+$winHash = (Get-FileHash -LiteralPath (Join-Path $release 'tsuta-win.exe')).Hash
+$toolsHash = (Get-FileHash -LiteralPath (Join-Path $release 'tsuta-tools.exe')).Hash
+$bundle = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::ASCII.GetBytes($winHash + $toolsHash)))
+& $compiler /Q "/DVersion=$version" "/DBundle=$bundle" "/DWinHash=$winHash" "/DToolsHash=$toolsHash" (Join-Path $PSScriptRoot 'components.iss')
+if ($LASTEXITCODE -ne 0) { throw 'The optional Windows components were not built.' }
 & $compiler /Q "/DVersion=$version" (Join-Path $PSScriptRoot 'tsuta-win.iss')
 if ($LASTEXITCODE -ne 0) { throw 'The installer was not built.' }
 
@@ -43,6 +48,7 @@ try {
             [void] [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $File, "Tsuta Win/$Name")
         }
         foreach ($name in $programs) { Add-File (Join-Path $release $name) $name }
+        Add-File (Join-Path $release 'tsuta-components.exe') 'tsuta-components.exe'
         Add-File (Join-Path $root 'LICENSE') 'LICENSE.txt'
         Add-File (Join-Path $root 'THIRD-PARTY-LICENSES.md') 'THIRD-PARTY-LICENSES.md'
         foreach ($font in Get-ChildItem -LiteralPath (Join-Path $root 'crates\win\assets') -Filter '*-OFL.txt' -File) {

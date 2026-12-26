@@ -15,6 +15,7 @@ pub mod sheet;
 pub(crate) mod snap;
 pub mod sound;
 pub(crate) mod switcher;
+mod takeover;
 pub mod tidy;
 mod tray;
 pub mod walls;
@@ -49,6 +50,7 @@ pub enum Screen {
     Select,
     /// The card of the first start.
     Welcome,
+    Takeover,
     /// Small panels that belong to the bar.
     Preview,
     Menu,
@@ -62,7 +64,7 @@ pub enum Screen {
 }
 
 impl Screen {
-    pub const ALL: [Screen; 25] = [
+    pub const ALL: [Screen; 26] = [
         Screen::Sheet,
         Screen::Sound,
         Screen::Tidy,
@@ -81,6 +83,7 @@ impl Screen {
         Screen::Handle,
         Screen::Select,
         Screen::Welcome,
+        Screen::Takeover,
         Screen::Preview,
         Screen::Menu,
         Screen::Desktop,
@@ -109,6 +112,7 @@ impl Screen {
             Screen::Handle => Box::new(edge::Handle),
             Screen::Select => Box::new(select::Select::default()),
             Screen::Welcome => Box::new(welcome::Welcome::default()),
+            Screen::Takeover => Box::new(takeover::Pane::default()),
             Screen::Resume => Box::new(resume::Resume::default()),
             Screen::Preview => Box::new(preview::Preview::default()),
             Screen::Menu => Box::new(menu::Popup::default()),
@@ -141,6 +145,7 @@ impl Screen {
             Screen::Handle => "handle",
             Screen::Select => "select",
             Screen::Welcome => "welcome",
+            Screen::Takeover => "takeover",
             Screen::Preview => "preview",
             Screen::Menu => "menu",
             Screen::Desktop => "desktop",

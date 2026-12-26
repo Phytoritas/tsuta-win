@@ -1,5 +1,5 @@
-# Build both programs, then use the same per-user installer as a release.
-# -Built reuses both executables in target\release.
+# Build the programs, then use the same per-user installer as a release.
+# -Built reuses the executables in target\release.
 param([switch] $Built)
 
 $ErrorActionPreference = 'Stop'
@@ -8,7 +8,7 @@ if ($env:TSUTA_HOME -or $env:TRELLIS_HOME -or $env:TRELLIS_TEST_PIPE) {
 }
 if (!$Built) {
     # One command for both would put the document readers of Trellis into Tsuta Win, too.
-    foreach ($program in 'tsuta-win', 'tsuta-trellis') {
+    foreach ($program in 'tsuta-win', 'tsuta-trellis', 'tsuta-tools') {
         cargo build --release --locked -p $program --target-dir (Join-Path $PSScriptRoot 'target') --manifest-path (Join-Path $PSScriptRoot 'Cargo.toml')
         if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
     }

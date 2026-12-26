@@ -182,6 +182,7 @@ pub fn state_of(screen: Option<Screen>, part: Part, dark: bool) -> State {
         connections(&mut state, "usual");
     }
     match (screen, part) {
+        (Some(Screen::Takeover), _) => state.takeover = Some(tsuta_takeover::State::default()),
         (Some(Screen::Switcher), _) => switcher(&mut state, 14, 4),
         (Some(Screen::Drawer), _) => drawer(&mut state),
         (Some(Screen::Alerts), _) => alerts(&mut state),

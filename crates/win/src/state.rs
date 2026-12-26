@@ -275,6 +275,8 @@ pub struct State {
     pub settings: Settings,
     /// Whether Windows starts this program. None while it is only tried and must not change anything of Windows.
     pub starts: Option<bool>,
+    pub takeover: Option<tsuta_takeover::State>,
+    pub changing_windows: bool,
     /// The Tsuta Trellis that came with this program.
     pub trellis: Option<PathBuf>,
     /// The screens that are open.
@@ -373,6 +375,8 @@ impl State {
             ground: Ground::Glass,
             settings,
             starts: None,
+            takeover: None,
+            changing_windows: false,
             trellis: None,
             open: Vec::new(),
             melted: None,
@@ -741,6 +745,7 @@ pub enum Command {
     WindowsColours(bool),
     Gauges(bool),
     StartWithWindows(bool),
+    Takeover(Vec<(tsuta_takeover::Part, bool)>),
     /// Hide the taskbar of Windows as long as this program runs.
     Instead(bool),
     NotificationShortcuts(bool),

@@ -19,6 +19,7 @@ $settings = Join-Path $trellisData 'settings.json'
 $start = [Environment]::GetFolderPath('Programs')
 $winLink = Join-Path $start 'Tsuta Win.lnk'
 $trellisLink = Join-Path $start 'Tsuta Trellis.lnk'
+$toolsMenu = Join-Path $start 'Tsuta Tools'
 $desktop = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Tsuta Win.lnk'
 $links = New-Object -ComObject WScript.Shell
 $current = 'Software\Microsoft\Windows\CurrentVersion'
@@ -52,7 +53,7 @@ function Get-Associations {
 
 function Test-Clean {
     if (Get-Process -Name tsuta-win, tsuta-trellis -ErrorAction Ignore) { return $false }
-    foreach ($path in $old, $fresh, $winLink, $trellisLink, $desktop, "HKCU:\$entry", "HKCU:\$winPaths", "HKCU:\$trellisPaths") {
+    foreach ($path in $old, $fresh, $winLink, $trellisLink, $toolsMenu, $desktop, "HKCU:\$entry", "HKCU:\$winPaths", "HKCU:\$trellisPaths") {
         if (Test-Path -LiteralPath $path) { return $false }
     }
     foreach ($name in 'Tsuta Win', 'Tsuta Trellis') {
@@ -129,7 +130,7 @@ function Test-Shortcut([string] $Link, [string] $Target) {
 function Confirm-Install([string] $Folder, [bool] $Startup) {
     $win = Join-Path $Folder 'tsuta-win.exe'
     $trellis = Join-Path $Folder 'tsuta-trellis.exe'
-    foreach ($file in $win, $trellis) {
+    foreach ($file in $win, $trellis, (Join-Path $Folder 'tsuta-tools.exe'), (Join-Path $Folder 'tsuta-components.exe')) {
         if ((Get-Item -LiteralPath $file).VersionInfo.ProductVersion -cne $version) { throw "Wrong version of $file." }
         $built = Join-Path $root "target\release\$(Split-Path -Leaf $file)"
         if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $built).Hash) { throw "Wrong build of $file." }
@@ -138,6 +139,14 @@ function Confirm-Install([string] $Folder, [bool] $Startup) {
         throw 'Unexpected entry in Installed apps.'
     }
     if (!(Test-Shortcut $winLink $win) -or !(Test-Shortcut $trellisLink $trellis)) { throw 'Wrong Start menu targets.' }
+    $names = 'notepad', 'calculator', 'tasks', 'registry', 'events', 'devices', 'disks', 'player'
+    $tools = Join-Path $Folder 'tsuta-tools.exe'
+    $commands = @(foreach ($file in Get-ChildItem -LiteralPath $toolsMenu -Filter '*.lnk' -File) {
+        $link = $links.CreateShortcut($file.FullName)
+        if ($link.TargetPath -ne $tools -or $file.Name -notlike 'Tsuta *') { throw 'Wrong tool shortcut.' }
+        $link.Arguments
+    })
+    if (Compare-Object $names $commands -CaseSensitive) { throw 'Unexpected tool commands.' }
     if ($Startup) {
         if ((Get-Value $run 'Tsuta Win') -cne ('"' + $win + '"') -or !(Test-Shortcut $desktop $win)) {
             throw 'Wrong startup command or desktop shortcut.'
