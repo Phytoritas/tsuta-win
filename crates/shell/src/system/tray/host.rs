@@ -326,6 +326,12 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 }
             }
             RAISE | WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+                let relay = GetWindowLongPtrW(window, GWLP_USERDATA) as *const Relay;
+                if let Some(relay) = relay.as_ref()
+                    && FindWindowW(CLASS, None).ok() != Some(window)
+                {
+                    relay.link.was_behind();
+                }
                 raise(window);
                 return LRESULT(0);
             }

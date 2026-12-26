@@ -6,7 +6,7 @@ use super::{REMOVAL, TrayIcon, TrayState, TrayWish, snapshots};
 use crate::pump::{WM_OWN, lock};
 use crate::windows::{Process, process_of};
 use crate::{Event, Picture, Rect, Sink, WindowId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
@@ -31,6 +31,8 @@ struct Book {
     queued: bool,
     structure: bool,
     reading: bool,
+    /// Explorer was in front of our window, so programs may have told only Explorer about their icons.
+    missed: bool,
     next: u64,
     clients: Vec<Client>,
     /// Where Windows shows the icons, until Explorer tells it itself.
@@ -230,10 +232,24 @@ impl Link {
     }
 
     /// Position requests made by the UIA worker must still see Explorer's buttons.
-    pub(super) fn during_read(&self, read: impl FnOnce()) {
+    pub(super) fn during_read<T>(&self, read: impl FnOnce() -> T) -> T {
         lock(&self.0).reading = true;
-        read();
+        let result = read();
         lock(&self.0).reading = false;
+        result
+    }
+
+    pub(super) fn was_behind(&self) {
+        let mut book = lock(&self.0);
+        book.missed = true;
+        book.changed(true);
+    }
+
+    /// The keys of the icons we know from their programs. Only once after others may have been missed.
+    pub(super) fn heard(&self) -> Option<HashSet<String>> {
+        let mut book = lock(&self.0);
+        std::mem::take(&mut book.missed)
+            .then(|| book.clients.iter().filter_map(|c| c.key.clone()).collect())
     }
 
     pub(super) fn position(&self, bytes: &[u8]) -> Option<isize> {

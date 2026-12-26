@@ -5,7 +5,7 @@ use super::TrayIcon;
 use crate::text::{taken, until_end};
 use crate::windows::{Process, process_of, top_windows};
 use crate::{Picture, Rect};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Shell::{
@@ -86,6 +86,27 @@ pub(super) fn read(mut buttons: Vec<(&mut TrayIcon, Rect)>, arrow: Option<Rect>)
         }
     }
     match_buttons(&mut buttons, entries);
+}
+
+/// The programs of icons that Explorer has and we have not heard of.
+pub(super) fn unheard(heard: &HashSet<String>) -> HashSet<(String, u32)> {
+    let mut owners = None;
+    let mut missing = HashSet::new();
+    for (_, entry) in listed().iter().flat_map(|(_key, entries)| entries) {
+        if let Some(key) = entry.identity()
+            && !heard.contains(&key)
+            && let Some(path) = entry.text(w!("ExecutablePath"))
+            && let Some(windows) = owners
+                .get_or_insert_with(by_program)
+                .get(&executable(&path).unwrap_or_default())
+                .cloned()
+            && entry.locate(&mut owners, false).is_some()
+        {
+            let processes = windows.into_iter().map(process_of);
+            missing.extend(processes.map(|process| (key.clone(), process)));
+        }
+    }
+    missing
 }
 
 struct Entry(HKEY, HSTRING);

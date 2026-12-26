@@ -19,8 +19,10 @@ use trace::trace;
 
 use crate::counts::{Woke, woke};
 use crate::pump::{Ear, Listener, Pump, lock};
+use crate::windows::{process_of, top_windows};
 use crate::{Picture, Rect, Sink, Trouble};
 use pictures::{Print, cut_out};
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
@@ -192,6 +194,8 @@ struct Keeper {
     pressed: bool,
     opening: Option<overflow::Opening>,
     pending_arrow: Option<TrayWish>,
+    /// The programs that were asked for an icon we had missed.
+    asked: HashSet<(String, u32)>,
 }
 
 struct Known {
@@ -250,6 +254,7 @@ impl Keeper {
             pressed: false,
             opening: None,
             pending_arrow: None,
+            asked: HashSet::new(),
         };
         keeper.begin();
         Ok(keeper)
@@ -261,6 +266,7 @@ impl Keeper {
         self.arrow = None;
         self.known.clear();
         self.opening = None;
+        self.asked.clear();
         self.retries = 3;
         self.read_after(ANSWER);
     }
@@ -314,6 +320,9 @@ impl Keeper {
             self.pressed = false;
             trace::inventory(&self.automation, self.taskbar);
         }
+        if found && let Some(heard) = self.link.heard() {
+            self.ask_again(&heard);
+        }
         // TaskbarCreated can precede the XAML island and the return of tray clients.
         if (self.known.is_empty() || self.pending_arrow.is_some())
             && !state.hidden
@@ -332,6 +341,28 @@ impl Keeper {
         {
             // Only retry a stale arrow once, never a program's action.
             self.act(&wish, false);
+        }
+    }
+
+    /// A program registers its icon once more when it hears of a new taskbar. Only those are told
+    /// whose icons Explorer took while it was in front of us.
+    fn ask_again(&mut self, heard: &HashSet<String>) {
+        let missing = self.link.during_read(|| snapshots::unheard(heard));
+        let ours = [std::process::id(), process_of(self.taskbar)];
+        let programs: HashSet<u32> = missing
+            .into_iter()
+            .filter(|one| !ours.contains(&one.1) && self.asked.insert(one.clone()))
+            .map(|(_, process)| process)
+            .collect();
+        trace(format_args!("asked {} programs again", programs.len()));
+        if programs.is_empty() {
+            return;
+        }
+        for window in top_windows() {
+            if programs.contains(&process_of(window)) {
+                let started = self.explorer_started;
+                let _ = unsafe { PostMessageW(Some(window), started, WPARAM(0), LPARAM(0)) };
+            }
         }
     }
 
