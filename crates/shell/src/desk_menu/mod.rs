@@ -123,6 +123,7 @@ const INTERRUPT: u32 = WM_OWN + 5;
 const CHECK: usize = 1;
 const AGAIN: usize = 2;
 const LIMIT: usize = 3;
+const LISTEN: usize = 4;
 
 struct Pending {
     answer: Receiver<Result<Option<Menu>>>,
@@ -140,6 +141,8 @@ struct Engine {
     desktop: Option<Surface>,
     hook: Option<Hook>,
     raw: bool,
+    /// A mouse can speak a thousand times a second. Away from the desktop one word in a while is enough.
+    paused: bool,
     watching: Arc<AtomicBool>,
     taskbar_created: u32,
     pending: Option<Pending>,
@@ -172,6 +175,7 @@ impl Engine {
             covered: true,
             location: None,
             raw: false,
+            paused: false,
             desktop: None,
             hook: None,
             pending: None,
@@ -232,7 +236,7 @@ impl Engine {
         } else if self.hook.take().is_some() {
             trace("desktop hook off");
         }
-        let raw = !self.covered && self.hook.is_none();
+        let raw = !self.covered && self.hook.is_none() && !self.paused;
         if raw != self.raw && input::raw(raw.then_some(self.window)).is_ok() {
             self.raw = raw;
         }
@@ -329,6 +333,8 @@ impl Listener for Engine {
             WM_INPUT => {
                 if self.raw {
                     input::gather();
+                    // The shortest timer of Windows. No hand gets here and clicks within that time.
+                    self.paused = unsafe { SetTimer(Some(self.window), LISTEN, 10, None) } != 0;
                     self.point()
                 }
                 return None;
@@ -361,6 +367,11 @@ impl Listener for Engine {
                 self.focus(false);
             }
             WM_TIMER if w.0 == LIMIT => self.done(true),
+            WM_TIMER if w.0 == LISTEN => {
+                self.stop(LISTEN);
+                self.paused = false;
+                self.point();
+            }
             CLICK => self.ask(Request::Open((w.0 as i32, l.0 as i32), false)),
             INTERRUPT => self.explorer.stop_rename(),
             KEY => {
@@ -388,7 +399,7 @@ impl Drop for Engine {
         }
         self.hook = None;
         self.watching.store(false, Ordering::Release);
-        for timer in [CHECK, AGAIN, LIMIT] {
+        for timer in [CHECK, AGAIN, LIMIT, LISTEN] {
             self.stop(timer);
         }
     }
