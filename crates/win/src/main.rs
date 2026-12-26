@@ -18,6 +18,19 @@ use tsuta_win::settings;
 /// Windows knows about it, before it is removed. --folder-icons and --forget-folder-icons are the steps that need an
 /// administrator, and the program calls itself with them when the user has chosen a colour for folders.
 fn main() -> ExitCode {
+    if let Some(result) = tsuta_takeover::serve() {
+        return result;
+    }
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("--read-tables")) {
+        let owner = args.next();
+        let allowed =
+            owner.as_ref().and_then(|id| id.to_str()).filter(|id| args.next().is_none() && tsuta_takeover::reader_allowed(id));
+        return match allowed {
+            Some(id) if tsuta_index::tables::serve(id).is_ok() => ExitCode::SUCCESS,
+            _ => ExitCode::FAILURE,
+        };
+    }
     // The same program also reads foreign documents, looks up icons and brings the taskbar back, each in a process of its own.
     if trellis_actions::desktop::serve() || trellis_files::serve_pages() || serve_looks() || watch_taskbar_if_asked() {
         return ExitCode::SUCCESS;
@@ -36,6 +49,10 @@ fn main() -> ExitCode {
     let home = settings::home();
     if has("--forget") {
         let Ok(Some(_only)) = Only::claim(&home) else { return ExitCode::from(2) };
+        let trial = has("--trial") || std::env::var_os("TSUTA_HOME").is_some();
+        if !trial && tsuta_takeover::forget().is_err() {
+            return ExitCode::FAILURE;
+        }
         let wall = forget_wallpaper(&home, has("--trial"));
         let colours = forget_colours(&home, has("--trial"));
         let folders = forget_folder_icons(&home, has("--trial"));

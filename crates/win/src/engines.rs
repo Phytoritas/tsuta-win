@@ -86,6 +86,11 @@ const SERVICES: [Service; 11] = [
 
 /// News of everything that is no service of the shell.
 enum News {
+    Takeover {
+        request: usize,
+        applied: Option<std::io::Result<()>>,
+        actual: Option<tsuta_takeover::State>,
+    },
     Desktops(tsuta_shell::desktops::Desktops),
     SleepChoices(bool, bool),
     SystemFailed,
@@ -94,6 +99,7 @@ enum News {
     Programs(programs::Update),
     Calendar(tsuta_agenda::News),
     Index(tsuta_index::Event),
+    FinderClosed,
     Scenery(tsuta_audio::Event),
     Wallpaper(usize, Result<bool, ()>),
     /// False when the user did not allow it.
@@ -198,6 +204,10 @@ pub struct Engines {
     key_clips: calendars::KeyClips,
     attending: bool,
     finder: Option<Finder>,
+    closing_finder: bool,
+    next_find: Option<(String, usize)>,
+    windows_request: usize,
+    windows_pane: bool,
     files: Option<Files>,
     preview: Option<PreviewId>,
     preview_edge: u32,
@@ -307,6 +317,10 @@ impl Engines {
             key_clips: calendars::KeyClips::default(),
             attending: false,
             finder: None,
+            closing_finder: false,
+            next_find: None,
+            windows_request: 0,
+            windows_pane: false,
             files: None,
             preview: None,
             preview_edge: 0,
@@ -1028,6 +1042,15 @@ impl Engines {
                     self.kept.keep_settings(&state.settings);
                 }
             }
+            News::FinderClosed => {
+                self.closing_finder = false;
+                if let Some((text, limit)) = self.next_find.take() {
+                    self.find(state, text, limit);
+                } else if tables_enabled(state.takeover) {
+                    self.start_finder(true);
+                }
+            }
+            News::Index(_) if self.closing_finder => {}
             News::Index(tsuta_index::Event::Answer(answer)) => {
                 state.find.answer = Some(Arc::from(answer));
                 reply.change(What::Find);
@@ -1188,6 +1211,44 @@ impl Engines {
                 self.change_pins(move |kept| kept.begin_with(pins.clone()));
                 reply.change(What::Windows);
             }
+            News::Takeover { request, .. } if request != self.windows_request => {}
+            News::Takeover { applied, actual, .. } => {
+                let repaired = applied.as_ref().is_some_and(Result::is_ok) && state.takeover.is_some_and(|s| s.needs_repair());
+                let reader = tables_enabled(actual);
+                if reader != tables_enabled(state.takeover) || (repaired && reader) {
+                    if let Some(previous) = self.finder.take() {
+                        state.find = Find::default();
+                        reply.change(What::Find);
+                        // Closing flushes the last journal checkpoint. Never wait for that on the UI thread.
+                        self.closing_finder = true;
+                        let post = self.post.clone();
+                        std::thread::spawn(move || {
+                            drop(previous);
+                            post.put(News::FinderClosed);
+                        });
+                    } else if reader && !self.closing_finder {
+                        self.start_finder(true);
+                    }
+                }
+                state.takeover = actual;
+                if let Some(result) = applied {
+                    state.changing_windows = false;
+                    reply.say(match result {
+                        Ok(()) => words::either("Windows 설정을 바꿨어요", "Windows settings updated"),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            words::either("Tsuta Win을 다시 설치해 주세요", "Reinstall Tsuta Win to restore its components")
+                        }
+                        Err(error) if error.raw_os_error() == Some(1223) => {
+                            words::either("변경을 취소했어요", "Changes cancelled")
+                        }
+                        Err(_) => words::either(
+                            "설정을 모두 바꾸지 못했어요. 다시 시도해 주세요",
+                            "Some settings couldn’t be changed. Try again.",
+                        ),
+                    });
+                }
+                reply.change(What::Screens);
+            }
             News::Task(update) => self.task(update, state, reply),
             News::ClipForDrawer(Some(clip)) => {
                 let source = self.clip(&clip).from;
@@ -1218,14 +1279,40 @@ impl Engines {
         self.files.get_or_insert_with(|| Files::start(move |event| post.put(News::Files(event))))
     }
 
-    fn find(&mut self, state: &mut State, text: String, limit: usize) {
+    fn windows_choices(&mut self, changes: Option<Vec<(tsuta_takeover::Part, bool)>>) {
+        let post = self.post.clone();
+        self.windows_request = self.windows_request.wrapping_add(1);
+        let request = self.windows_request;
+        let report = move |applied| {
+            post.put(News::Takeover { request, applied, actual: tsuta_takeover::state().ok() });
+        };
+        if let Some(wishes) = changes {
+            // Leave the ordinary errands worker free while UAC waits for an answer.
+            std::thread::spawn(move || report(Some(apply_switches(&wishes))));
+        } else {
+            self.run(move || report(None));
+        }
+    }
+
+    fn start_finder(&mut self, tables: bool) {
         if self.finder.is_none() {
             let post = self.post.clone();
+            // Never reopen a saved all-drives index after the user has turned the reader off.
+            let file = self.home.join(if tables { "index-tables.bin" } else { "index.bin" });
             let sources: Vec<Box<dyn tsuta_index::Source>> = vec![Box::new(Folders::of_user()), Box::new(Apps)];
             let report = move |event| post.put(News::Index(event));
-            self.finder = Finder::start(&self.home.join("index.bin"), sources, deeds::commands(), report).ok();
+            self.finder = Finder::start(&file, sources, deeds::commands(), report).ok();
         }
+    }
+
+    fn find(&mut self, state: &mut State, text: String, limit: usize) {
+        if self.closing_finder {
+            self.next_find = Some((text, limit));
+            return;
+        }
+        self.start_finder(tables_enabled(state.takeover));
         if let Some(finder) = &self.finder {
+            self.next_find = Some((text.clone(), limit));
             if text.is_empty() || state.find.answer.is_none() {
                 finder.refresh();
             }
@@ -1265,6 +1352,9 @@ impl Engines {
 
 impl Engine for Engines {
     fn begin(&mut self, state: &State) {
+        if personal::allowed(self.keeps_room) {
+            self.windows_choices(None);
+        }
         self.desktop_changed(state);
         if self.keeps_room {
             self.shell.start(Service::Bars);
@@ -1474,7 +1564,10 @@ impl Engine for Engines {
             Command::AskWeather => self.ask_weather(&state.settings, false),
 
             Command::Find { text, limit } => self.find(state, text, limit),
-            Command::StopFinding => self.finder.iter().for_each(Finder::cancel),
+            Command::StopFinding => {
+                self.next_find = None;
+                self.finder.iter().for_each(Finder::cancel);
+            }
             Command::Thumbnails(wanted) => {
                 state.thumbnails.retain(|key, _| wanted.contains(key));
                 let missing = wanted.into_iter().filter(|key| !state.thumbnails.contains_key(key)).collect();
@@ -1596,6 +1689,13 @@ impl Engine for Engines {
                 self.watch_rings();
             }
             Command::StartWithWindows(on) => self.own_entry(state, Some(on)),
+            Command::Takeover(wishes) => {
+                if personal::allowed(self.keeps_room) && !state.changing_windows && state.starts.is_some() {
+                    state.changing_windows = true;
+                    reply.change(What::Screens);
+                    self.windows_choices(Some(wishes));
+                }
+            }
             Command::Instead(on) => {
                 if let Some(bars) = self.shell.bars() {
                     let mode = if on { Mode::Instead } else { Mode::Beside };
@@ -1796,6 +1896,12 @@ impl Engine for Engines {
     }
 
     fn screens(&mut self, state: &State) {
+        // A second user may have changed Windows Search while the panel was closed.
+        let open = state.is_open(Screen::Takeover);
+        if open && !self.windows_pane && !state.changing_windows && personal::allowed(self.keeps_room) {
+            self.windows_choices(None);
+        }
+        self.windows_pane = open;
         if state.is_open(Screen::Calendars) {
             self.start_agenda();
         }
@@ -1912,7 +2018,29 @@ impl Engines {
     }
 }
 
+fn tables_enabled(state: Option<tsuta_takeover::State>) -> bool {
+    state.is_some_and(|s| s.enabled(tsuta_takeover::Part::FileTables))
+}
+
+fn apply_switches(wishes: &[(tsuta_takeover::Part, bool)]) -> std::io::Result<()> {
+    use tsuta_takeover::Part::Shell;
+    tsuta_takeover::change(wishes)?;
+    if let Some((_, on)) = wishes.iter().find(|(part, _)| *part == Shell) {
+        let switch = if *on { "--shell-live" } else { "--leave-shell" };
+        if let Err(error) = std::process::Command::new(std::env::current_exe()?).arg(switch).spawn() {
+            tsuta_takeover::change(&[(Shell, !on)])?;
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
 fn shell_open(address: &HSTRING) -> bool {
+    match tsuta_takeover::redirect(&address.to_os_string(), &[]) {
+        Ok(true) => return true,
+        Err(_) => return false,
+        Ok(false) => {}
+    }
     let opened = unsafe { ShellExecuteW(None, w!("open"), address, None, None, SW_SHOWNORMAL) };
     opened.0 as usize > 32
 }

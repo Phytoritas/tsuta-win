@@ -2,6 +2,8 @@
 #define Name "Tsuta Win"
 #define Program "tsuta-win.exe"
 #define Trellis "tsuta-trellis.exe"
+#define Tools "tsuta-tools.exe"
+#define Components "tsuta-components.exe"
 #define Page "https://github.com/Phytoritas/tsuta-win"
 
 [Setup]
@@ -46,10 +48,28 @@ Name: "ko"; MessagesFile: "compiler:Languages\Korean.isl"
 [CustomMessages]
 en.Trial=Run Setup outside your trial environment. Close the trial and open a new terminal first.
 ko.Trial=시험용 프로그램을 닫은 뒤 새 터미널에서 다시 시도해 주세요.
-en.Busy=Wait for file operations to finish and close Tsuta Trellis and Tsuta Win. Then try again.
-ko.Busy=파일 작업이 끝나면 Tsuta Trellis와 Tsuta Win을 닫고 다시 시도해 주세요.
+en.Busy=Wait for file operations to finish and close Tsuta Trellis, Tsuta Win and its tools. Then try again.
+ko.Busy=파일 작업이 끝나면 Tsuta Win과 Trellis, 열린 도구를 닫고 다시 시도해 주세요.
 en.CannotRestore=Windows could not restore the previous settings. The programs have been kept. Repair the installation and try again.
-ko.CannotRestore=Windows 설정을 되돌릴 수 없어 두 프로그램을 남겨 두었습니다. 다시 설치한 뒤 제거해 주세요.
+ko.CannotRestore=Windows 설정을 되돌릴 수 없어 프로그램을 남겨 두었어요. 도구를 모두 닫고 설치 파일로 복구한 뒤 다시 시도해 주세요.
+en.Refresh=The Windows components could not be updated. Close the tools and run Setup again.
+ko.Refresh=Windows 구성 요소를 업데이트하지 못했어요. 도구를 모두 닫고 다시 설치해 주세요.
+en.Notepad=Notepad
+ko.Notepad=메모장
+en.Calculator=Calculator
+ko.Calculator=계산기
+en.Tasks=Task Manager
+ko.Tasks=작업 관리자
+en.Registry=Registry Editor
+ko.Registry=레지스트리 편집기
+en.Events=Event Viewer
+ko.Events=이벤트 뷰어
+en.Devices=Device Manager
+ko.Devices=장치 관리자
+en.Disks=Disk Management
+ko.Disks=디스크 관리
+en.Player=Media Player
+ko.Player=미디어 플레이어
 en.RemoveSettings=Also delete local data for both programs, including notes, saved drawer copies, clipboard history, favorites, tags and settings?
 ko.RemoveSettings=메모, 서랍에 저장한 사본, 클립보드 기록, 즐겨찾기, 태그와 설정 등 두 프로그램에 저장된 자료도 함께 지울까요?
 
@@ -60,10 +80,13 @@ Name: "startup"; Description: "{cm:AutoStartProgram,{#Name}}"; Flags: unchecked
 [InstallDelete]
 Type: files; Name: "{app}\{#Program}-*.old"
 Type: files; Name: "{app}\{#Trellis}-*.old"
+Type: files; Name: "{app}\{#Tools}-*.old"
 
 [Files]
 Source: "..\target\release\{#Program}"; DestDir: "{app}"; BeforeInstall: SetAside('{#Program}'); Flags: ignoreversion
 Source: "..\target\release\{#Trellis}"; DestDir: "{app}"; BeforeInstall: SetAside('{#Trellis}'); Flags: ignoreversion
+Source: "..\target\release\{#Tools}"; DestDir: "{app}"; BeforeInstall: SetAside('{#Tools}'); Flags: ignoreversion
+Source: "..\target\release\{#Components}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\THIRD-PARTY-LICENSES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\crates\win\assets\*-OFL.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
@@ -71,6 +94,14 @@ Source: "..\crates\win\assets\*-OFL.txt"; DestDir: "{app}\licenses"; Flags: igno
 [Icons]
 Name: "{autoprograms}\{#Name}"; Filename: "{app}\{#Program}"
 Name: "{autoprograms}\Tsuta Trellis"; Filename: "{app}\{#Trellis}"
+Name: "{autoprograms}\Tsuta Tools\Tsuta {cm:Notepad}"; Filename: "{app}\{#Tools}"; Parameters: "notepad"
+Name: "{autoprograms}\Tsuta Tools\Tsuta {cm:Calculator}"; Filename: "{app}\{#Tools}"; Parameters: "calculator"
+Name: "{autoprograms}\Tsuta Tools\Tsuta {cm:Tasks}"; Filename: "{app}\{#Tools}"; Parameters: "tasks"
+Name: "{autoprograms}\Tsuta Tools\Tsuta {cm:Registry}"; Filename: "{app}\{#Tools}"; Parameters: "registry"
+Name: "{autoprograms}\Tsuta Tools\Tsuta {cm:Events}"; Filename: "{app}\{#Tools}"; Parameters: "events"
+Name: "{autoprograms}\Tsuta Tools\Tsuta {cm:Devices}"; Filename: "{app}\{#Tools}"; Parameters: "devices"
+Name: "{autoprograms}\Tsuta Tools\Tsuta {cm:Disks}"; Filename: "{app}\{#Tools}"; Parameters: "disks"
+Name: "{autoprograms}\Tsuta Tools\Tsuta {cm:Player}"; Filename: "{app}\{#Tools}"; Parameters: "player"
 Name: "{autodesktop}\{#Name}"; Filename: "{app}\{#Program}"; Tasks: desktopicon
 
 [Registry]
@@ -86,6 +117,7 @@ Filename: "{app}\{#Program}"; Parameters: "{code:BarOptions}"; Description: "{cm
 [UninstallDelete]
 Type: files; Name: "{app}\{#Program}-*.old"
 Type: files; Name: "{app}\{#Trellis}-*.old"
+Type: files; Name: "{app}\{#Tools}-*.old"
 Type: dirifempty; Name: "{app}"
 
 [Code]
@@ -96,9 +128,9 @@ const
   Classes = 'Software\Classes\';
 
 var
-  HadTrellis, HadWin: Boolean;
+  HadTrellis, HadWin, RefreshFailed: Boolean;
   Options: String;
-  OldWin, OldTrellis: String;
+  OldWin, OldTrellis, OldTools: String;
 
 { The old source installer had no AppId. Recognize it only in its fixed
   directory with its own App Paths entry. Inno upgrades remember their directory. }
@@ -155,13 +187,18 @@ begin
     begin
       Line := ' ' + Lowercase(Item.CommandLine) + ' ';
       if (Pos(' --trellis-page-reader-v1 ', Line) = 0) and
-         (Pos(' --tsuta-looks ', Line) = 0) and (Pos(' --watch-taskbar ', Line) = 0) then
+         (Pos(' --tsuta-looks ', Line) = 0) and (Pos(' --watch-taskbar ', Line) = 0) and
+         (Pos(' --watch-shell ', Line) = 0) and (Pos(' --read-tables ', Line) = 0) and
+         (Pos(' --immersive-shell ', Line) = 0) and
+         (Pos(' --apply-components ', Line) = 0) and (Pos(' --refresh-components ', Line) = 0) then
       begin
         HadWin := True;
         { Only forward fixed switches. A trial must stay a trial. }
         if Pos(' --trial ', Line) > 0 then
           Options := '--trial';
-        if Pos(' --no-keys ', Line) > 0 then
+        if (Pos(' --shell ', Line) > 0) or (Pos(' --shell-live ', Line) > 0) or (Pos(' --shell-recover ', Line) > 0) then
+          Options := '--shell-live';
+        if (Options <> '--shell-live') and (Pos(' --no-keys ', Line) > 0) then
           Options := Trim(Options + ' --no-keys');
         Exit;
       end;
@@ -245,9 +282,25 @@ begin
   begin
     if ProgramName = '{#Program}' then
       OldWin := Backup
+    else if ProgramName = '{#Tools}' then
+      OldTools := Backup
     else
       OldTrellis := Backup;
   end;
+end;
+
+procedure CurStepChanged(Step: TSetupStep);
+begin
+  if (Step = ssPostInstall) and not Ask('{#Program}', '--refresh-components') then
+  begin
+    RefreshFailed := True;
+    SuppressibleMsgBox(CustomMessage('Refresh'), mbError, MB_OK, IDOK);
+  end;
+end;
+
+function GetCustomSetupExitCode: Integer;
+begin
+  Result := Ord(RefreshFailed);
 end;
 
 procedure DeinitializeSetup;
@@ -257,6 +310,8 @@ begin
     RenameFile(OldWin, Installed('{#Program}'));
   if (OldTrellis <> '') and not FileExists(Installed('{#Trellis}')) then
     RenameFile(OldTrellis, Installed('{#Trellis}'));
+  if (OldTools <> '') and not FileExists(Installed('{#Tools}')) then
+    RenameFile(OldTools, Installed('{#Tools}'));
 end;
 
 function AllReleased(ProgramName: String): Boolean;
@@ -281,7 +336,8 @@ var
 begin
   for Attempt := 1 to 150 do
   begin
-    Result := AllReleased('{#Program}') and AllReleased('{#Trellis}');
+    Result := AllReleased('{#Program}') and AllReleased('{#Trellis}') and
+              AllReleased('{#Tools}') and Released(Installed('{#Components}'));
     if Result then
       Exit;
     Sleep(100);
@@ -350,6 +406,10 @@ begin
   begin
     if InTrial then
       StopRemoval(CustomMessage('Trial'));
+    if not FileExists(Installed('{#Program}')) and
+       (RegValueExists(HKCU, 'Software\Tsuta Win\Components', 'State') or
+        RegKeyExists(HKLM, 'Software\Tsuta Win\Components\Packages')) then
+      StopRemoval(CustomMessage('CannotRestore'));
     if not CloseBoth then
       StopRemoval(CustomMessage('Busy'));
     if not ReadyToRemove then

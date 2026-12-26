@@ -1,9 +1,16 @@
 //! Choices shared by the bar, desktop, Trellis and tools. Switches name Tsuta's part in each change.
 //! In particular, WindowsSearch means that Tsuta has been asked to stop Windows indexing.
 
-use std::ffi::{OsStr, OsString};
+mod local;
+mod machine;
+mod reader;
+mod registry;
+mod routes;
+mod search;
+mod windows;
+
+pub use routes::{original, redirect, redirect_command, tool_enabled};
 use std::io;
-use std::path::Path;
 use std::process::ExitCode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,9 +72,31 @@ impl Tool {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct State {
     bits: u16,
+    repair: bool,
+    shared_search: bool,
 }
 
 impl State {
+    const MACHINE: u16 = (1 << PARTS.len()) - 2;
+
+    /// A previous request was interrupted or needs the protected files reinstalled.
+    pub fn needs_repair(&self) -> bool {
+        self.repair
+    }
+
+    /// Another account still wants Windows Search off on this computer.
+    pub fn shared_search(&self) -> bool {
+        self.shared_search
+    }
+
+    fn set(&mut self, part: Part, enabled: bool) {
+        if enabled {
+            self.bits |= part.bit();
+        } else {
+            self.bits &= !part.bit();
+        }
+    }
+
     pub fn enabled(&self, part: Part) -> bool {
         self.bits & part.bit() != 0
     }
@@ -80,29 +109,82 @@ impl Part {
 }
 
 pub fn state() -> io::Result<State> {
-    Ok(State::default())
+    let (mut current, installed) = machine::inspect()?;
+    let (shell, repair) = local::inspect(installed.as_ref())?;
+    current.set(Part::Shell, shell);
+    current.repair |= repair || (installed.is_none() && machine::remnants()?);
+    Ok(current)
 }
 
-pub fn change(_wishes: &[(Part, bool)]) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
+/// A set of switches, applied off the UI thread. Unmentioned choices survive.
+pub fn change(wishes: &[(Part, bool)]) -> io::Result<()> {
+    apply(wishes, false)
 }
 
-pub fn serve() -> Option<ExitCode> {
-    None
-}
-
-pub fn forget() -> io::Result<()> {
+fn apply(wishes: &[(Part, bool)], refresh: bool) -> io::Result<()> {
+    let _lock = machine::Lock::acquire(&windows::user()?)?;
+    let shell = wishes.iter().rev().find(|(part, _)| *part == Part::Shell).map(|(_, on)| *on);
+    if shell.is_some() && wishes.iter().all(|(part, _)| *part == Part::Shell) {
+        return local::update(shell, None, false);
+    }
+    let (before, mut install) = machine::inspect()?;
+    let mut wanted = before;
+    for &(part, on) in wishes {
+        wanted.set(part, on);
+    }
+    let bits = wanted.bits & State::MACHINE;
+    if before.bits != bits || before.repair || (refresh && install.is_some()) || (bits == 0 && machine::remnants()?) {
+        install = machine::setup(bits)?;
+    }
+    let handlers = local::update(None, install.as_ref(), true);
+    if before.bits != bits || before.repair {
+        local::changed();
+    }
+    handlers?;
+    // The host switches desktops only on success. Never change sign-in before the other work is done.
+    if shell.is_some() {
+        local::update(shell, None, false)?;
+    }
     Ok(())
 }
 
-pub fn redirect(_program: &OsStr, _args: &[OsString]) -> io::Result<bool> {
-    Ok(false)
+/// Only accept complete commands. Unknown flags belong to the host program.
+pub fn serve() -> Option<ExitCode> {
+    let mut args = std::env::args_os().skip(1);
+    let command = args.next()?;
+    let result = match command.to_str()? {
+        "--apply-components" => {
+            let sid = args.next();
+            let bits = args.next().and_then(|arg| arg.to_str()?.parse::<u16>().ok());
+            match (sid.as_ref().and_then(|s| s.to_str()), bits, args.next()) {
+                (Some(owner), Some(bits), None) => machine::apply(owner, bits),
+                _ => Err(io::ErrorKind::InvalidInput.into()),
+            }
+        }
+        "--refresh-components" if args.next().is_none() => apply(&[], true),
+        _ => return None,
+    };
+    Some(if result.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
-pub fn redirect_command(_program: &OsStr, _arguments: &str, _directory: Option<&Path>, _elevated: bool) -> io::Result<bool> {
-    Ok(false)
+pub fn forget() -> io::Result<()> {
+    change(&PARTS.map(|part| (part, false)))
 }
 
-pub fn original(_tool: Tool, _args: &[OsString]) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
+pub fn reader_allowed(owner: &str) -> bool {
+    machine::reader_allowed(owner).unwrap_or(false)
+}
+
+#[test]
+fn every_switch_and_command_has_one_identity() {
+    let mut state = State::default();
+    for (index, part) in PARTS.into_iter().enumerate() {
+        assert!(!state.enabled(part));
+        state.set(part, true);
+        assert_eq!(state.bits.count_ones() as usize, index + 1);
+        assert_eq!(part.bit() & State::MACHINE != 0, part != Part::Shell);
+        if let Part::Tool(tool) = part {
+            assert_eq!(Tool::parse(tool.name()), Some(tool));
+        }
+    }
 }

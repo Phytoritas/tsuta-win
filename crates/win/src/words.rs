@@ -29,6 +29,7 @@ macro_rules! words {
 }
 
 words! {
+    takeover: "Windows 대신", "In place of Windows";
     drawer: "모음 서랍", "Drawer";
     collect: "폴더로 모으기", "Collect in folder";
     pack: "ZIP으로 묶기", "Create ZIP";

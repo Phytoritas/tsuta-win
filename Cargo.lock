@@ -2814,6 +2814,7 @@ dependencies = [
  "tsuta-audio",
  "tsuta-index",
  "tsuta-shell",
+ "tsuta-takeover",
  "tsuta-ui",
  "windows",
  "windows-core 0.101.0",
