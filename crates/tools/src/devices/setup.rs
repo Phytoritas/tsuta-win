@@ -77,6 +77,24 @@ pub(super) fn decode(kind: DEVPROPTYPE, bytes: &[u8]) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+pub(super) fn localized(id: &str, key: &DEVPROPKEY) -> Option<String> {
+    let mut node = 0;
+    let found = unsafe { CM_Locate_DevNodeW(&mut node, &HSTRING::from(id), CM_LOCATE_DEVNODE_PHANTOM) };
+    if found != CR_SUCCESS {
+        return None;
+    }
+    let mut raw = vec![0; 512];
+    let mut kind = DEVPROPTYPE::default();
+    loop {
+        let mut n = raw.len() as u32;
+        match unsafe { CM_Get_DevNode_PropertyW(node, key, &mut kind, Some(raw.as_mut_ptr()), &mut n, 0) } {
+            CR_SUCCESS => return decode(kind, &raw[..n as usize]),
+            CR_BUFFER_SMALL if n as usize > raw.len() => raw.resize(n as usize, 0),
+            _ => return None,
+        }
+    }
+}
+
 fn instance(set: HDEVINFO, device: &SP_DEVINFO_DATA) -> Result<String> {
     let mut id = vec![0; 256];
     let mut length = 0;
@@ -242,23 +260,32 @@ mod tests {
         let baseline = std::time::Instant::now();
         let original = enumerate(false).unwrap();
         println!("setupapi={} elapsed={:?}", original.len(), baseline.elapsed());
-        let warm = std::time::Instant::now();
-        let again = super::super::query::devices(false).unwrap();
-        println!("warm_devices={} elapsed={:?}", again.len(), warm.elapsed());
-        let missing = original.iter().filter(|d| !devices.iter().any(|n| n.id.eq_ignore_ascii_case(&d.id))).count();
-        let extra = devices.iter().filter(|d| !original.iter().any(|n| n.id.eq_ignore_ascii_case(&d.id))).count();
-        let different = original
-            .iter()
-            .filter(|d| devices.iter().any(|n| n.id.eq_ignore_ascii_case(&d.id) && n.problem != d.problem))
-            .count();
-        println!("missing={missing} extra={extra} different_status={different}");
-        if missing > 0 || extra > 0 || different > 0 {
+        type Columns<'a> = (&'a str, &'a str, &'a str, &'a str, Option<u32>);
+        fn snapshot(items: &[Device]) -> HashMap<String, Columns<'_>> {
+            items
+                .iter()
+                .map(|d| {
+                    (
+                        d.id.to_ascii_lowercase(),
+                        (d.name.as_str(), d.class.as_str(), d.maker.as_str(), d.version.as_str(), d.problem),
+                    )
+                })
+                .collect()
+        }
+        let actual = snapshot(&devices);
+        let expected = snapshot(&original);
+        let changed = expected.iter().filter(|(id, entry)| actual.get(*id) != Some(*entry)).count();
+        let extra = actual.keys().filter(|id| !expected.contains_key(*id)).count();
+        println!("missing_or_changed={changed} extra={extra}");
+        if changed > 0 || extra > 0 {
             // A hot-plug during either enumeration is not a dropped result.
-            let again = enumerate(false).unwrap();
-            for device in &original {
-                if again.iter().any(|d| d.id == device.id && d.problem == device.problem) {
-                    assert!(devices.iter().any(|d| d.id.eq_ignore_ascii_case(&device.id) && d.problem == device.problem));
-                }
+            let repeat = super::super::query::devices(false).unwrap();
+            let now = snapshot(&repeat);
+            for (id, entry) in &expected {
+                assert!(actual.get(id) == Some(entry) || now.get(id) == Some(entry));
+            }
+            for id in actual.keys() {
+                assert!(expected.contains_key(id) || !now.contains_key(id));
             }
         }
         let first = devices.first().unwrap();

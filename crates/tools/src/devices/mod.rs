@@ -198,7 +198,7 @@ impl Manager {
                     }
                     items.push((REMOVE, tr("장치 제거", "Uninstall device")));
                 }
-                if let Some(id) = cx.menu(&items) {
+                if let Some(id) = command_menu(cx, Window::Devices, items) {
                     self.command(cx, id);
                 }
             }
@@ -279,7 +279,7 @@ impl Tool for Manager {
                 Line::Class(name, n) => ui.tree(
                     r,
                     id,
-                    &format!("{name}  ·  {n}"),
+                    &format!("{name}  ·  {n}{}", tr("개", "")),
                     0,
                     self.find.is_empty().then(|| !self.collapsed.contains(name)),
                     selected,
@@ -301,7 +301,7 @@ impl Tool for Manager {
             status(
                 ui,
                 area,
-                &format!("{} {}    {}", tr("장치", "Devices"), self.shown, self.current().map_or("", |d| d.id.as_str())),
+                &format!("{}    {}", quantity(self.shown, "장치", "device"), self.current().map_or("", |d| d.id.as_str())),
             );
         } else {
             status(ui, area, &self.error);

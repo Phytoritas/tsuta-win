@@ -54,6 +54,49 @@ impl<T> Out<T> {
     }
 }
 
+pub enum Window {
+    Registry,
+    Devices,
+    Events,
+    Disks,
+}
+
+// Start the installed tool in its own elevated window. Never forward a pending
+// edit, a path or any other argument from this window across the UAC boundary.
+pub fn command_menu(cx: &Context, tool: Window, mut items: Vec<(u64, &str)>) -> Option<u64> {
+    use windows::Win32::{Foundation::ERROR_CANCELLED, UI::Shell::IsUserAnAdmin};
+    const ADMIN: u64 = u64::MAX;
+    if !unsafe { IsUserAnAdmin() }.as_bool() {
+        if !items.is_empty() {
+            items.push((0, ""));
+        }
+        items.push((ADMIN, tr("관리자 권한으로 새 창 열기", "Open new window as administrator")));
+    }
+    let command = cx.menu(&items)?;
+    if command != ADMIN {
+        return Some(command);
+    }
+    let program = match tool {
+        Window::Registry => "regedit.exe",
+        Window::Devices => "devmgmt.msc",
+        Window::Events => "eventvwr.msc",
+        Window::Disks => "diskmgmt.msc",
+    };
+    match tsuta_takeover::redirect_command(program.as_ref(), "", None, true) {
+        Ok(true) => (),
+        Ok(false) => failed(
+            cx,
+            tr(
+                "관리자 권한으로 열려면 ‘Windows 대신’에서 이 도구를 켜 주세요.",
+                "Turn this tool on in ‘In place of Windows’ to open it as administrator.",
+            ),
+        ),
+        Err(e) if e.raw_os_error() == Some(ERROR_CANCELLED.0 as i32) => (),
+        Err(e) => failed(cx, &msg(e)),
+    }
+    None
+}
+
 pub const ROW: f32 = 27.0;
 pub const BAR: f32 = 32.0;
 pub const FIRST: u64 = 1 << 32;
@@ -124,6 +167,17 @@ pub fn bar(ui: &mut Ui<'_>, area: Rect, items: &[(u64, &str, f32)]) -> Rect {
         left += width + 5.0;
     }
     Rect::new(left, area.y, (area.right() - left).max(0.0), BAR - 4.0)
+}
+
+pub fn quantity(n: usize, korean: &str, english: &str) -> String {
+    use trellis_words::Language;
+    if Language::current() == Language::Korean {
+        format!("{korean} {n}개")
+    } else if n == 1 {
+        format!("1 {english}")
+    } else {
+        format!("{n} {english}s")
+    }
 }
 
 pub fn status(ui: &mut Ui<'_>, area: Rect, label: &str) {

@@ -1,6 +1,6 @@
 //! Retrieve the columns for every PnP node in one request. Only opening a
 //! property sheet or applying a change needs the corresponding SetupAPI set.
-use super::setup::{Device, class_name, decode};
+use super::setup::{Device, class_name, decode, localized};
 use crate::admin::{Result, msg};
 use std::collections::HashMap;
 use windows::{
@@ -39,9 +39,47 @@ fn bytes(property: &DEVPROPERTY, kind: DEVPROPTYPE) -> Option<&[u8]> {
     Some(unsafe { std::slice::from_raw_parts(property.Buffer.cast(), property.BufferSize as usize) })
 }
 
+struct Node<'a> {
+    id: String,
+    properties: &'a [DEVPROPERTY],
+}
+
+impl Node<'_> {
+    fn get(&self, key: DEVPROPKEY) -> Option<&DEVPROPERTY> {
+        self.properties.iter().find(|property| property.CompKey.Key == key)
+    }
+}
+
+// DevQueryFlagLocalize would read the same INF strings repeatedly, even for
+// descriptions that are entirely hidden behind a device's friendly name.
+fn translations<'a>(nodes: &[Node<'a>]) -> HashMap<&'a [u8], String> {
+    let mut pending = HashMap::new();
+    for node in nodes {
+        for property in node.properties {
+            let Some(raw) = bytes(property, DEVPROP_TYPE_STRING_INDIRECT) else { continue };
+            let key = property.CompKey.Key;
+            if key == DEVPKEY_Device_DeviceDesc && node.get(DEVPKEY_Device_FriendlyName).is_some() {
+                continue;
+            }
+            pending.entry(raw).or_insert((node.id.as_str(), key));
+        }
+    }
+    let jobs: Vec<_> = pending.into_iter().collect();
+    let workers = std::thread::available_parallelism().map_or(1, usize::from);
+    std::thread::scope(|scope| {
+        let work: Vec<_> = jobs
+            .chunks(jobs.len().div_ceil(workers).max(1))
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk.iter().filter_map(|&(raw, (id, key))| Some((raw, localized(id, &key)?))).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        work.into_iter().flat_map(|worker| worker.join().unwrap()).collect()
+    })
+}
+
 pub fn devices(hidden: bool) -> Result<Vec<Device>> {
-    #[cfg(test)]
-    let start = std::time::Instant::now();
     let requested = [
         DEVPKEY_Device_ClassGuid,
         DEVPKEY_Device_Class,
@@ -67,26 +105,35 @@ pub fn devices(hidden: bool) -> Result<Vec<Device>> {
     let filter = (!hidden).then_some(connected.as_slice());
     let mut count = 0;
     let mut pointer = std::ptr::null_mut();
-    unsafe {
-        DevGetObjects(DevObjectTypeDevice, DevQueryFlagLocalize.0 as u32, Some(&requested), filter, &mut count, &mut pointer)
-    }
-    .map_err(msg)?;
+    unsafe { DevGetObjects(DevObjectTypeDevice, DevQueryFlagNone.0 as u32, Some(&requested), filter, &mut count, &mut pointer) }
+        .map_err(msg)?;
     if pointer.is_null() {
         return Ok(Vec::new());
     }
-    #[cfg(test)]
-    println!("DevGetObjects={:?}", start.elapsed());
     let items = Items(pointer, count as usize);
-    let mut devices = Vec::with_capacity(items.1);
-    let mut classes = HashMap::new();
+    let mut nodes = Vec::with_capacity(items.1);
     for object in items.as_slice() {
         if object.pszObjectId.is_null() || object.pProperties.is_null() {
             continue;
         }
         let id = unsafe { object.pszObjectId.to_string() }.map_err(msg)?;
         let properties = unsafe { std::slice::from_raw_parts(object.pProperties, object.cPropertyCount as usize) };
-        let read = |name| properties.iter().find(|p| p.CompKey.Key == name);
-        let string = |name| decode(DEVPROP_TYPE_STRING, bytes(read(name)?, DEVPROP_TYPE_STRING)?);
+        nodes.push(Node { id, properties });
+    }
+    let strings = translations(&nodes);
+    let mut devices = Vec::with_capacity(nodes.len());
+    let mut classes = HashMap::new();
+    for node in nodes {
+        let read = |key| node.get(key);
+        let string = |name| {
+            let property = read(name)?;
+            let data = bytes(property, property.Type)?;
+            if property.Type == DEVPROP_TYPE_STRING_INDIRECT {
+                strings.get(data).cloned().or_else(|| localized(&node.id, &name))
+            } else {
+                decode(property.Type, data)
+            }
+        };
         let class_guid = read(DEVPKEY_Device_ClassGuid)
             .and_then(|p| bytes(p, DEVPROP_TYPE_GUID))
             .filter(|b| b.len() == size_of::<GUID>())
@@ -99,7 +146,7 @@ pub fn devices(hidden: bool) -> Result<Vec<Device>> {
         let name = string(DEVPKEY_Device_FriendlyName)
             .or_else(|| string(DEVPKEY_Device_DeviceDesc))
             .or_else(|| string(DEVPKEY_Device_BusReportedDeviceDesc))
-            .unwrap_or_else(|| id.clone());
+            .unwrap_or_else(|| node.id.clone());
         let present = !hidden
             || read(DEVPKEY_Device_IsPresent).and_then(|p| bytes(p, DEVPROP_TYPE_BOOLEAN)).is_some_and(|b| b == [DEVPROP_TRUE.0]);
         let problem = present.then(|| {
@@ -110,12 +157,12 @@ pub fn devices(hidden: bool) -> Result<Vec<Device>> {
                 .unwrap_or_default()
         });
         devices.push(Device {
-            id,
             name,
             class,
             problem,
             maker: string(DEVPKEY_Device_Manufacturer).unwrap_or_default(),
             version: string(DEVPKEY_Device_DriverVersion).unwrap_or_default(),
+            id: node.id,
         });
     }
     Ok(devices)
