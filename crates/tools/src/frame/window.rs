@@ -10,6 +10,7 @@ use tsuta_shell::WindowId;
 use tsuta_ui::canvas::{Canvas, Style, Weight};
 use tsuta_ui::geometry::{Point, Rect};
 use tsuta_ui::graphics::{Device, Surface, graphics_card};
+use tsuta_ui::icons::Icon;
 use tsuta_ui::text_field::{Step, TextField};
 use tsuta_ui::theme::{DARK, LIGHT, Theme};
 use windows::Win32::Foundation::*;
@@ -858,11 +859,13 @@ pub(super) fn decorate(ui: &mut Ui<'_>, title: &str, glass: bool) {
     let (title, dot) = title.strip_prefix("● ").map_or((title, t.accent), |label| (label, t.danger));
     ui.canvas.circle(Point { x: 18., y: BAR / 2. }, 5., dot);
     ui.canvas.text(title, Rect::new(31., 0., area.w - 4. * BUTTON - 40., BAR), Style::new(13., Weight::Semibold), t.ink);
-    for (i, (id, label, glyph)) in [
-        (CLOSE, tr("닫기", "Close"), "×"),
-        (MAXIMIZE, tr("최대화 또는 복원", "Maximize or restore"), "□"),
-        (MINIMIZE, tr("최소화", "Minimize"), "−"),
-        (SETTINGS, tr("설정", "Settings"), "⚙\u{fe0e}"),
+    let maximized = !ui.hwnd.0.is_null() && unsafe { IsZoomed(ui.hwnd) }.as_bool();
+    let middle = if maximized { Icon::Restore } else { Icon::Maximize };
+    for (i, (id, label, icon)) in [
+        (CLOSE, tr("닫기", "Close"), Icon::Close),
+        (MAXIMIZE, if maximized { tr("복원", "Restore") } else { tr("최대화", "Maximize") }, middle),
+        (MINIMIZE, tr("최소화", "Minimize"), Icon::Minimize),
+        (SETTINGS, tr("설정", "Settings"), Icon::Gear),
     ]
     .into_iter()
     .enumerate()
@@ -873,12 +876,8 @@ pub(super) fn decorate(ui: &mut Ui<'_>, title: &str, glass: bool) {
         if hot {
             ui.canvas.round(area, 6., if id == CLOSE { t.danger } else { t.hover });
         }
-        ui.canvas.text(
-            glyph,
-            area,
-            Style::new(17., Weight::Regular).aligned(super::Align::Center),
-            if hot && id == CLOSE { t.ground } else { t.ink },
-        );
+        let (side, stroke) = if id == SETTINGS { (20., 1.5) } else { (18., 1.3) };
+        ui.canvas.icon(icon, area.centered(side, side), stroke, if hot && id == CLOSE { t.ground } else { t.ink });
     }
 }
 

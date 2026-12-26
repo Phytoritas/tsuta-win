@@ -233,6 +233,7 @@ fn transcode_and_fragmented_search_keep_file_offsets() {
 fn preview() {
     let mut pad = Notepad::default();
     pad.text("식물의 잎과 줄기\r\nA line with Unicode 🌿 and\ta tab.\n").unwrap();
+    pad.text("iiii  잎의 길이\t12.50 mm\nWWWW  잎의 너비\t08.20 mm\n").unwrap();
     pad.text(&"Word wrap keeps this line visible. ".repeat(12)).unwrap();
     pad.finding = true;
     pad.query = "잎".to_owned();

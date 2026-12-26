@@ -6,7 +6,7 @@ mod search;
 mod session;
 mod view;
 
-use crate::frame::{Context, Event, Rect, Style, Tool, Ui, Weight, tr};
+use crate::frame::{Context, Event, Icon, Rect, Style, Tool, Ui, Weight, tr};
 use document::Document;
 use encoding::Encoding;
 use session::Journal;
@@ -538,9 +538,9 @@ impl Tool for Notepad {
             ui.tab(button(right, 0., width - 2.), TAB + i as u64, &name, i == self.active);
             right += width;
         }
-        ui.button(button(right, 0., 28.), NEW, "+");
-        ui.button(button(area.w - 61., 0., 29.), LIST, "⌄");
-        ui.button(button(area.w - 30., 0., 29.), CLOSE, "×");
+        ui.icon_button(button(right, 0., 28.), NEW, Icon::Plus, tr("새 탭", "New tab"));
+        ui.icon_button(button(area.w - 61., 0., 29.), LIST, Icon::Down, tr("탭 목록", "List tabs"));
+        ui.icon_button(button(area.w - 30., 0., 29.), CLOSE, Icon::Close, tr("탭 닫기", "Close tab"));
         for (i, (id, label)) in [
             (FILE, tr("파일", "File")),
             (TOOLS, tr("편집", "Edit")),
@@ -578,7 +578,7 @@ impl Tool for Notepad {
                 ui.tab(button(x, y, w - 2.), id, label, active);
                 x += w;
             }
-            ui.button(button(area.w - 27., y, 27.), 55, "×");
+            ui.icon_button(button(area.w - 27., y, 27.), 55, Icon::Close, tr("찾기 닫기", "Close search"));
             y += 31.;
         }
         self.draw_text(ui, Rect::new(area.x, area.y + y, area.w, area.h - y - 29.));

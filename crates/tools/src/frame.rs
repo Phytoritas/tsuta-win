@@ -9,6 +9,7 @@ use std::time::Duration;
 use trellis_words::Language;
 pub use tsuta_ui::canvas::{Align, Canvas, Style, Weight};
 pub use tsuta_ui::geometry::{Color, Point, Rect};
+pub use tsuta_ui::icons::Icon;
 use tsuta_ui::text_field::TextField;
 pub use tsuta_ui::theme::Theme;
 pub use window::run;
@@ -174,9 +175,44 @@ impl Ui<'_> {
     }
 
     pub fn button(&mut self, area: Rect, id: u64, text: &str) {
+        // Compact toolbars also use these labels as commands. Draw their
+        // geometry instead of depending on the installed symbol/emoji fonts.
+        let command = match text {
+            "‹" => Some((Icon::Left, tr("이전", "Previous"))),
+            "›" => Some((Icon::Right, tr("다음", "Next"))),
+            "←" => Some((Icon::Back, tr("이전", "Previous"))),
+            "→" => Some((Icon::Forward, tr("다음", "Next"))),
+            "↑" => Some((Icon::Up, tr("위로", "Up"))),
+            "↻" => Some((Icon::Refresh, tr("새로 고침", "Refresh"))),
+            "|◀" => Some((Icon::Previous, tr("이전 항목", "Previous track"))),
+            "▶|" => Some((Icon::Next, tr("다음 항목", "Next track"))),
+            "▶" => Some((Icon::PlayFull, tr("재생", "Play"))),
+            "Ⅱ" => Some((Icon::Pause, tr("일시 정지", "Pause"))),
+            _ => None,
+        };
+        if let Some((icon, name)) = command {
+            self.icon_button(area, id, icon, name);
+            return;
+        }
         self.hit(area, id, text);
         self.surface(area, id, false, true);
-        self.canvas.text(text, area.inset(4.0, 0.0), BODY.aligned(Align::Center), self.theme.ink);
+        if let Some(label) = text.strip_suffix("  ⌄") {
+            self.canvas.text(
+                label,
+                Rect::new(area.x + 4., area.y, (area.w - 26.).max(1.), area.h),
+                BODY.aligned(Align::Center),
+                self.theme.ink,
+            );
+            self.canvas.icon(Icon::Down, Rect::new(area.right() - 21., area.center().y - 8., 16., 16.), 1.5, self.theme.ink);
+        } else {
+            self.canvas.text(text, area.inset(4.0, 0.0), BODY.aligned(Align::Center), self.theme.ink);
+        }
+    }
+
+    pub fn icon_button(&mut self, area: Rect, id: u64, icon: Icon, name: &str) {
+        self.hit(area, id, name);
+        self.surface(area, id, false, true);
+        self.canvas.icon(icon, area.centered(18., 18.), 1.5, self.theme.ink);
     }
 
     pub fn tab(&mut self, area: Rect, id: u64, text: &str, selected: bool) {
@@ -218,7 +254,7 @@ impl Ui<'_> {
         let x = area.x + 4.0 + 15.0 * depth as f32;
         let ink = self.ink(selected);
         if let Some(open) = expanded {
-            self.canvas.text(if open { "⌄" } else { "›" }, Rect::new(x, area.y, 16.0, area.h), BODY.aligned(Align::Center), ink);
+            self.canvas.icon(if open { Icon::Down } else { Icon::Right }, Rect::new(x, area.center().y - 8., 16., 16.), 1.5, ink);
         }
         if x + 20.0 < area.right() {
             self.canvas.text(text, Rect::new(x + 18.0, area.y, area.right() - x - 20.0, area.h), BODY, ink);
