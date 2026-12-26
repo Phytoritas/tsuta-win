@@ -4,6 +4,7 @@
 //! means is read by [`Reader`], which needs neither the index nor the disk.
 
 mod apps;
+mod below;
 mod civil;
 mod column;
 mod commands;
@@ -26,6 +27,7 @@ mod scan;
 mod search;
 mod source;
 mod sum;
+pub mod tables;
 #[cfg(test)]
 mod testing;
 #[cfg(test)]
@@ -35,6 +37,7 @@ mod watch;
 mod when;
 
 pub use apps::Apps;
+pub use below::below;
 pub use civil::{Date, Moment};
 pub use commands::{Called, CommandId, Commands};
 pub use disk::Rules;
