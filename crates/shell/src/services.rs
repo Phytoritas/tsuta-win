@@ -30,6 +30,7 @@ use windows::core::{Error, Result};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Service {
     Keys,
+    Snap,
     /// Keeps room for our bar on every monitor.
     Bars,
     Windows,
@@ -168,6 +169,7 @@ impl Shell {
         let (sink, told) = (self.sink.clone(), self.sink.clone());
         let trouble: Trouble = Box::new(move |error| told(Event::Refused { service, error }));
         match service {
+            Service::Snap => self.use_snap(true),
             Service::Keys => {
                 if !cfg!(test) && std::env::var_os("TSUTA_HOME").is_none() {
                     self.keys = Some(Keys::start(
@@ -238,6 +240,7 @@ impl Shell {
     /// Ends the service and everything that belongs to it.
     pub fn stop(&mut self, service: Service) {
         match service {
+            Service::Snap => self.use_snap(false),
             Service::Keys => self.keys = None,
             Service::Bars => self.bars = None,
             Service::Windows => self.windows = None,
@@ -261,6 +264,7 @@ impl Shell {
 
     pub fn is_running(&self, service: Service) -> bool {
         match service {
+            Service::Snap => self.snap().is_some(),
             Service::Keys => self.keys.is_some(),
             Service::Bars => self.bars.is_some(),
             Service::Windows => self.windows.is_some(),
