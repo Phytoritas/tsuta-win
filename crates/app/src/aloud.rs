@@ -14,6 +14,7 @@ pub const WM_PRESS: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 9;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Role {
     Button,
+    Item,
     Switch(bool),
     Check(Tick),
     Field(String),
@@ -283,6 +284,7 @@ impl IRawElementProviderSimple_Impl for Part_Impl {
         let about = self.about()?;
         Ok(match property {
             UIA_HasKeyboardFocusPropertyId => VARIANT::from(about.focused),
+            UIA_IsOffscreenPropertyId if matches!(about.role, Role::Item) => VARIANT::from(false),
             UIA_LiveSettingPropertyId if matches!(about.role, Role::Text) => VARIANT::from(1_i32),
             UIA_ValueValuePropertyId if matches!(about.role, Role::Field(_)) => {
                 let Role::Field(value) = about.role else { unreachable!() };
@@ -295,6 +297,7 @@ impl IRawElementProviderSimple_Impl for Part_Impl {
             })),
             UIA_ControlTypePropertyId => VARIANT::from(match about.role {
                 Role::Button | Role::Switch(_) => UIA_ButtonControlTypeId.0,
+                Role::Item => UIA_ListItemControlTypeId.0,
                 Role::Check(_) => UIA_CheckBoxControlTypeId.0,
                 Role::Text => UIA_TextControlTypeId.0,
                 Role::Field(_) => UIA_EditControlTypeId.0,

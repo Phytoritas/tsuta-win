@@ -1,4 +1,9 @@
-use crate::{Sink, api::*, images::Apartment, preview, worker};
+use crate::{
+    Sink,
+    api::*,
+    images::{Apartment, Decoder},
+    preview, worker,
+};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     ffi::OsString,
@@ -87,6 +92,7 @@ impl Thumbnails {
 
 fn drain(all: Queues, volume: OsString, sink: Sink, gate: Arc<crate::gate::Gate>) {
     let _com = Apartment::enter();
+    let mut decoder = Decoder::default();
     loop {
         let key = {
             let mut all = all.lock().unwrap();
@@ -103,10 +109,10 @@ fn drain(all: Queues, volume: OsString, sink: Sink, gate: Arc<crate::gate::Gate>
 
             key
         };
-        let result = catch_unwind(|| match gate.enter(&key.path, None) {
-            Ok(lease) => preview::thumbnail(&key, &lease),
+        let result = catch_unwind(AssertUnwindSafe(|| match gate.enter(&key.path, None) {
+            Ok(lease) => preview::thumbnail(&key, &lease, &mut decoder),
             Err(_) => Thumbnail::None,
-        })
+        }))
         .unwrap_or(Thumbnail::None);
         let send = {
             let mut all = all.lock().unwrap();

@@ -13,6 +13,7 @@ formats = ["trellis-documents/formats"]
 
 [dependencies]
 trellis-words = { path = "../words" }
+tsuta-index = { path = "../index" }
 bincode = "1.3"
 encoding_rs = "0.8"
 serde = { version = "1", features = ["derive"] }

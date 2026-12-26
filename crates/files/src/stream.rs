@@ -28,8 +28,43 @@ pub(crate) fn file(path: &Path, flags: u32) -> std::io::Result<File> {
 struct Stream {
     file: Arc<File>,
     len: u64,
-    offset: Mutex<u64>,
+    cursor: Mutex<Cursor>,
     cancelled: Arc<AtomicBool>,
+}
+
+/// WIC reads some formats a scanline at a time, sometimes from bottom to top.
+#[derive(Default)]
+struct Cursor {
+    offset: u64,
+    base: u64,
+    block: Vec<u8>,
+}
+
+impl Cursor {
+    fn read(&mut self, file: &File, len: u64, bytes: &mut [u8]) -> std::io::Result<usize> {
+        const BLOCK: u64 = 64 * 1024;
+        const SMALL: usize = 8 * 1024;
+        if bytes.len() >= SMALL {
+            return file.seek_read(bytes, self.offset);
+        }
+        let end = self.offset + bytes.len() as u64;
+        if self.offset < self.base || end > self.base + self.block.len() as u64 {
+            self.base = self.offset / BLOCK * BLOCK;
+            // A row that straddles a block boundary still fits in one read.
+            let size = (len - self.base).min(BLOCK + SMALL as u64);
+            self.block.resize(size as usize, 0);
+            let got = file
+                .seek_read(&mut self.block, self.base)
+                .inspect_err(|_| self.block.clear())?;
+            self.block.truncate(got);
+        }
+        let at = (self.offset - self.base) as usize;
+        let n = bytes.len().min(self.block.len().saturating_sub(at));
+        if n != 0 {
+            bytes[..n].copy_from_slice(&self.block[at..at + n]);
+        }
+        Ok(n)
+    }
 }
 
 pub(crate) fn open(path: &Path, lease: &Lease) -> Option<IStream> {
@@ -39,7 +74,7 @@ pub(crate) fn open(path: &Path, lease: &Lease) -> Option<IStream> {
         Stream {
             file,
             len,
-            offset: Mutex::default(),
+            cursor: Mutex::default(),
             cancelled: lease.flag(),
         }
         .into(),
@@ -62,10 +97,10 @@ impl ISequentialStream_Impl for Stream_Impl {
         if self.cancelled.load(Ordering::Acquire) {
             return E_ABORT;
         }
-        let Ok(mut pos) = self.offset.lock() else {
+        let Ok(mut cursor) = self.cursor.lock() else {
             return STG_E_READFAULT;
         };
-        let count = self.len.saturating_sub(*pos).min(cb as u64) as usize;
+        let count = self.len.saturating_sub(cursor.offset).min(cb as u64) as usize;
         if count == 0 {
             return S_FALSE;
         }
@@ -76,10 +111,10 @@ impl ISequentialStream_Impl for Stream_Impl {
             ptr.write_bytes(0, count);
             std::slice::from_raw_parts_mut(ptr, count)
         };
-        let Ok(done) = self.file.seek_read(bytes, *pos) else {
+        let Ok(done) = cursor.read(&self.file, self.len, bytes) else {
             return STG_E_READFAULT;
         };
-        *pos += done as u64;
+        cursor.offset += done as u64;
         if !n.is_null() {
             unsafe {
                 n.write(done as u32);
@@ -93,17 +128,17 @@ impl ISequentialStream_Impl for Stream_Impl {
 }
 impl IStream_Impl for Stream_Impl {
     fn Seek(&self, delta: i64, origin: STREAM_SEEK, out: *mut u64) -> Result<()> {
-        let mut pos = self.offset.lock().map_err(|_| STG_E_SEEKERROR)?;
+        let mut cursor = self.cursor.lock().map_err(|_| STG_E_SEEKERROR)?;
         let base = match origin {
             STREAM_SEEK_SET => 0,
-            STREAM_SEEK_CUR => *pos,
+            STREAM_SEEK_CUR => cursor.offset,
             STREAM_SEEK_END => self.len,
             _ => return Err(STG_E_INVALIDFUNCTION.into()),
         };
-        *pos = base.checked_add_signed(delta).ok_or(STG_E_SEEKERROR)?;
+        cursor.offset = base.checked_add_signed(delta).ok_or(STG_E_SEEKERROR)?;
         if !out.is_null() {
             unsafe {
-                out.write(*pos);
+                out.write(cursor.offset);
             }
         }
         Ok(())
@@ -122,11 +157,14 @@ impl IStream_Impl for Stream_Impl {
         Ok(())
     }
     fn Clone(&self) -> Result<IStream> {
-        let pos = *self.offset.lock().map_err(|_| STG_E_SEEKERROR)?;
+        let offset = self.cursor.lock().map_err(|_| STG_E_SEEKERROR)?.offset;
         Ok(Stream {
             file: self.file.clone(),
             len: self.len,
-            offset: Mutex::new(pos),
+            cursor: Mutex::new(Cursor {
+                offset,
+                ..Cursor::default()
+            }),
             cancelled: self.cancelled.clone(),
         }
         .into())

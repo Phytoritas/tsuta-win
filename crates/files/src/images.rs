@@ -141,32 +141,47 @@ pub(crate) struct Photo {
     factory: IWICImagingFactory,
     orientation: u32,
 }
-impl Photo {
-    pub fn open(path: &Path, facts: &mut Facts, lease: &crate::gate::Lease) -> Option<Self> {
+// A thumbnail worker can open many files in the same COM apartment.
+#[derive(Default)]
+pub(crate) struct Decoder(Option<IWICImagingFactory>);
+
+impl Decoder {
+    pub fn open(
+        &mut self,
+        path: &Path,
+        facts: Option<&mut Facts>,
+        lease: &crate::gate::Lease,
+    ) -> Option<Photo> {
         let stream = crate::stream::open(path, lease)?;
-        let factory = factory().ok()?;
+        if self.0.is_none() {
+            self.0 = factory().ok();
+        }
+        let factory = self.0.as_ref()?;
         unsafe {
             let decoder = factory
                 .CreateDecoderFromStream(&stream, ptr::null(), WICDecodeMetadataCacheOnDemand)
                 .ok()?;
             let frame = decoder.GetFrame(0).ok()?;
-            let (mut x, mut y) = (0, 0);
-            frame.GetSize(&mut x, &mut y).ok()?;
             let orientation = orientation(&frame);
-            facts.pixels = Some(if orientation >= 5 { (y, x) } else { (x, y) });
-            if let Ok(count) = decoder.GetFrameCount()
-                && count > 1
-            {
-                facts.pages = Some(count);
+            if let Some(facts) = facts {
+                let (mut x, mut y) = (0, 0);
+                frame.GetSize(&mut x, &mut y).ok()?;
+                facts.pixels = Some(if orientation >= 5 { (y, x) } else { (x, y) });
+                if let Ok(count) = decoder.GetFrameCount()
+                    && count > 1
+                {
+                    facts.pages = Some(count);
+                }
             }
-            Some(Self {
-                factory,
+            Some(Photo {
+                factory: factory.clone(),
                 source: frame.cast().ok()?,
                 orientation,
             })
         }
     }
-
+}
+impl Photo {
     pub fn render(&self, edge: u32) -> Option<Picture> {
         let edge = edge.clamp(1, 4096);
         let mut source = self.source.clone();

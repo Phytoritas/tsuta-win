@@ -8,7 +8,15 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
 pub fn editor(program: PathBuf, paths: Vec<PathBuf>) -> bool {
-    !super::trial() && !paths.is_empty() && std::process::Command::new(program).args(paths).spawn().is_ok()
+    if super::trial() || paths.is_empty() {
+        return false;
+    }
+    let arguments: Vec<_> = paths.into_iter().map(PathBuf::into_os_string).collect();
+    match tsuta_takeover::redirect(program.as_os_str(), &arguments) {
+        Ok(false) => std::process::Command::new(program).args(arguments).spawn().is_ok(),
+        Ok(true) => true,
+        Err(_) => false,
+    }
 }
 
 pub fn administrator(path: &Path) -> bool {

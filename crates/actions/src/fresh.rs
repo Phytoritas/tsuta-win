@@ -180,13 +180,10 @@ pub(crate) fn copy(from: &Path, to: &Path, meta: &Metadata, new_folder: bool) ->
         return None;
     }
     BUFFER.with_borrow_mut(|buffer| {
-        buffer.clear();
-        let limit = original.size + 1;
-        Read::by_ref(&mut source)
-            .take(limit)
-            .read_to_end(buffer)
-            .ok()?;
-        if buffer.len() as u64 != original.size || Stamp::read(from, &source).ok()? != original {
+        // The second stamp also checks the length. No extra read for EOF on every file.
+        buffer.resize(usize::try_from(original.size).ok()?, 0);
+        source.read_exact(buffer).ok()?;
+        if Stamp::read(from, &source).ok()? != original {
             return None;
         }
         if new_folder {

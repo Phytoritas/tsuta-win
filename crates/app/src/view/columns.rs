@@ -348,6 +348,9 @@ impl App {
                 let seen = area.overlap(clip).overlap(below);
                 if !idle[step] {
                     self.react(seen, target);
+                    if self.spoken.is_some() && !seen.is_empty() && !self.covered {
+                        self.speak(seen, entry.name.to_string_lossy().into_owned(), crate::aloud::Role::Item, lead == Some(row));
+                    }
                 }
                 let look = RowLook {
                     chosen: chosen[step],

@@ -109,8 +109,16 @@ impl<T> Drop for Close<'_, T> {
 
 /// An order in which neighbours belong to different folders. Windows lets only one thread at a time add names
 /// to a folder. Files move by a few thousand places at most, so reading stays near the order of the source.
-pub(crate) fn spread<K: Eq + std::hash::Hash>(folders: impl Iterator<Item = K>) -> Vec<usize> {
+pub(crate) fn spread<K: Eq + std::hash::Hash>(
+    folders: impl Iterator<Item = K> + Clone,
+) -> Vec<usize> {
     const REACH: usize = 4096;
+    let mut check = folders.clone();
+    if let Some(first) = check.next()
+        && check.all(|folder| folder == first)
+    {
+        return (0..folders.count()).collect();
+    }
     let mut filled = HashMap::new();
     let mut order = folders
         .enumerate()
@@ -132,7 +140,7 @@ pub(crate) struct Size {
     pub window: usize,
 }
 
-/// `start` runs once on every thread. `lost` stands in for a piece whose work panicked. The reader returns
+/// `start` runs once on every busy thread. `lost` stands in for a piece whose work panicked. The reader returns
 /// false to stop. Everything has ended when this returns.
 pub(crate) fn run<T: Send, C>(
     size: Size,
@@ -156,16 +164,19 @@ pub(crate) fn run<T: Send, C>(
         ready: Condvar::new(),
     };
     let labour = || {
-        let mut context = start();
+        let mut context = None;
         while let Some(index) = line.claim() {
-            let result = catch_unwind(AssertUnwindSafe(|| work(&mut context, index, &line)))
-                .unwrap_or_else(|_| lost(index));
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                work(context.get_or_insert_with(&start), index, &line)
+            }))
+            .unwrap_or_else(|_| lost(index));
             line.put(index, result);
         }
     };
     std::thread::scope(|scope| {
         let _close = Close(&line);
         let threads = (0..size.threads.min(size.count))
+            .take_while(|_| lock(&line.state).claimed < size.count)
             .filter(|_| {
                 std::thread::Builder::new()
                     .name("trellis-line".into())
@@ -207,6 +218,7 @@ mod tests {
 
     #[test]
     fn spreading_keeps_every_piece_and_separates_a_folder() {
+        assert_eq!(spread(["one"; 4].into_iter()), [0, 1, 2, 3]);
         assert_eq!(
             spread(["a", "a", "a", "b", "b", "c"].into_iter()),
             [0, 3, 5, 1, 4, 2]

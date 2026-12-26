@@ -8,8 +8,8 @@ use crate::{
     tree::{Ticket, fold},
 };
 use std::{
-    collections::VecDeque,
-    path::{Path, PathBuf},
+    collections::{HashSet, VecDeque},
+    path::{Component, Path, PathBuf},
     sync::{Arc, Mutex, mpsc::*},
     time::{Duration, Instant},
 };
@@ -106,9 +106,78 @@ impl Reader {
         }
     }
 }
+// For a result from the pipe, use the current directory record for all facts.
+// A malformed or obsolete reply must not turn into a walk outside the root.
+fn indexed(
+    path: &Path,
+    root: &Path,
+    hidden: bool,
+    words: &[String],
+    gate: &Arc<Gate>,
+) -> Option<Found> {
+    let relative = path.strip_prefix(root).ok()?;
+    if relative.as_os_str().is_empty() || relative.components().any(|part| {
+        !matches!(part, Component::Normal(name) if !name.as_encoded_bytes().iter().any(|&b| matches!(b, 0 | b'?' | b'*' | b':')))
+    }) {
+        return None;
+    }
+    let lease = gate.enter(path, None).ok()?;
+    let entry = scan::named(path)?;
+    if lease.cancelled() || (!hidden && entry.hidden) || !matches(&entry, words) {
+        return None;
+    }
+    Some(Found {
+        folder: path.parent()?.to_owned(),
+        entry,
+        place: None,
+    })
+}
+
 pub fn run(root: PathBuf, text: String, hidden: bool, ticket: Ticket, sink: Sink, gate: Arc<Gate>) {
     let id = SearchId(ticket.id);
     let words: Arc<Vec<String>> = Arc::new(text.split_whitespace().map(fold).collect());
+    let mut delivered = HashSet::new();
+    if !words.is_empty() {
+        let result = tsuta_index::below(
+            &root,
+            &text,
+            hidden,
+            || ticket.current(),
+            |paths| {
+                let mut found = Vec::new();
+                for path in paths {
+                    if !ticket.current() {
+                        return;
+                    }
+                    if let Some(hit) = indexed(&path, &root, hidden, &words, &gate)
+                        && delivered.insert(path)
+                    {
+                        found.push(hit);
+                    }
+                }
+                if !found.is_empty() && ticket.current() {
+                    sink(FilesEvent::Search {
+                        id,
+                        found,
+                        folders_read: 0,
+                        complete: false,
+                    });
+                }
+            },
+        );
+        if !ticket.current() {
+            return;
+        }
+        if let Ok(folders_read) = result {
+            sink(FilesEvent::Search {
+                id,
+                found: Vec::new(),
+                folders_read,
+                complete: true,
+            });
+            return;
+        }
+    }
     let ticket = Arc::new(ticket);
     let (tx, rx) = channel::<Batch>();
     let (dispatch, work) = channel::<(usize, Vec<PathBuf>)>();
@@ -152,8 +221,9 @@ pub fn run(root: PathBuf, text: String, hidden: bool, ticket: Ticket, sink: Sink
     let mut folders_read = 0;
     let mut found = Vec::new();
     let mut last = Instant::now();
-    let mut sent = false;
-    let interval = Duration::from_millis(105);
+    let mut sent_hit = false;
+    let mut sent_folders = 0;
+    let interval = Duration::from_millis(16);
     while ticket.current() {
         while inflight < 12
             && let Some(next) = pending.take()
@@ -164,10 +234,13 @@ pub fn run(root: PathBuf, text: String, hidden: bool, ticket: Ticket, sink: Sink
             inflight += 1;
         }
         let complete = inflight == 0;
-        if complete || last.elapsed() >= interval {
-            if sent && complete {
-                std::thread::sleep(interval.saturating_sub(last.elapsed()))
+        if complete || (!sent_hit && !found.is_empty()) || last.elapsed() >= interval {
+            last = Instant::now();
+            if !complete && found.is_empty() && folders_read == sent_folders {
+                continue;
             }
+            sent_hit |= !found.is_empty();
+            sent_folders = folders_read;
             if !ticket.current() {
                 return;
             }
@@ -180,8 +253,6 @@ pub fn run(root: PathBuf, text: String, hidden: bool, ticket: Ticket, sink: Sink
             if complete {
                 return;
             }
-            sent = true;
-            last = Instant::now();
         }
         match rx.recv_timeout(interval.saturating_sub(last.elapsed())) {
             Ok(mut batch) => {
@@ -189,6 +260,12 @@ pub fn run(root: PathBuf, text: String, hidden: bool, ticket: Ticket, sink: Sink
                     inflight -= 1
                 }
                 folders_read += batch.read;
+                // If the reader stopped halfway through, the walk supplies only the rest.
+                if !delivered.is_empty() {
+                    batch
+                        .hits
+                        .retain(|hit| !delivered.remove(&hit.folder.join(&hit.entry.name)));
+                }
                 found.append(&mut batch.hits);
                 pending.push(batch.level, batch.children);
             }

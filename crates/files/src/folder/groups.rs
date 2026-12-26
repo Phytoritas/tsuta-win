@@ -1,6 +1,6 @@
-use super::{Row, key};
+use super::key;
 use crate::api::{
-    GroupBy, Section,
+    Entry, GroupBy, Section,
     SectionKind::{self, *},
 };
 use std::{
@@ -85,9 +85,10 @@ fn bucket(today: Date, d: Date) -> SectionKind {
     }
 }
 pub(super) fn arrange(
-    shown: &mut Vec<&Row>,
+    shown: &mut Vec<usize>,
+    entries: &[Entry],
     group: GroupBy,
-    compare: impl Fn(&&Row, &&Row) -> Ordering,
+    compare: impl Fn(&usize, &usize) -> Ordering,
 ) -> Vec<Section> {
     let now = 116444736000000000
         + SystemTime::now()
@@ -97,25 +98,26 @@ pub(super) fn arrange(
             / 100;
     let today = date(now);
     let mut groups: HashMap<SectionKind, Vec<_>> = HashMap::new();
-    for r in shown.drain(..) {
-        let kind = if r.entry.folder {
+    for i in shown.drain(..) {
+        let entry = &entries[i];
+        let kind = if entry.folder {
             Folders
         } else if group == GroupBy::Extension {
             Extension(
-                Path::new(&r.entry.name)
+                Path::new(&entry.name)
                     .extension()
                     .unwrap_or_default()
                     .to_string_lossy()
                     .to_lowercase(),
             )
-        } else if r.entry.modified.0 == 0 || r.entry.modified.0 > now {
+        } else if entry.modified.0 == 0 || entry.modified.0 > now {
             Other
         } else {
             today
-                .zip(date(r.entry.modified.0))
+                .zip(date(entry.modified.0))
                 .map_or(Other, |(t, d)| bucket(t, d))
         };
-        groups.entry(kind).or_default().push(r);
+        groups.entry(kind).or_default().push(i);
     }
     let mut groups: Vec<_> = groups.into_iter().collect();
     groups.sort_by_cached_key(|(k, _)| rank(k));
@@ -129,8 +131,9 @@ pub(super) fn arrange(
                 count: rows.len(),
                 bytes: rows
                     .iter()
-                    .filter(|r| !r.entry.folder)
-                    .fold(0u64, |n, r| n.saturating_add(r.entry.size)),
+                    .map(|&i| &entries[i])
+                    .filter(|entry| !entry.folder)
+                    .fold(0u64, |n, entry| n.saturating_add(entry.size)),
             };
             shown.append(&mut rows);
             section

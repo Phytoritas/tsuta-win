@@ -290,6 +290,32 @@ fn tiff() -> Vec<u8> {
     bytes
 }
 #[test]
+fn scanlines_cross_blocks_and_clones_seek_independently() {
+    use windows::Win32::{Foundation::*, System::Com::*};
+    let temp = Temp::new();
+    let path = temp.0.join("rows.bin");
+    let data: Vec<_> = (0..204_800).map(|n| (n / 13) as u8).collect();
+    fs::write(&path, &data).unwrap();
+    let gate = Arc::new(gate::Gate::default());
+    let lease = gate.enter(&path, None).unwrap();
+    let view = stream::open(&path, &lease).unwrap();
+    let mut row = [0u8; 1536];
+    unsafe {
+        view.Seek(65530, STREAM_SEEK_SET, None).unwrap();
+        let copy = view.Clone().unwrap();
+        for at in [196200, 135200, 129900, 65530, 1500] {
+            view.Seek(at as i64, STREAM_SEEK_SET, None).unwrap();
+            assert_eq!(view.Read(row.as_mut_ptr().cast(), 1536, None), S_OK);
+            assert_eq!(&row, &data[at..at + 1536]);
+        }
+        assert_eq!(copy.Read(row.as_mut_ptr().cast(), 1536, None), S_OK);
+        assert_eq!(&row, &data[65530..65530 + 1536]);
+        gate.rest(true);
+        assert_eq!(copy.Read(row.as_mut_ptr().cast(), 1536, None), E_ABORT);
+    }
+}
+
+#[test]
 fn oriented_tiff_preview_and_thumbnail_retry() {
     let temp = Temp::new();
     let path = temp.0.join("테스트.tiff");
@@ -884,6 +910,13 @@ fn inside_reports_utf8_ranges_pages_and_lines() {
     fs::write(tmp.0.join("wide.txt"), wide).unwrap();
     fs::write(tmp.0.join("text.txt"), long).unwrap();
     fs::write(tmp.0.join("sheet.csv"), "x,y\n한글,12\n").unwrap();
+    let mut reader = content_reader();
+    assert!(reader.contains(&tmp.0.join("text.txt"), "한글", &|| true));
+    assert!(reader.contains(&tmp.0.join("wide.txt"), "한글", &|| true));
+    let path = tmp.0.join("sheet.csv");
+    assert!(reader.contains(&path, "한글", &|| true));
+    assert!(!reader.contains(&path, "한글", &|| false));
+    assert!(!reader.contains(&path, "없음", &|| true));
     fs::write(tmp.0.join("document.md"), "# 제목\n\n찾을 한글 단어\n").unwrap();
     fs::write(tmp.0.join("other.txt"), "다른 단어").unwrap();
     let (files, rx) = engine();

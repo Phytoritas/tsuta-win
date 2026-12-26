@@ -221,8 +221,7 @@ struct Process {
     rx: Receiver<Reply>,
 }
 impl Process {
-    /// Alone means that the child may start no program of its own.
-    fn start(alone: bool) -> Option<Self> {
+    fn start(request: &Request) -> Option<Self> {
         // The child waits for its first request before opening any document.
         let job = unsafe {
             let handle = CreateJobObjectW(None, None).ok()?;
@@ -230,7 +229,8 @@ impl Process {
             let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
             limits.BasicLimitInformation.LimitFlags =
                 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
-            if alone {
+            // Only shell thumbnail handlers may start programs of their own.
+            if !matches!(request, Request::Shell { .. }) {
                 limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
                 limits.BasicLimitInformation.ActiveProcessLimit = 1;
             }
@@ -244,7 +244,15 @@ impl Process {
             .ok()?;
             job
         };
-        let mut child = Command::new(std::env::current_exe().ok()?)
+        let mut program = std::env::current_exe().ok()?;
+        // Win links only the system filters. Its sibling has the full Office readers.
+        if !cfg!(feature = "formats") && matches!(request, Request::Find { .. }) {
+            let reader = program.with_file_name("tsuta-trellis.exe");
+            if reader.is_file() {
+                program = reader;
+            }
+        }
+        let mut child = Command::new(program)
             .arg(ARG)
             .creation_flags(CREATE_NO_WINDOW.0)
             .stdin(Stdio::piped())
@@ -305,16 +313,16 @@ pub(super) fn shell_apart(
     if !APART.load(Ordering::Acquire) || !ISOLATE.load(Ordering::Acquire) {
         return None;
     }
-    let ready = READERS.lock().unwrap().0.pop();
-    let process = match ready {
-        Some((process, _)) => process,
-        None => Process::start(false)?,
-    };
     let request = Request::Shell {
         path: std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str()).collect(),
         edge,
         icon,
         cached,
+    };
+    let ready = READERS.lock().unwrap().0.pop();
+    let process = match ready {
+        Some((process, _)) => process,
+        None => Process::start(&request)?,
     };
     // A reader that hangs or broke down is dropped, which ends it.
     let answer = process
@@ -378,7 +386,16 @@ impl Host {
         ticket: &Ticket,
         guard: Option<&crate::gate::Lease>,
     ) -> Option<Reply> {
-        let valid = || ticket.current() && !guard.is_some_and(|l| l.cancelled());
+        self.call_while(request, stamp, || {
+            ticket.current() && !guard.is_some_and(|l| l.cancelled())
+        })
+    }
+    pub fn call_while(
+        &mut self,
+        request: Request,
+        stamp: &Stamp,
+        valid: impl Fn() -> bool,
+    ) -> Option<Reply> {
         if !valid() || FAILED.lock().unwrap().contains(stamp) {
             return None;
         }
@@ -389,7 +406,7 @@ impl Host {
             .ok();
         }
         if self.process.is_none() {
-            self.process = Some(Process::start(true)?);
+            self.process = Some(Process::start(&request)?);
         }
         let proc = self.process.as_ref()?;
         let begin = Instant::now();
