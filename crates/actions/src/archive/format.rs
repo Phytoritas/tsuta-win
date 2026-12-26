@@ -422,7 +422,7 @@ fn parse_central<'a>(fields: &mut Fields<'a>) -> Option<Raw<'a>> {
         match kind {
             1 => {
                 for value in [&mut size, &mut packed, &mut offset] {
-                    if *value == u32::MAX.into() {
+                    if *value == u64::from(u32::MAX) {
                         *value = data.u64()?;
                     }
                 }
