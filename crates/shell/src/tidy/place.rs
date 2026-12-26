@@ -28,6 +28,21 @@ pub(crate) struct Edges {
 }
 
 impl Edges {
+    /// Those of a window that has none at the moment, because it is minimized or maximized.
+    fn usual(window: HWND, dpi: u32) -> Edges {
+        if is_fixed(window) {
+            return Edges::default();
+        }
+        let size = |which| unsafe { GetSystemMetricsForDpi(which, dpi) };
+        let edge = size(SM_CXSIZEFRAME) + size(SM_CXPADDEDBORDER) - size(SM_CXBORDER);
+        Edges {
+            left: edge,
+            top: 0,
+            right: edge,
+            bottom: edge,
+        }
+    }
+
     pub fn between(whole: Rect, seen: Rect) -> Edges {
         let edges = Edges {
             left: seen.left - whole.left,
@@ -63,6 +78,15 @@ impl Edges {
             top: seen.top - self.top,
             right: seen.right + self.right,
             bottom: seen.bottom + self.bottom,
+        }
+    }
+
+    fn within(self, whole: Rect) -> Rect {
+        Rect {
+            left: whole.left + self.left,
+            top: whole.top + self.top,
+            right: whole.right - self.right,
+            bottom: whole.bottom - self.bottom,
         }
     }
 }
@@ -136,17 +160,18 @@ impl Before {
     }
 }
 
-/// A minimized window has no visible frame. Its restore bounds are in workspace coordinates.
+/// The frame that a minimized or maximized window will show again. Windows keeps it in workspace coordinates.
 pub(crate) fn normal(window: WindowId, monitor: &Monitor) -> Option<Rect> {
     let mut placement = WINDOWPLACEMENT {
         length: size_of::<WINDOWPLACEMENT>() as u32,
         ..Default::default()
     };
     unsafe { GetWindowPlacement(window.handle(), &mut placement) }.ok()?;
-    Some(Rect::from(placement.rcNormalPosition).moved(
+    let whole = Rect::from(placement.rcNormalPosition).moved(
         monitor.work.left - monitor.area.left,
         monitor.work.top - monitor.area.top,
-    ))
+    );
+    Some(Edges::usual(window.handle(), monitor.dpi).within(whole))
 }
 
 /// Windows counts the normal place of a window from the corner of the free area.
@@ -175,7 +200,8 @@ pub(crate) fn take_down(window: WindowId, frame: Rect, monitor: &Monitor) -> Res
         monitor.work.left - monitor.area.left,
         monitor.work.top - monitor.area.top,
     );
-    placement.rcNormalPosition = frame.moved(-edge.0, -edge.1).into();
+    let whole = Edges::usual(window.handle(), monitor.dpi).around(frame);
+    placement.rcNormalPosition = whole.moved(-edge.0, -edge.1).into();
     placement.showCmd = SW_SHOWNORMAL.0 as _;
     placement.flags = WPF_ASYNCWINDOWPLACEMENT;
     unsafe { SetWindowPlacement(window.handle(), &placement) }
