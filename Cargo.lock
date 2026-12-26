@@ -2691,6 +2691,7 @@ version = "0.2.2"
 dependencies = [
  "serde",
  "serde_json",
+ "tsuta-takeover",
  "windows",
  "windows-collections",
  "windows-core 0.101.0",

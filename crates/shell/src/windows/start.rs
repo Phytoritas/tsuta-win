@@ -84,6 +84,15 @@ pub(super) fn elevated(start: &Start) -> Result<()> {
 }
 
 pub(crate) fn execute(start: &Start, admin: bool) -> Result<()> {
+    let program = match &start.target {
+        Target::App(id) => std::ffi::OsStr::new(id),
+        Target::File(path) => path.as_os_str(),
+    };
+    if tsuta_takeover::redirect_command(program, &start.arguments, start.folder.as_deref(), admin)
+        .map_err(|error| windows::core::Error::from_hresult(windows::core::HRESULT::from_win32(error.raw_os_error().unwrap_or(1) as u32)))?
+    {
+        return Ok(());
+    }
     let arguments = wide(&start.arguments);
     let file = match &start.target {
         Target::App(id) if id.contains('!') => {
