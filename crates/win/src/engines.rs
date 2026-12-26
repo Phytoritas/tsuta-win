@@ -367,6 +367,7 @@ impl Engines {
                 process: entry.process,
                 title: entry.title.to_string(),
                 minimized: entry.minimized,
+                held: *self.held.entry(entry.window).or_insert_with(|| is_held(entry.window)),
                 active: list.active == Some(entry.window),
                 attention: entry.flashing,
                 here: entry.here,
@@ -410,7 +411,6 @@ impl Engines {
             if !self.recent.contains(&entry.window) {
                 self.recent.push(entry.window);
             }
-            self.held.entry(entry.window).or_insert_with(|| is_held(entry.window));
         }
         // While one of our screens has the keyboard, no window is active, and the last one stays the first.
         if let Some(place) = self.recent.iter().position(|known| Some(*known) == list.active) {
@@ -434,7 +434,7 @@ impl Engines {
         let find = |id: &WindowId| state.apps.iter().flat_map(|app| &app.windows).find(|open| open.id == *id);
         let moves = |open: &&Open| !open.minimized && !state.tidying.on_top.contains(&open.id);
         let windows = self.recent.iter().filter_map(find).filter(moves);
-        let (held, windows): (Vec<&Open>, Vec<&Open>) = windows.partition(|open| self.held.get(&open.id) == Some(&true));
+        let (held, windows): (Vec<&Open>, Vec<&Open>) = windows.partition(|open| open.held);
         state.tidying.front = self.recent.iter().find_map(|id| state.screen_of(*id));
         state.tidying.windows = windows.into_iter().map(|open| open.id).collect();
         state.tidying.held = held.into_iter().map(|open| open.id).collect();
@@ -690,6 +690,12 @@ impl Engines {
 
     // News.
 
+    fn follow_snap(&mut self, state: &State) {
+        if personal::allowed(self.keeps_room && self.keys) && self.shell.bars().is_some() {
+            self.shell.use_snap(state.settings.instead && state.settings.snap);
+        }
+    }
+
     fn shell_news(&mut self, state: &mut State, event: Event, reply: &mut Reply) {
         match event {
             Event::Windows(WindowChange::Refused { action, .. }) => {
@@ -837,6 +843,14 @@ impl Engines {
                 reply.change(What::Desks);
             }
             Event::Switch(signal) => reply.commands.push(Command::Switch(signal)),
+            Event::Snap(change) => {
+                use tsuta_shell::snap::SnapChange;
+                // A fullscreen or elevated window may have taken over while the message waited.
+                let closing = matches!(change, SnapChange::HoverEnded | SnapChange::DragEnded);
+                if self.shell.snap().is_some_and(|snap| snap.active() || closing) {
+                    reply.commands.push(Command::SnapChanged(Box::new(change)));
+                }
+            }
             Event::Shortcut(shortcut) => reply.commands.push(Command::Shortcut(shortcut)),
             Event::Desktop(number) => {
                 let change = tsuta_shell::desktops::Action::Number(number.into());
@@ -858,10 +872,12 @@ impl Engines {
             }
             Event::Bars(BarChange::TaskbarStays) => {
                 state.settings.instead = false;
+                reply.change(What::Settings);
                 self.shell.use_start(Mode::Beside);
                 reply.say(words::taskbar_stays());
             }
             Event::Bars(BarChange::Ready) => {
+                self.follow_snap(state);
                 if state.settings.instead {
                     self.shell.start(Service::Tray);
                 }
@@ -879,8 +895,16 @@ impl Engines {
             }
             Event::Trellis(change) => self.trellis_news(change, state, reply),
             Event::Refused { service: Service::Bars, .. } => {
+                state.settings.instead = false;
+                reply.change(What::Settings);
                 self.shell.use_start(Mode::Beside);
                 self.start_colours(state);
+            }
+            Event::Refused { service: Service::Snap, .. } => {
+                state.settings.snap = false;
+                self.shell.use_snap(false);
+                reply.change(What::Settings);
+                reply.say(words::either("지금은 화면 분할을 사용할 수 없어요", "Screen splitting is unavailable right now."));
             }
             Event::Refused { .. } => {}
         }
@@ -1562,6 +1586,22 @@ impl Engine for Engines {
                         self.shell.start(Service::Tray);
                     }
                     self.shell.use_start(mode);
+                    self.follow_snap(state);
+                }
+            }
+            Command::Snap(_) => self.follow_snap(state),
+            Command::SnapPane(bounds, hits) => {
+                if let Some(snap) = self.shell.snap() {
+                    snap.pane(bounds, hits);
+                }
+            }
+            Command::SnapTo { window, monitor, plan, zone, fill } => {
+                if let Some(snap) = self.shell.snap() {
+                    if fill {
+                        snap.fill(window, monitor, plan, zone);
+                    } else {
+                        snap.choose(window, monitor, plan, zone);
+                    }
                 }
             }
             Command::NotificationShortcuts(on) => self.shell.use_notification_shortcuts(on),

@@ -9,6 +9,8 @@
 //!     screen=sheet part=calendar [with=busy-day|empty-day]
 //!     screen=connections [with=crowded|empty|hotspot|mixed]
 //!     screen=load [part=cpu|ram|gpu|startup] [with=empty|crowded]
+//!     screen=snap [with=lit|keys|drag] or screen=plate
+//!     screen=picker [with=many|one|long|quarter] [size=900x1600]
 //!     open:sheet,notes toggle:sheet close:sheet theme:dark time:864 run:word,excel say:text share:on
 //!     bar:hover:word sheet:step, for steps only this panel knows
 //!     back:file.jpg for another background, names for the areas of everything that has a name
@@ -159,17 +161,23 @@ fn main() -> Result<()> {
         }
         _ => {}
     }
+    let at_bottom = option("edge") == Some("bottom");
+    let initial = screen.map(|screen| match screen {
+        Screen::Snap | Screen::SnapPlate | Screen::SnapPicker => {
+            demo.split(&mut state, screen, option("with").unwrap_or(""), size, scale, at_bottom)
+        }
+        _ => Command::Open(screen, part),
+    });
     demo.dress(&mut state);
     let mut program = Program::new(state, Box::new(demo), Device::quick()?, Paper::default())?;
     let whole = Rect::new(0.0, 0.0, width, height);
-    let at_bottom = option("edge") == Some("bottom");
     let bar = Rect::new(0.0, if at_bottom { height - BAR_HEIGHT } else { 0.0 }, width, BAR_HEIGHT);
     let room = Room { screen: whole, work: whole, bar, at_bottom, anchor: None, monitor: 1 };
     program.windows_dark = dark;
     program.set_sites(vec![Site { room, scale, corner: (0, 0), slim: false, covered: false }]);
     let mut walk = Walk { program, wall, size, scale, over: None, held: false };
-    if let Some(screen) = screen {
-        walk.program.command(Command::Open(screen, part));
+    if let Some(initial) = initial {
+        walk.program.command(initial);
         walk.settle();
     }
     let options = ["lang", "theme", "screen", "part", "scale", "size", "art", "wall", "edge", "with"];

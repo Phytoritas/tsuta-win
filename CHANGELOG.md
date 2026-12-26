@@ -18,6 +18,8 @@
 - The USB icon stands on the bar as soon as something is plugged in. Click it to open a drive or to eject a device. When a program still uses the device, the bar tells you which one.
 - Click the CPU, RAM and GPU rings to see which programs use them, and end one that hangs. The second tab turns startup programs on and off.
 - Tidy the windows of one monitor or of all monitors in one step. Drag a window to another monitor in the same pane, or switch, add and close virtual desktops there.
+- While Tsuta Win replaces the taskbar, hover over the maximize button, press Win+Z or drag a window to the top to split the screen in the same theme as the bar. Pick the next window from live previews in the empty space.
+  Tsuta Win이 작업 표시줄을 대신하면 화면 분할에도 막대와 같은 테마를 써요. 최대화 버튼에 포인터를 올리거나 Win+Z를 누르거나 창을 화면 위쪽으로 끌어 보세요. 빈칸에 실시간 미리보기가 뜨면 다음 창을 골라요.
 - Capture an area or a window or record the screen from the bar.
 - The search opens 62 pages of Windows Settings and 16 Windows tools by name. It also empties the Recycle Bin, ends a program and sets the brightness, as in "brightness 40".
 - Turn on **Use as wallpaper** to show the selected scene on every monitor. Turn it off to restore your previous wallpaper.

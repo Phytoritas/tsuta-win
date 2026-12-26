@@ -3,7 +3,7 @@ use crate::words;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
-pub(super) fn position(view: &View) -> Option<Point> {
+pub(in crate::screens) fn position(view: &View) -> Option<Point> {
     let mut at = POINT::default();
     if view.window.0 == 0 || unsafe { GetCursorPos(&mut at) }.is_err() {
         return None;

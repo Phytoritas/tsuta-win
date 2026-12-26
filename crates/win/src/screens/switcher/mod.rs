@@ -3,7 +3,8 @@ mod choice;
 mod layout;
 mod paint;
 mod pointer;
-pub(super) use paint::monitors;
+pub(super) use paint::{icon, monitors};
+pub(super) use pointer::position;
 
 use crate::panel::*;
 use crate::parts;
@@ -54,8 +55,8 @@ enum Hit {
     Scope,
 }
 
-struct Live {
-    window: WindowId,
+pub(super) struct Live {
+    pub window: WindowId,
     _picture: Thumbnail,
     area: Pixels,
 }
@@ -92,21 +93,29 @@ impl Switcher {
         if view.window.0 == 0 || view.state.switches.keys.is_none() {
             return;
         }
-        let mut previous = std::mem::take(&mut self.pictures);
-        for card in &self.layout.cards {
-            let Some(open) = group.windows.get(card.index).filter(|open| !open.minimized) else { continue };
-            let area = card.picture;
+        let cards = self.layout.cards.iter().filter_map(|card| {
+            let open = group.windows.get(card.index).filter(|open| !open.minimized)?;
+            Some((open.id, card.picture))
+        });
+        Live::show(&mut self.pictures, view, cards);
+    }
+}
+
+impl Live {
+    pub fn show(pictures: &mut Vec<Self>, view: &View, cards: impl Iterator<Item = (WindowId, Rect)>) {
+        let mut previous = std::mem::take(pictures);
+        for (window, area) in cards {
             let pixel = |length: f32| (length * view.scale).round() as i32;
             let area = Pixels::new(pixel(area.x), pixel(area.y), pixel(area.w), pixel(area.h));
-            if let Some(index) = previous.iter().position(|live| live.window == open.id && live.area == area) {
-                self.pictures.push(previous.swap_remove(index));
-            } else if let Ok(picture) = Thumbnail::new(view.window, open.id)
+            if let Some(index) = previous.iter().position(|live| live.window == window && live.area == area) {
+                pictures.push(previous.swap_remove(index));
+            } else if let Ok(picture) = Thumbnail::new(view.window, window)
                 && let Ok(size) = picture.size()
                 && size.0 >= 64
                 && size.1 >= 48
                 && picture.place(Thumbnail::fitted(size, area), 1.0).is_ok()
             {
-                self.pictures.push(Live { window: open.id, _picture: picture, area });
+                pictures.push(Live { window, _picture: picture, area });
             }
         }
     }

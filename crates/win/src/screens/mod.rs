@@ -11,6 +11,7 @@ pub mod moments;
 pub mod resume;
 mod select;
 pub mod sheet;
+pub(crate) mod snap;
 pub mod sound;
 pub(crate) mod switcher;
 pub mod tidy;
@@ -39,6 +40,9 @@ pub enum Screen {
     Load,
     Calendars,
     Switcher,
+    Snap,
+    SnapPlate,
+    SnapPicker,
     Moments,
     Handle,
     Select,
@@ -56,7 +60,7 @@ pub enum Screen {
 }
 
 impl Screen {
-    pub const ALL: [Screen; 21] = [
+    pub const ALL: [Screen; 24] = [
         Screen::Sheet,
         Screen::Sound,
         Screen::Tidy,
@@ -68,6 +72,9 @@ impl Screen {
         Screen::Load,
         Screen::Calendars,
         Screen::Switcher,
+        Screen::Snap,
+        Screen::SnapPlate,
+        Screen::SnapPicker,
         Screen::Moments,
         Screen::Handle,
         Screen::Select,
@@ -92,6 +99,9 @@ impl Screen {
             Screen::Load => Box::new(load::Pane::default()),
             Screen::Calendars => Box::new(calendars::Pane::default()),
             Screen::Switcher => Box::new(switcher::Switcher::default()),
+            Screen::Snap => Box::new(snap::Pane::default()),
+            Screen::SnapPlate => Box::new(tidy::Landing::snap()),
+            Screen::SnapPicker => Box::new(snap::Picker::default()),
             Screen::Moments => Box::new(moments::Moments::default()),
             Screen::Handle => Box::new(edge::Handle),
             Screen::Select => Box::new(select::Select::default()),
@@ -120,6 +130,9 @@ impl Screen {
             Screen::Load => "load",
             Screen::Calendars => "calendars",
             Screen::Switcher => "switcher",
+            Screen::Snap => "snap",
+            Screen::SnapPlate => "plate",
+            Screen::SnapPicker => "picker",
             Screen::Moments => "moments",
             Screen::Handle => "handle",
             Screen::Select => "select",
@@ -131,6 +144,10 @@ impl Screen {
             Screen::Walls => "walls",
             Screen::Notice => "notice",
         }
+    }
+
+    pub(crate) fn splitting(self) -> bool {
+        matches!(self, Screen::Snap | Screen::SnapPlate | Screen::SnapPicker)
     }
 
     pub fn from_name(name: &str) -> Option<Screen> {

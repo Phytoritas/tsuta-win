@@ -5,7 +5,7 @@ mod desktops;
 mod facts;
 mod hands;
 mod landing;
-mod layout;
+pub(super) mod layout;
 mod monitors;
 mod paint;
 mod places;

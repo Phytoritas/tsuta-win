@@ -176,7 +176,7 @@ enum Kind {
     Group,
     Image { bitmap: RefCell<Option<ID2D1Bitmap1>>, surface: RefCell<Option<CompositionDrawingSurface>> },
     Ring(Ring, Option<CompositionEllipseGeometry>),
-    Plate { radius: f32, color: Color, geometry: Option<CompositionRoundedRectangleGeometry> },
+    Plate { radius: f32, stroke: f32, color: Color, geometry: Option<CompositionRoundedRectangleGeometry> },
 }
 
 /// Everything that can move.
@@ -331,9 +331,9 @@ impl Layer {
         tracks.height.go(height, now, motion);
         let Tracks { width, height, .. } = &mut *tracks;
         let names = [h!("Size.X"), h!("Size.Y")];
-        if let Kind::Plate { geometry: Some(geometry), .. } = &self.0.kind {
+        if let Kind::Plate { stroke, geometry: Some(geometry), .. } = &self.0.kind {
             let (mut width, mut height) = (width.clone(), height.clone());
-            give(geometry, [(names[0], &mut width), (names[1], &mut height)], 0.0, 1.0, |[x, y]| {
+            give(geometry, [(names[0], &mut width), (names[1], &mut height)], -*stroke, 1.0, |[x, y]| {
                 geometry.SetSize(Vector2 { x, y })
             });
         }
@@ -460,8 +460,13 @@ impl Layer {
                             ring.color.fade(opacity),
                         );
                     }
-                    Kind::Plate { radius, color, .. } => {
-                        canvas.round(Rect::new(0.0, 0.0, width, height), *radius, color.fade(opacity));
+                    Kind::Plate { radius, stroke, color, .. } => {
+                        let area = Rect::new(0.0, 0.0, width, height);
+                        if *stroke > 0.0 {
+                            canvas.outline(area, *radius, *stroke, color.fade(opacity));
+                        } else {
+                            canvas.round(area, *radius, color.fade(opacity));
+                        }
                     }
                 }
                 self.0.children.borrow().iter().for_each(|layer| layer.paint(canvas, now, opacity));
@@ -711,16 +716,33 @@ impl Stage {
 
     /// An area of one colour with round corners.
     pub fn plate(&self, width: f32, height: f32, radius: f32, color: Color) -> Layer {
+        self.rounded(width, height, radius, 0.0, color)
+    }
+
+    /// Only the border of a plate, inside its edges even as the plate changes size.
+    pub fn outline(&self, width: f32, height: f32, radius: f32, stroke: f32, color: Color) -> Layer {
+        self.rounded(width, height, radius, stroke, color)
+    }
+
+    fn rounded(&self, width: f32, height: f32, radius: f32, stroke: f32, color: Color) -> Layer {
         let make = |compositor: &Compositor| -> Result<(ContainerVisual, CompositionRoundedRectangleGeometry)> {
             let geometry = compositor.CreateRoundedRectangleGeometry()?;
-            geometry.SetSize(Vector2 { x: width, y: height })?;
+            let inset = stroke / 2.0;
+            let radius = (radius - inset).max(0.0);
+            geometry.SetOffset(Vector2 { x: inset, y: inset })?;
+            geometry.SetSize(Vector2 { x: width - stroke, y: height - stroke })?;
             geometry.SetCornerRadius(Vector2 { x: radius, y: radius })?;
             let shape = compositor.CreateSpriteShapeWithGeometry(&geometry)?;
-            shape.SetFillBrush(&brush(compositor, color)?)?;
+            if stroke > 0.0 {
+                shape.SetStrokeThickness(stroke)?;
+                shape.SetStrokeBrush(&brush(compositor, color)?)?;
+            } else {
+                shape.SetFillBrush(&brush(compositor, color)?)?;
+            }
             Ok((shapes(compositor, &shape, width, height)?.cast()?, geometry))
         };
         let (visual, geometry) = self.compositor.as_ref().and_then(|compositor| make(compositor).ok()).unzip();
-        Layer::new(Kind::Plate { radius, color, geometry }, visual, (width, height))
+        Layer::new(Kind::Plate { radius, stroke, color, geometry }, visual, (width, height))
     }
 
     fn image(&self, width: f32, height: f32) -> Layer {
@@ -871,7 +893,15 @@ mod tests {
                 Ok(())
             };
             let ring = Ring { most: 113.0, ..Ring::new(69.0, 2.0, Color::rgb(0xFFFFFF)) };
+            let outline = |stage: &Stage| stage.outline(60.0, 30.0, 8.0, 2.0, ring.color);
+            let rim = outline(&native);
+            rim.size_to(80.0, 40.0, Motion::AT_ONCE);
+            let Kind::Plate { geometry: Some(geometry), .. } = &rim.0.kind else { panic!() };
+            assert_eq!(geometry.Offset()?, Vector2 { x: 1.0, y: 1.0 });
+            assert_eq!(geometry.Size()?, Vector2 { x: 78.0, y: 38.0 });
+            assert_eq!(geometry.CornerRadius()?, Vector2 { x: 7.0, y: 7.0 });
             for (layer, other) in [
+                (rim, outline(&picture)),
                 (native.ring(ring), picture.ring(ring)),
                 (native.image(60.0, 30.0), picture.image(60.0, 30.0)),
                 (native.group(), picture.group()),
@@ -889,6 +919,19 @@ mod tests {
         let result = compare();
         unsafe { CoUninitialize() };
         result
+    }
+
+    #[test]
+    fn a_resized_outline_leaves_the_middle_clear() -> Result<()> {
+        let device = Device::quick()?;
+        let stage = Stage::without_window(&device, 1.0);
+        let mut canvas = Canvas::new(device)?;
+        let rim = stage.outline(12.0, 12.0, 4.0, 2.0, Color::rgb(0xFFFFFF));
+        rim.size_to(24.0, 16.0, Motion::AT_ONCE);
+        let image = canvas.picture_of((28, 20), 1.0, |canvas| rim.paint(canvas, now(), 1.0))?;
+        let alpha = |x: usize| image.pixels[(8 * 28 + x) * 4 + 3];
+        assert_eq!([0, 1, 2, 12, 21, 22, 23, 24].map(alpha), [255, 255, 0, 0, 0, 255, 255, 0]);
+        Ok(())
     }
 
     #[test]

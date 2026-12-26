@@ -55,6 +55,8 @@ pub struct Open {
     pub process: u32,
     pub title: String,
     pub minimized: bool,
+    /// A stronger program owns it. Even a minimized window cannot be offered for placement.
+    pub held: bool,
     pub active: bool,
     /// The program wants the user to look.
     pub attention: bool,
@@ -283,6 +285,7 @@ pub struct State {
     pub apps: Vec<App>,
     pub session: crate::session::Session,
     pub(crate) switches: crate::screens::switcher::Switches,
+    pub(crate) split: Option<crate::screens::snap::Split>,
     /// Icons by the key of their program.
     pub icons: HashMap<String, Arc<Picture>>,
     /// The programs beside the clock, including those behind the arrow.
@@ -375,6 +378,7 @@ impl State {
             apps: Vec::new(),
             session: Default::default(),
             switches: Default::default(),
+            split: None,
             icons: HashMap::new(),
             tray: Vec::new(),
             hides_icons: false,
@@ -455,6 +459,7 @@ pub enum What {
     /// A screen opened or closed.
     Screens,
     Switcher,
+    Snap,
     Windows,
     VirtualDesktops,
     /// The icon of a program arrived.
@@ -733,6 +738,16 @@ pub enum Command {
     Instead(bool),
     NotificationShortcuts(bool),
     GroupAltTab(bool),
+    Snap(bool),
+    SnapChanged(Box<tsuta_shell::snap::SnapChange>),
+    SnapPane(Option<Pixels>, Vec<tsuta_shell::snap::Hit>),
+    SnapTo {
+        window: WindowId,
+        monitor: isize,
+        plan: tsuta_shell::snap::Plan,
+        zone: usize,
+        fill: bool,
+    },
     SwitchThisMonitor(bool),
     Switch(tsuta_shell::Switch),
     BringHere {
