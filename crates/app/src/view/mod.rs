@@ -7,6 +7,7 @@ mod map;
 mod moments;
 mod overlay;
 mod preview;
+mod properties;
 pub mod reading;
 mod sidebar;
 mod status;
@@ -65,7 +66,14 @@ impl App {
         let menu = self.menu.is_some();
         let settings = self.settings_open.is_some();
         let card = matches!(self.editing, Some(Editing { purpose: Purpose::Tag { .. }, .. }));
-        self.covered = self.batch.is_some() || dialog || menu || settings || card || self.large.is_some() || self.drop.is_some();
+        self.covered = self.properties.is_some()
+            || self.batch.is_some()
+            || dialog
+            || menu
+            || settings
+            || card
+            || self.large.is_some()
+            || self.drop.is_some();
         self.paint_glass(canvas, &frame);
         self.paint_header(canvas, &frame);
         if let Some(area) = frame.tabs {
@@ -94,6 +102,7 @@ impl App {
         self.covered = false;
         if !dialog {
             self.paint_names(canvas);
+            self.paint_properties(canvas);
         }
         self.paint_dialog(canvas);
         self.speak_controls();

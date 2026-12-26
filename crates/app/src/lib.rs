@@ -20,6 +20,7 @@ pub mod lines;
 pub mod model;
 pub mod names;
 pub mod paper;
+pub mod properties;
 pub mod settings;
 pub mod sheet;
 pub mod system;

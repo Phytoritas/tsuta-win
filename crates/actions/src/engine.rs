@@ -147,6 +147,7 @@ impl Actions {
         let control = Arc::new(Control::default());
         let (kind, deed) = match &request {
             Some(Request::Copy { .. }) => (ActionKind::Copy, Deed::Copy),
+            Some(Request::Attributes { .. }) => (ActionKind::Attributes, Deed::Attributes),
             Some(Request::Move { .. }) => (ActionKind::Move, Deed::Move),
             Some(Request::Rename { .. }) => (ActionKind::Rename, Deed::Rename),
             Some(Request::RenameMany { .. }) => (ActionKind::Rename, Deed::RenameMany),
@@ -312,6 +313,7 @@ impl Job {
             from: None,
             deed: match kind {
                 ActionKind::Copy => Deed::Copy,
+                ActionKind::Attributes => Deed::Attributes,
                 ActionKind::Move => Deed::Move,
                 ActionKind::Recycle => Deed::Recycle,
                 ActionKind::DeleteForever => Deed::DeleteForever,

@@ -9,7 +9,7 @@ const LABEL: Style = Style::new(16.0, Weight::Bold);
 const ROW: f32 = 36.0;
 
 impl App {
-    fn moment(&mut self, canvas: &mut Canvas, width: f32, height: f32) -> Rect {
+    pub(super) fn moment(&mut self, canvas: &mut Canvas, width: f32, height: f32) -> Rect {
         let area = Rect::new(0.0, 0.0, self.width, self.height).centered(width.min(self.width - 36.0), height);
         let frost = canvas.frost(area);
         self.paint_card(canvas, frost, area, 16.0, 34.0);

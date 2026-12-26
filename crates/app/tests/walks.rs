@@ -349,6 +349,62 @@ fn entry(name: &str, folder: bool, size: u64) -> Entry {
 }
 
 #[test]
+fn properties_follows_the_selection_cancels_and_renames_with_undo() {
+    use tsuta_trellis::properties::Button as Key;
+    let mut walk = Walk::new("properties", &["one.txt", "two.txt", r"folder\child.txt"]);
+    walk.click(0, "one.txt", NONE);
+    walk.key(VK_RETURN, ALT);
+    walk.until("file properties", |app| app.properties.as_ref().is_some_and(|c| c.details.is_some()));
+    walk.key(VK_TAB, NONE);
+    assert_eq!(walk.app.properties.as_ref().unwrap().focus, Key::Name);
+    walk.key(VK_RETURN, NONE);
+    walk.letters("?");
+    walk.key(VK_RETURN, NONE);
+    assert_eq!(walk.app.properties.as_ref().unwrap().focus, Key::Name);
+    walk.key(VK_BACK, NONE);
+    walk.letters("바꾼 이름");
+    walk.key(VK_RETURN, NONE);
+    assert!(walk.app.properties.is_none());
+    walk.settle();
+    assert!(walk.path("바꾼 이름.txt").is_file());
+    walk.key(VK_Z, CTRL);
+    walk.settle();
+    assert!(walk.path("one.txt").is_file());
+    walk.right_click(0, "folder");
+    walk.choose(Command::Properties);
+    let details = |app: &App| app.properties.as_ref().and_then(|c| c.details.as_ref()).is_some_and(|d| d.count.totals.complete);
+    walk.until("folder count", details);
+    let folder = walk.app.properties.as_ref().unwrap();
+    assert_eq!(folder.details.as_ref().unwrap().count.totals.files, 1);
+    assert!(!folder.controls.contains(&Key::ReadOnly));
+    walk.click_on(Target::Property(Key::Hidden), NONE);
+    assert!(walk.app.properties.as_ref().unwrap().dirty());
+    walk.key(VK_ESCAPE, NONE);
+    walk.click(0, "one.txt", NONE);
+    walk.click(0, "two.txt", CTRL);
+    walk.key(VK_RETURN, ALT);
+    walk.until("selection properties", details);
+    let card = walk.app.properties.as_ref().unwrap();
+    assert_eq!(card.details.as_ref().unwrap().count.totals.files, 2);
+    assert!(!card.controls.contains(&Key::Name));
+    walk.key(VK_UP, NONE);
+    walk.key(VK_LEFT, NONE);
+    assert_eq!(walk.app.properties.as_ref().unwrap().focus, Key::Hidden);
+    walk.key(VK_SPACE, NONE);
+    assert!(walk.app.properties.as_ref().unwrap().dirty());
+    let outside = Point { x: 5.0, y: 5.0 };
+    walk.press(outside, NONE);
+    walk.release(outside);
+    assert!(walk.app.properties.is_none());
+    walk.late = Late::All;
+    walk.key(VK_RETURN, ALT);
+    walk.key(VK_RETURN, ALT);
+    walk.late = Late::Nothing;
+    walk.settle();
+    assert!(walk.app.properties.is_none());
+}
+
+#[test]
 fn a_press_counts_only_for_the_question_it_was_made_on() {
     let mut walk = Walk::new("questions", &["a.txt", "b.txt"]);
     walk.click(0, "a.txt", NONE);
@@ -614,6 +670,10 @@ fn a_shortcut_to_a_folder_leads_there() {
     }
     walk.until("the shortcut", |app| app.pane().column().unwrap().entries().len() == 3);
     walk.click(0, "바로 가기.LNK", NONE);
+    walk.key(VK_RETURN, ALT);
+    walk.until("shortcut properties", |app| app.properties.as_ref().is_some_and(|c| c.details.is_some()));
+    assert_eq!(walk.app.properties.as_ref().unwrap().details.as_ref().unwrap().target.as_ref(), Some(&target));
+    walk.key(VK_ESCAPE, NONE);
     walk.key(VK_RETURN, NONE);
     walk.until("the folder", |app| app.pane().folder() == Some(&target));
 

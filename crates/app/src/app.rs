@@ -146,6 +146,7 @@ pub enum Command {
 /// Everything that reacts to the mouse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
+    Property(crate::properties::Button),
     Names(crate::names::Button),
     /// Covers what lies below it.
     Blank,
@@ -708,6 +709,7 @@ pub struct App {
     pub find: Option<Find>,
     pub editing: Option<Editing>,
     pub batch: Option<Box<crate::names::Names>>,
+    pub properties: Option<Box<crate::properties::Card>>,
     pub(crate) win: crate::companion::Reports,
     pub(crate) spoken: Option<Vec<crate::aloud::Named>>,
     /// How many fields there were so far.
@@ -838,6 +840,7 @@ impl App {
             find: None,
             editing: None,
             batch: None,
+            properties: None,
             win: Default::default(),
             spoken: None,
             fields: 0,
@@ -1027,7 +1030,7 @@ impl App {
         let naming = |editing: &Editing| {
             matches!(editing.purpose, Purpose::Names | Purpose::Rename { .. } | Purpose::Favorite(_) | Purpose::Tag { .. })
         };
-        !self.dialogs.is_empty() || self.editing.as_ref().is_some_and(naming)
+        !self.dialogs.is_empty() || self.properties.is_some() || self.editing.as_ref().is_some_and(naming)
     }
 
     /// Whether another folder can come into sight by itself. What lies under a mouse button that is held down
@@ -1213,6 +1216,8 @@ impl App {
             match event {
                 Event::Files(event) => self.files_event(event),
                 Event::Windows(result) => self.windows_result(result),
+                Event::Properties(id, result) => self.property_result(id, result),
+                Event::Unblocked(ok) => self.say(if ok { words().unblocked } else { words().unblock_failed }, None, !ok),
                 Event::Names { field, pattern, plan } => self.names_checked(field, pattern, plan),
                 Event::Holders(retry, holders) if !holders.is_empty() => {
                     self.ask_user(Dialog::Held(Box::new(crate::held::Held::new(*retry, holders))))
@@ -1424,6 +1429,9 @@ impl App {
 
     /// Nobody renames something that is gone, or that became something else under the same name.
     fn check_rename(&mut self) {
+        if self.properties.is_some() {
+            return;
+        }
         let Some(Editing { purpose: Purpose::Rename { folder, name, is_folder }, .. }) = &self.editing else {
             return;
         };
@@ -1546,7 +1554,7 @@ impl App {
             let deleted: HashSet<&Path> = deleted.iter().map(PathBuf::as_path).collect();
             self.leave_found(|path| moved(path) || path.ancestors().any(|step| deleted.contains(step)));
         }
-        if quick && !asked.unwanted {
+        if quick && !asked.unwanted && status.kind != actions::ActionKind::Attributes {
             self.reveal(&status.results, asked.rename_after, &asked.since);
         }
         let mut drives = std::mem::take(&mut asked.drives);
@@ -1609,6 +1617,7 @@ impl App {
         }
         match status.kind {
             Copy => self.say((words().copied)(count as u64), undo, false),
+            Attributes => self.say(words().attributes_changed, undo, false),
             Move => self.say((words().moved)(count as u64), undo, false),
             Recycle => self.say((words().recycled)(count as u64), undo, false),
             DeleteForever => self.say((words().deleted)(count as u64), None, false),

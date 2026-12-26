@@ -29,6 +29,14 @@ pub struct NewName {
     pub name: OsString,
 }
 
+/// The directory record shown in Properties. A later selection may differ.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attributes {
+    pub path: PathBuf,
+    pub created: u64,
+    pub flags: u32,
+}
+
 /// Whether the contents of an archive get a folder of their own, named after the archive.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Gather {
@@ -41,6 +49,11 @@ pub enum Gather {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
+    Attributes {
+        items: Vec<Attributes>,
+        read_only: Option<bool>,
+        hidden: Option<bool>,
+    },
     Copy {
         sources: Vec<PathBuf>,
         into: PathBuf,
@@ -88,6 +101,7 @@ pub enum Request {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionKind {
+    Attributes,
     Copy,
     Move,
     Recycle,
@@ -101,6 +115,7 @@ pub enum ActionKind {
 /// What an action does, finer than its [`ActionKind`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Deed {
+    Attributes,
     Copy,
     Move,
     Recycle,

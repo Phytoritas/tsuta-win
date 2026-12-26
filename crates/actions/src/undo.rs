@@ -231,6 +231,7 @@ pub(crate) fn refresh_steps(steps: &mut [Step], versions: &Versions) {
     for step in steps {
         let (path, stamp, folder) = match step {
             Step::Copy(path, stamp) | Step::Move { path, stamp, .. } => (path, stamp, false),
+            Step::Attributes(path, saved) => (path, &mut saved.after, false),
             Step::Empty(path, stamp)
             | Step::Recreate {
                 template: Some((path, stamp)),
@@ -247,6 +248,7 @@ pub(crate) fn refresh_steps(steps: &mut [Step], versions: &Versions) {
 }
 
 pub(crate) enum Step {
+    Attributes(PathBuf, crate::attributes::Saved),
     Copy(PathBuf, Stamp),
     Empty(PathBuf, Stamp),
     Move {
@@ -301,6 +303,7 @@ impl Step {
     pub fn path(&self) -> &Path {
         match self {
             Self::Copy(p, _)
+            | Self::Attributes(p, _)
             | Self::Empty(p, _)
             | Self::Move { path: p, .. }
             | Self::Recreate { path: p, .. }
@@ -314,7 +317,7 @@ impl Step {
             Self::Move { original, .. } => Some(original),
             Self::Recreate { template, .. } => template.as_ref().map(|(from, _)| from),
             Self::DirectoryTimes { from, .. } => Some(from),
-            Self::Copy(..) | Self::Empty(..) | Self::Restore(..) => None,
+            Self::Copy(..) | Self::Empty(..) | Self::Restore(..) | Self::Attributes(..) => None,
         };
         [self.path()].into_iter().chain(other.map(PathBuf::as_path))
     }
@@ -325,6 +328,10 @@ impl Step {
     ) -> Result<Option<PathBuf>> {
         let path = self.path();
         match self {
+            Self::Attributes(_, saved) => {
+                saved.restore(path, versions)?;
+                Ok(Some(path.to_owned()))
+            }
             Self::Copy(_, stamp) => {
                 stamp.check(path, true)?;
                 let ticket = trash(path, stamp)?;

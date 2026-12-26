@@ -236,6 +236,7 @@ impl Reports {
         let label = match status.kind {
             ActionKind::Copy => words().copying,
             ActionKind::Move => words().moving,
+            ActionKind::Attributes => words().changing_attributes,
             ActionKind::Recycle => words().recycling,
             ActionKind::DeleteForever => words().deleting,
             ActionKind::Undo => words().undoing,
@@ -274,13 +275,14 @@ fn deed(past: Past) -> Deed {
         Action::Recycle => Some(DeedKind::Recycle),
         Action::Pack => Some(DeedKind::Pack),
         Action::NewFolder => Some(DeedKind::NewFolder),
-        Action::Unpack | Action::DeleteForever | Action::Undo => None,
+        Action::Attributes | Action::Unpack | Action::DeleteForever | Action::Undo => None,
     };
     let title = match past.kind {
         ActionKind::Copy => (words().copied)(n),
         ActionKind::Move => (words().moved)(n),
         ActionKind::Recycle => (words().recycled)(n),
         ActionKind::Rename => (words().renamed_many)(n),
+        ActionKind::Attributes => words().attributes_changed.into(),
         _ => words().new_folder.into(),
     };
     let text =

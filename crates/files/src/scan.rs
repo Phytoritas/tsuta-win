@@ -124,8 +124,15 @@ fn first(p: &[u16]) -> Option<WIN32_FIND_DATAW> {
 
 /// Use only the directory record. Do not resolve links or open placeholders.
 pub fn named(path: &Path) -> Option<Entry> {
+    record(path).map(|(entry, _)| entry)
+}
+
+pub(crate) fn record(path: &Path) -> Option<(Entry, FileTime)> {
     let data = first(&path_buf(path))?;
-    Some(entry(&data, terminated(&data.cFileName)))
+    Some((
+        entry(&data, terminated(&data.cFileName)),
+        stamp(data.ftLastAccessTime),
+    ))
 }
 
 fn lookup(path: &Path) -> Option<(u32, bool)> {

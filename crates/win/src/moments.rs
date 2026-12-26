@@ -256,7 +256,7 @@ impl Moments {
                     Action::Recycle => Some(DeedKind::Recycle),
                     Action::Rename | Action::RenameMany => Some(DeedKind::Rename),
                     Action::NewFolder => Some(DeedKind::NewFolder),
-                    Action::Unpack | Action::DeleteForever | Action::Undo => None,
+                    Action::Attributes | Action::Unpack | Action::DeleteForever | Action::Undo => None,
                 },
                 title: format!("{title} ({})", p.items),
                 text,

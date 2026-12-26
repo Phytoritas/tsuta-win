@@ -113,6 +113,7 @@ impl App {
         let deed = match status.kind {
             ActionKind::Copy => words().copying,
             ActionKind::Move => words().moving,
+            ActionKind::Attributes => words().changing_attributes,
             ActionKind::Recycle => words().recycling,
             ActionKind::DeleteForever => words().deleting,
             ActionKind::Undo => words().undoing,

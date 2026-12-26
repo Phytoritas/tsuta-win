@@ -352,7 +352,7 @@ pub(crate) fn place(path: &Path) -> String {
 pub(crate) fn raw(file: &File) -> HANDLE {
     HANDLE(file.as_raw_handle())
 }
-fn handle(path: &Path, access: u32, share: u32) -> Result<File> {
+pub(crate) fn handle(path: &Path, access: u32, share: u32) -> Result<File> {
     OpenOptions::new()
         .access_mode(access)
         .share_mode(share)
@@ -361,7 +361,7 @@ fn handle(path: &Path, access: u32, share: u32) -> Result<File> {
         .map_err(|e| io_error(path, e))
 }
 
-const SHARE: u32 = FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0;
+pub(crate) const SHARE: u32 = FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Stamp {
     id: (u32, u32, u32),

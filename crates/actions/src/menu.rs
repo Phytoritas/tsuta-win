@@ -168,12 +168,16 @@ pub(crate) fn show(
         )
     }
     .is_ok()
-        && String::from_utf16_lossy(
-            &verb[..verb.iter().position(|v| *v == 0).unwrap_or(verb.len())],
-        )
-        .eq_ignore_ascii_case("rename")
     {
-        return Ok(MenuOutcome::Rename);
+        let verb = String::from_utf16_lossy(
+            &verb[..verb.iter().position(|v| *v == 0).unwrap_or(verb.len())],
+        );
+        if verb.eq_ignore_ascii_case("rename") {
+            return Ok(MenuOutcome::Rename);
+        }
+        if verb.eq_ignore_ascii_case("properties") {
+            return Ok(MenuOutcome::Properties);
+        }
     }
     let info = CMINVOKECOMMANDINFO {
         cbSize: size_of::<CMINVOKECOMMANDINFO>() as u32,

@@ -1113,6 +1113,9 @@ impl Window {
                 let mut screen = POINT { x: (at.x * scale) as i32, y: (at.y * scale) as i32 };
                 let _ = unsafe { ClientToScreen(handle, &mut screen) };
                 match shell::show_windows_menu(id, &folder, &paths, screen.x, screen.y) {
+                    Ok(shell::MenuOutcome::Properties) => {
+                        self.with(|state| state.app.show_properties(if paths.is_empty() { vec![folder] } else { paths }));
+                    }
                     Ok(shell::MenuOutcome::Rename) => {
                         if let Some(path) = paths.first() {
                             self.with(|state| state.app.begin_rename(path));

@@ -5,6 +5,7 @@ pub mod locks;
 pub mod naming;
 pub mod window;
 
+mod attributes;
 mod clipboard;
 mod copy;
 mod data;
@@ -24,6 +25,7 @@ mod texts;
 mod transfer;
 mod undo;
 
+pub use attributes::{InternetMark, internet_mark, unblock};
 pub use engine::Actions;
 
 /// At process exit, stop new file operations and wait for running shell
