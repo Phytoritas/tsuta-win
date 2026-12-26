@@ -1,11 +1,20 @@
 //! A tool draws only visible rows. Hit targets live for one frame and use stable,
 //! tool-chosen IDs, independent of the order in which they were painted.
+mod aloud;
+mod dialogs;
+mod window;
+
 use std::path::PathBuf;
 use std::time::Duration;
 use trellis_words::Language;
 pub use tsuta_ui::canvas::{Align, Canvas, Style, Weight};
 pub use tsuta_ui::geometry::{Color, Point, Rect};
+use tsuta_ui::text_field::TextField;
 pub use tsuta_ui::theme::Theme;
+pub use window::run;
+#[cfg(test)]
+pub use window::snapshot;
+pub(crate) use window::{home, language};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
@@ -18,9 +27,18 @@ pub trait Tool {
     fn draw(&mut self, ui: &mut Ui<'_>);
     fn event(&mut self, _cx: &mut Context, _event: Event) {}
     /// Preferred client size in DIPs.
-    fn size(&self) -> (i32, i32) { (920, 620) }
-    fn interval(&self) -> Option<Duration> { None }
-    fn can_close(&mut self, _cx: &mut Context) -> bool { true }
+    fn size(&self) -> (i32, i32) {
+        (920, 620)
+    }
+    fn interval(&self) -> Option<Duration> {
+        None
+    }
+    fn accepts_tab(&self) -> bool {
+        false
+    }
+    fn can_close(&mut self, _cx: &mut Context) -> bool {
+        true
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -59,35 +77,39 @@ pub struct Context {
 }
 
 impl Context {
-    pub fn focus(&mut self, id: u64) { self.focused = Some(id); }
-    pub fn blur(&mut self) { self.focused = None; }
-    pub fn close(&mut self) { self.closing = true; }
-    pub fn confirm(&self, title: &str, body: &str) -> bool { todo!() }
-    pub fn notice(&self, title: &str, body: &str) { todo!() }
-    pub fn prompt(&self, title: &str, initial: &str, multiline: bool) -> Option<String> { todo!() }
-    /// Extension without a dot, or "" for all files.
-    pub fn open_file(&self, extension: &str) -> Option<PathBuf> { todo!() }
-    pub fn save_file(&self, extension: &str, initial_name: &str) -> Option<PathBuf> { todo!() }
-    pub fn copy(&self, text: &str) { todo!() }
-    pub fn paste(&self) -> Option<String> { todo!() }
-    pub fn menu(&self, entries: &[(u64, &str)]) -> Option<u64> { todo!() }
+    pub fn focus(&mut self, id: u64) {
+        self.focused = Some(id);
+    }
+    pub fn blur(&mut self) {
+        self.focused = None;
+    }
+    pub fn close(&mut self) {
+        self.closing = true;
+    }
 }
 
 const WAKE: u32 = WM_APP + 150;
 /// Workers may pass hwnd.0 as isize. Payloads stay in their own channel.
 pub fn wake(hwnd: isize) {
-    unsafe { let _ = PostMessageW(Some(HWND(hwnd as _)), WAKE, Default::default(), Default::default()); }
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        let _ = PostMessageW(Some(HWND(hwnd as _)), WAKE, Default::default(), Default::default());
+    }
 }
 
+#[derive(Clone)]
 enum Role {
     Button,
     Row,
     Tab,
     Tree,
-    Field,
+    Field(String),
     Scroll(usize, usize),
 }
 
+#[derive(Clone)]
 struct Hit {
     id: u64,
     area: Rect,
@@ -97,6 +119,7 @@ struct Hit {
 
 pub struct Ui<'a> {
     pub canvas: &'a mut Canvas,
+    pub(crate) layers: Option<&'a windows::UI::Composition::ContainerVisual>,
     pub theme: Theme,
     pub area: Rect,
     pub hwnd: HWND,
@@ -104,6 +127,8 @@ pub struct Ui<'a> {
     pub point: Point,
     pub focused: Option<u64>,
     hits: &'a mut Vec<Hit>,
+    editing: &'a mut Option<(u64, TextField)>,
+    caret: &'a mut Option<Rect>,
 }
 
 const BODY: Style = Style::new(13.0, Weight::Regular);
@@ -111,7 +136,9 @@ const BODY: Style = Style::new(13.0, Weight::Regular);
 impl Ui<'_> {
     fn target(&mut self, area: Rect, id: u64, name: &str, role: Role) {
         let area = self.area.overlap(area);
-        if !area.is_empty() { self.hits.push(Hit { area, id, name: name.to_owned(), role }); }
+        if !area.is_empty() {
+            self.hits.push(Hit { area, id, name: name.to_owned(), role });
+        }
     }
 
     pub fn hit(&mut self, area: Rect, id: u64, accessible_name: &str) {
@@ -124,23 +151,33 @@ impl Ui<'_> {
 
     fn surface(&mut self, area: Rect, id: u64, selected: bool, plain: bool) {
         let t = self.theme;
-        let fill = if selected { t.chosen } else if area.contains(self.point) { t.hover } else if plain { t.capsule } else { t.ink.alpha(0.0) };
+        let fill = if selected {
+            t.chosen
+        } else if area.contains(self.point) {
+            t.hover
+        } else if plain && t.light {
+            t.accent.alpha(0.055)
+        } else if plain {
+            t.capsule
+        } else {
+            t.ink.alpha(0.0)
+        };
         self.canvas.round(area, 6.0, fill);
         if self.focused == Some(id) {
-            self.canvas.outline(area.inset(0.5,0.5),6.0,1.0,t.accent);
+            self.canvas.outline(area.inset(0.5, 0.5), 6.0, 1.0, t.accent);
         }
     }
 
     pub fn button(&mut self, area: Rect, id: u64, text: &str) {
-        self.hit(area,id,text);
-        self.surface(area,id,false,true);
-        self.canvas.text(text,area.inset(4.0,0.0),BODY.aligned(Align::Center),self.theme.ink);
+        self.hit(area, id, text);
+        self.surface(area, id, false, true);
+        self.canvas.text(text, area.inset(4.0, 0.0), BODY.aligned(Align::Center), self.theme.ink);
     }
 
     pub fn tab(&mut self, area: Rect, id: u64, text: &str, selected: bool) {
-        self.target(area,id,text,Role::Tab);
-        self.surface(area,id,selected,false);
-        self.canvas.text(text,area.inset(4.0,0.0),BODY.aligned(Align::Center),self.ink(selected));
+        self.target(area, id, text, Role::Tab);
+        self.surface(area, id, selected, false);
+        self.canvas.text(text, area.inset(4.0, 0.0), BODY.aligned(Align::Center), self.ink(selected));
     }
 
     fn ink(&self, selected: bool) -> Color {
@@ -148,50 +185,117 @@ impl Ui<'_> {
     }
 
     pub fn row(&mut self, area: Rect, id: u64, text: &str, selected: bool) {
-        self.target(area,id,text,Role::Row);
-        self.surface(area,id,selected,false);
-        self.canvas.text(text,area.inset(8.0,0.0),BODY,self.ink(selected));
+        self.target(area, id, text, Role::Row);
+        self.surface(area, id, selected, false);
+        self.canvas.text(text, area.inset(8.0, 0.0), BODY, self.ink(selected));
     }
 
-    pub fn columns(&mut self, area: Rect, id: u64, cells: &[(&str,f32)], selected: bool) {
-        let name = cells.iter().map(|(text,_)| *text).collect::<Vec<_>>().join(", ");
-        self.target(area,id,&name,Role::Row);
-        self.surface(area,id,selected,false);
+    pub fn columns(&mut self, area: Rect, id: u64, cells: &[(&str, f32)], selected: bool) {
+        let name = cells.iter().map(|(text, _)| *text).collect::<Vec<_>>().join(", ");
+        self.target(area, id, &name, Role::Row);
+        self.surface(area, id, selected, false);
         let mut x = area.x;
-        for &(text,width) in cells {
-            if x >= area.right() { break; }
-            let cell = Rect::new(x,area.y,width.min(area.right()-x),area.h).inset(7.0,0.0);
-            if !cell.is_empty() { self.canvas.text(text,cell,BODY,self.ink(selected)); }
+        for &(text, width) in cells {
+            if x >= area.right() {
+                break;
+            }
+            let cell = Rect::new(x, area.y, width.min(area.right() - x), area.h).inset(7.0, 0.0);
+            if !cell.is_empty() {
+                self.canvas.text(text, cell, BODY, self.ink(selected));
+            }
             x += width;
         }
     }
 
     pub fn tree(&mut self, area: Rect, id: u64, text: &str, depth: usize, expanded: Option<bool>, selected: bool) {
-        self.target(area,id,text,Role::Tree);
-        self.surface(area,id,selected,false);
+        self.target(area, id, text, Role::Tree);
+        self.surface(area, id, selected, false);
         let x = area.x + 4.0 + 15.0 * depth as f32;
         let ink = self.ink(selected);
         if let Some(open) = expanded {
-            self.canvas.text(if open { "⌄" } else { "›" },Rect::new(x,area.y,16.0,area.h),BODY.aligned(Align::Center),ink);
+            self.canvas.text(if open { "⌄" } else { "›" }, Rect::new(x, area.y, 16.0, area.h), BODY.aligned(Align::Center), ink);
         }
-        if x+20.0 < area.right() {
-            self.canvas.text(text,Rect::new(x+18.0,area.y,area.right()-x-20.0,area.h),BODY,ink);
+        if x + 20.0 < area.right() {
+            self.canvas.text(text, Rect::new(x + 18.0, area.y, area.right() - x - 20.0, area.h), BODY, ink);
         }
     }
 
+    pub fn caret(&mut self, area: Rect) {
+        *self.caret = Some(area);
+    }
+
     pub fn field(&mut self, area: Rect, id: u64, value: &str, placeholder: &str) {
-        self.target(area,id,value,Role::Field);
-        self.surface(area,id,false,true);
-        self.canvas.text(if value.is_empty() { placeholder } else { value },area.inset(9.0,0.0),BODY,
-            if value.is_empty() { self.theme.ink_faint } else { self.theme.ink });
+        self.target(area, id, placeholder, Role::Field(value.to_owned()));
+        self.surface(area, id, false, true);
+        let inner = area.inset(9.0, 0.0);
+        if inner.is_empty() {
+            return;
+        }
+        if self.focused != Some(id) {
+            self.canvas.text(
+                if value.is_empty() { placeholder } else { value },
+                inner,
+                BODY,
+                if value.is_empty() { self.theme.ink_faint } else { self.theme.ink },
+            );
+            return;
+        }
+        if !matches!(self.editing.as_ref(), Some((active, editor)) if *active == id && editor.text() == value) {
+            *self.editing = Some((id, TextField::new(value)));
+        }
+        let Some((_, editor)) = self.editing else { return };
+        editor.stops = self.canvas.stops_of(value, BODY);
+        editor.area = inner;
+        editor.follow_caret();
+        let left = inner.x - editor.scroll;
+        let select = editor.selection();
+        let x = left + editor.caret_x();
+        let caret = Rect::new(x, inner.center().y - 8.5, 1.3, 17.0);
+        *self.caret = Some(caret);
+        let t = self.theme;
+        self.canvas.clipped(inner, |c| {
+            if !select.is_empty() {
+                let a = editor.x_of(select.start);
+                let b = editor.x_of(select.end);
+                c.fill(Rect::new(left + a, caret.y, b - a, caret.h), t.accent_soft);
+            }
+            if value.is_empty() {
+                c.text(placeholder, inner, BODY, t.ink_faint);
+            } else {
+                let text_width = editor.stops.last().map_or(inner.w, |(_, end)| end.max(inner.w));
+                c.text(value, Rect::new(left, inner.y, text_width + 4.0, inner.h), BODY, t.ink);
+            }
+            c.fill(caret, t.accent);
+        });
     }
 
     /// Pass a narrow vertical track. Call once after drawing the visible slice.
     pub fn scrollbar(&mut self, area: Rect, id: u64, first: usize, visible: usize, total: usize) {
-        if total <= visible || area.is_empty() { return; }
+        if total <= visible || area.is_empty() {
+            return;
+        }
         let h = (area.h * visible as f32 / total as f32).max(16.0).min(area.h);
-        let y = (area.h-h) * first.min(total-visible) as f32 / (total-visible) as f32;
-        self.target(area,id,tr("스크롤","Scroll"),Role::Scroll(visible,total));
-        self.canvas.round(Rect::new(area.center().x-2.0,area.y+y,4.0,h),2.0,self.theme.ink_faint);
+        let y = (area.h - h) * first.min(total - visible) as f32 / (total - visible) as f32;
+        self.target(area, id, tr("스크롤", "Scroll"), Role::Scroll(visible, total));
+        self.canvas.round(Rect::new(area.center().x - 2.0, area.y + y, 4.0, h), 2.0, self.theme.ink_faint);
     }
+}
+
+#[cfg(test)]
+pub(crate) fn preview(tool: &mut dyn Tool, name: &str, w: u32, h: u32) {
+    let prior = Language::current();
+    for (language, dark, scale) in [(Language::Korean, false, 1.), (Language::English, true, 1.5)] {
+        language.select();
+        let width = (w as f32 * scale) as u32;
+        let height = (h as f32 * scale) as u32;
+        let pixels = snapshot(tool, width, height, scale, dark).unwrap();
+        assert_eq!(pixels.len(), width as usize * height as usize * 4);
+        let (samples, _) = pixels.as_chunks::<4>();
+        assert!(samples.iter().any(|p| *p != samples[0]));
+        if let Some(folder) = std::env::var_os("TSUTA_TOOL_PREVIEWS") {
+            let path = PathBuf::from(folder).join(format!("{name}-{width}-{height}.bgra"));
+            std::fs::write(path, pixels).unwrap();
+        }
+    }
+    prior.select();
 }

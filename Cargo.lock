@@ -2750,6 +2750,8 @@ version = "0.2.2"
 dependencies = [
  "chrono",
  "encoding_rs",
+ "memchr",
+ "memmap2",
  "regex",
  "roxmltree 0.21.3",
  "serde",
@@ -2757,9 +2759,12 @@ dependencies = [
  "trellis-words",
  "tsuta-index",
  "tsuta-shell",
+ "tsuta-takeover",
  "tsuta-ui",
  "windows",
  "windows-core 0.101.0",
+ "windows-numerics",
+ "winresource",
 ]
 
 [[package]]
