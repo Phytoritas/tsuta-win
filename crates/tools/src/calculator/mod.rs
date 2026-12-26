@@ -1,6 +1,6 @@
 mod eval;
 use crate::frame::{Align, Context, Event, Rect, Style, Tool, Ui, Weight, tr};
-use chrono::Local;
+use chrono::{Datelike, Local, Months, NaiveDate};
 use std::ffi::OsString;
 
 const ENTRY: u64 = 20;
@@ -15,7 +15,7 @@ const SCIENCE: &[&str] = &[
 ];
 const BITS: &[&str] = &[
     "A", "B", "C", "D", "E", "F", "AND", "OR", "XOR", "NOT", "AC", "⌫", "<<", ">>", "7", "8", "9", "÷", "(", ")", "4", "5", "6",
-    "×", "%", "±", "1", "2", "3", "−", "0", "00", "+", "=",
+    "×", "%", "±", "1", "2", "3", "−", "ROL", "ROR", "0", "00", "+", "=",
 ];
 const BASES: [u32; 4] = [16, 10, 8, 2];
 const GROUPS: &[(&str, &str, &[&str])] = &[
@@ -46,6 +46,8 @@ struct Calculator {
     bits: u32,
     radians: bool,
     solved: bool,
+    calendar: Option<NaiveDate>,
+    end_date: bool,
 }
 
 pub fn open(args: &[OsString]) -> crate::Opening {
@@ -156,6 +158,13 @@ impl Calculator {
             "OR" => text.push('|'),
             "XOR" => text.push('^'),
             "NOT" => *text = format!("~({text})"),
+            "ROL" | "ROR" => {
+                if let Some(n) = eval::programmer(text, self.base, self.bits) {
+                    let high = self.bits - 1;
+                    let rotated = if word == "ROL" { (n << 1) | (n >> high) } else { (n >> 1) | (n << high) };
+                    *text = display(rotated & (u64::MAX >> (64 - self.bits)), self.base);
+                }
+            }
             "1/x" => *text = format!("1/({text})"),
             "x²" => *text = format!("({text})^2"),
             "√" if self.mode == 0 => {
@@ -221,11 +230,33 @@ impl Calculator {
             44 => self.bits = if self.bits == 8 { 64 } else { self.bits / 2 },
             50 => {
                 self.expressions[3] = Local::now().date_naive().to_string();
+                self.end_date = false;
+                self.calendar = None;
             }
-            51 => std::mem::swap(&mut self.expressions[3], &mut self.second),
+            51 => {
+                std::mem::swap(&mut self.expressions[3], &mut self.second);
+                self.calendar = None;
+            }
             52 => {
                 if let Some(day) = cx.prompt(tr("더할 일수", "Days to add"), "0", false) {
                     self.second = day;
+                }
+            }
+            53 | 54 => {
+                self.end_date = id == 54;
+                self.calendar = None;
+            }
+            55 => self.calendar = self.month().checked_sub_months(Months::new(1)),
+            56 => self.calendar = self.month().checked_add_months(Months::new(1)),
+            101..=131 if self.mode == 3 => {
+                if let Some(date) = self.month().with_day((id - 100) as u32) {
+                    if self.end_date {
+                        self.second = date.to_string();
+                    } else {
+                        self.expressions[3] = date.to_string();
+                        self.end_date = true;
+                    }
+                    self.calendar = None;
                 }
             }
             60 => {
@@ -256,6 +287,52 @@ impl Calculator {
             _ => return,
         }
         self.evaluate(false);
+    }
+
+    fn selected_date(&self) -> Option<NaiveDate> {
+        let value = if self.end_date { &self.second } else { &self.expressions[3] };
+        value.trim().parse().ok()
+    }
+
+    fn month(&self) -> NaiveDate {
+        self.calendar.or_else(|| self.selected_date()).unwrap_or_else(|| Local::now().date_naive()).with_day(1).unwrap()
+    }
+
+    fn draw_calendar(&self, ui: &mut Ui<'_>, area: Rect) {
+        let h = (area.h / 8.).min(42.);
+        if h < 16. {
+            return;
+        }
+        let w = area.w / 7.;
+        let cell = |row: u32, col: u32| Rect::new(area.x + w * col as f32, area.y + h * row as f32, w - 3., h - 2.);
+        let month = self.month();
+        let selected = self.selected_date();
+        ui.button(cell(0, 0), 55, "‹");
+        ui.button(cell(0, 6), 56, "›");
+        let label = month.format("%Y-%m").to_string();
+        ui.canvas.text(
+            &label,
+            Rect::new(area.x + w, area.y, w * 5., h),
+            Style::new(14., Weight::Semibold).aligned(Align::Center),
+            ui.theme.ink,
+        );
+        for (col, (ko, en)) in
+            [("월", "Mon"), ("화", "Tue"), ("수", "Wed"), ("목", "Thu"), ("금", "Fri"), ("토", "Sat"), ("일", "Sun")]
+                .into_iter()
+                .enumerate()
+        {
+            ui.canvas.text(
+                tr(ko, en),
+                cell(1, col as u32),
+                Style::new(12., Weight::Regular).aligned(Align::Center),
+                ui.theme.ink_soft,
+            );
+        }
+        for day in 1..=31 {
+            let Some(date) = month.with_day(day) else { break };
+            let index = month.weekday().num_days_from_monday() + day - 1;
+            ui.tab(cell(2 + index / 7, index % 7), 100 + u64::from(day), &day.to_string(), selected == Some(date));
+        }
     }
 }
 
@@ -291,10 +368,17 @@ impl Tool for Calculator {
             ui.tab(cell(0., i, 5), i as u64, label, self.mode == i);
         }
         let entry = Rect::new(area.x, area.y + 40., area.w, 34.);
-        ui.field(entry, ENTRY, &self.expressions[self.mode], if self.mode == 3 { "YYYY-MM-DD" } else { "0" });
+        if self.mode != 3 {
+            ui.field(entry, ENTRY, &self.expressions[self.mode], "0");
+        }
         let result_y = match self.mode {
             3 => {
-                ui.field(entry.moved(0., 42.), SECOND, &self.second, tr("날짜 또는 더할 일수", "Date or days to add"));
+                let pick = Rect { w: 95., ..entry };
+                ui.tab(pick, 53, tr("시작일", "From"), !self.end_date);
+                ui.tab(pick.moved(0., 42.), 54, tr("종료일", "To"), self.end_date);
+                let field = Rect { x: entry.x + 100., w: entry.w - 100., ..entry };
+                ui.field(field, ENTRY, &self.expressions[3], "YYYY-MM-DD");
+                ui.field(field.moved(0., 42.), SECOND, &self.second, tr("날짜 또는 더할 일수", "Date or days to add"));
                 for (i, label) in [tr("오늘", "Today"), tr("바꾸기", "Swap"), tr("일수 더하기", "Add days")].iter().enumerate()
                 {
                     ui.button(cell(122., i, 3), 50 + i as u64, label);
@@ -315,6 +399,7 @@ impl Tool for Calculator {
         ui.canvas.text(&self.answer, out, Style::new(size, Weight::Semibold).tabular().aligned(Align::Right), ui.theme.ink);
         ui.hit(out, 36, &self.answer);
         if self.mode == 3 {
+            self.draw_calendar(ui, Rect::new(area.x, out.bottom() + 5., area.w, area.bottom() - out.bottom() - 5.));
             return;
         }
         let top = if self.mode == 2 {
@@ -374,6 +459,10 @@ impl Tool for Calculator {
                 self.command(cx, id);
             }
             Event::Input(id, text) => {
+                if self.mode == 3 {
+                    self.end_date = id == SECOND;
+                    self.calendar = None;
+                }
                 if id == SECOND {
                     self.second = text;
                 } else {
