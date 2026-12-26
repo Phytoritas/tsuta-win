@@ -54,6 +54,12 @@ impl Surface {
         self.has(unsafe { WindowFromPoint(pt) })
     }
 
+    /// Also over a pane of ours that is in front. From there the pointer is on the desktop at the next move.
+    pub fn near(self, pt: POINT) -> bool {
+        let under = unsafe { WindowFromPoint(pt) };
+        self.has(under) || ours(under)
+    }
+
     pub fn current(self) -> bool {
         unsafe { GetShellWindow() == self.shell && GetAncestor(self.list, GA_ROOT) == self.root }
     }
@@ -102,6 +108,12 @@ pub(super) fn listen(window: HWND, desktop: Option<Surface>) {
 
 fn held(key: VIRTUAL_KEY) -> bool {
     unsafe { GetAsyncKeyState(key.0.into()) < 0 }
+}
+
+fn ours(window: HWND) -> bool {
+    !window.is_invalid()
+        && window == unsafe { GetForegroundWindow() }
+        && process_of(window) == std::process::id()
 }
 
 pub(crate) fn key(key: VIRTUAL_KEY, down: bool) -> bool {
@@ -239,7 +251,9 @@ unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 watch.desktop.at(event.pt),
                 message == WM_RBUTTONDOWN && held(VK_SHIFT),
                 |what, at| {
-                    post(watch.window, what, at);
+                    if what != LEAVE || !ours(unsafe { WindowFromPoint(at) }) {
+                        post(watch.window, what, at);
+                    }
                 },
             );
             WATCH.set(Some(watch));

@@ -5,6 +5,7 @@ mod input;
 mod view;
 
 use crate::pump::{Ear, Listener, Pump, WM_OWN, WM_SEEN, Watch};
+use crate::system::clipboard::drag::trace;
 use crate::windows::process_of;
 use crate::{Event, Sink, Trouble};
 use explorer::{Explorer, Request};
@@ -14,6 +15,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::Instant;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
@@ -125,6 +127,7 @@ const LIMIT: usize = 3;
 struct Pending {
     answer: Receiver<Result<Option<Menu>>>,
     open: Option<Option<(i32, i32)>>,
+    since: Instant,
 }
 
 struct Engine {
@@ -220,13 +223,14 @@ impl Engine {
     fn point(&mut self) {
         let here = self
             .desktop
-            .filter(|desktop| !self.covered && cursor().is_some_and(|pt| desktop.at(pt)));
+            .filter(|desktop| !self.covered && cursor().is_some_and(|pt| desktop.near(pt)));
         if let Some(desktop) = here {
             if self.hook.is_none() {
                 self.hook = Hook::start(self.window, desktop).ok();
+                trace("desktop hook on");
             }
-        } else {
-            self.hook = None;
+        } else if self.hook.take().is_some() {
+            trace("desktop hook off");
         }
         let raw = !self.covered && self.hook.is_none();
         if raw != self.raw && input::raw(raw.then_some(self.window)).is_ok() {
@@ -252,15 +256,21 @@ impl Engine {
             Request::Open(at, keyboard) => Some((!keyboard).then_some(at)),
             Request::Act(_) => None,
         };
+        // A busy Explorer answers its own menu no sooner.
         let limit = match request {
-            Request::Open(..) => 350,
+            Request::Open(..) => 1000,
             Request::Act(Action::Rename(_)) => 3000,
             Request::Act(_) => 1500,
         };
         if let Some(answer) = self.explorer.ask(self.window, request, limit) {
-            self.pending = Some(Pending { answer, open });
+            self.pending = Some(Pending {
+                answer,
+                open,
+                since: Instant::now(),
+            });
             unsafe { SetTimer(Some(self.window), LIMIT, limit, None) };
         } else if let Some(at) = open {
+            trace("desktop menu while another is asked for");
             if let Some(pending) = &mut self.pending {
                 pending.open = None;
             }
@@ -284,9 +294,16 @@ impl Engine {
         if let Some(at) = pending.open
             && !self.covered
         {
+            let time = pending.since.elapsed().as_millis();
             if let Ok(Ok(Some(menu))) = answer {
+                trace(format_args!("desktop menu after {time} ms"));
                 (self.sink)(Event::DeskMenu(menu));
             } else {
+                let why = match answer {
+                    Ok(Err(error)) => error.code().0,
+                    _ => 0,
+                };
+                trace(format_args!("menu of Windows after {time} ms, {why:#x}"));
                 self.native(at);
             }
         }
