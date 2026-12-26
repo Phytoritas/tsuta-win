@@ -8,6 +8,7 @@ description = "Write side of Trellis: file operations, clipboard, drag and drop 
 
 [dependencies]
 trellis-words = { path = "../words" }
+tsuta-takeover = { path = "../takeover" }
 zlib-rs = "0.6.10"
 windows = { workspace = true, features = [
     "Wdk_Foundation",

@@ -47,7 +47,7 @@ struct Item {
     folder: bool,
     size: u64,
     /// Compressing it would gain nothing. For long files known after a sample.
-    dense: OnceLock<bool>,
+    dense: OnceLock<std::result::Result<bool, Box<Failure>>>,
     /// The version that all pieces of a long file must come from.
     stamp: Option<Stamp>,
 }
@@ -95,7 +95,7 @@ impl Plan {
         let ending = source.extension().and_then(OsStr::to_str);
         if ending.is_some_and(|ending| PACKED.binary_search(&&*ending.to_ascii_lowercase()).is_ok())
         {
-            let _ = dense.set(true);
+            let _ = dense.set(Ok(true));
         }
         let mut stamp = None;
         if record.size > PIECE {
@@ -187,17 +187,19 @@ struct Piece {
     method: u16,
 }
 
+#[derive(Default)]
 struct Tools {
-    deflate: Deflate,
+    deflate: Option<Deflate>,
     raw: Vec<u8>,
 }
 
 fn compress(
-    deflate: &mut Deflate,
+    deflate: &mut Option<Deflate>,
     raw: &[u8],
     before: &[u8],
     flush: DeflateFlush,
 ) -> Option<Vec<u8>> {
+    let deflate = deflate.get_or_insert_with(|| Deflate::new(LEVEL, false, 15));
     deflate.reset();
     if !before.is_empty() {
         deflate.set_dictionary(before).ok()?;
@@ -216,6 +218,10 @@ fn compress(
     }
     // Deflate has written this many bytes.
     unsafe { data.set_len(length) };
+    // Many pieces may be waiting behind one slow read. Give whole unused pages back.
+    if data.capacity() - length >= 64 * 1024 {
+        data.shrink_to_fit();
+    }
     Some(data)
 }
 
@@ -229,19 +235,21 @@ fn whole(tools: &mut Tools, item: &Item) -> Result<Piece> {
     let mut file = open(path)?;
     let before = Stamp::read(path, &file)?;
     let raw = &mut tools.raw;
-    raw.clear();
-    raw.reserve(before.size.min(8 * PIECE) as usize + 1);
-    file.by_ref()
-        .take(8 * PIECE)
-        .read_to_end(raw)
-        .map_err(|e| io_error(path, e))?;
-    if raw.len() as u64 != before.size || Stamp::read(path, &file)? != before {
+    if before.size > 8 * PIECE {
+        return Err(changed(path));
+    }
+    raw.resize(before.size as usize, 0);
+    file.read_exact(raw).map_err(|e| match e.kind() {
+        std::io::ErrorKind::UnexpectedEof => changed(path),
+        _ => io_error(path, e),
+    })?;
+    if Stamp::read(path, &file)? != before {
         return Err(changed(path));
     }
     drop(file);
     let crc = zlib_rs::crc32::crc32(0, raw);
     let size = raw.len() as u64;
-    let packed = if raw.is_empty() || item.dense.get() == Some(&true) {
+    let packed = if raw.is_empty() || matches!(item.dense.get(), Some(Ok(true))) {
         None
     } else {
         compress(&mut tools.deflate, raw, &[], DeflateFlush::Finish)
@@ -260,7 +268,7 @@ fn whole(tools: &mut Tools, item: &Item) -> Result<Piece> {
 }
 
 /// Tries three places of a long file.
-fn is_dense(deflate: &mut Deflate, file: &File, size: u64) -> std::io::Result<bool> {
+fn is_dense(deflate: &mut Option<Deflate>, file: &File, size: u64) -> std::io::Result<bool> {
     let mut sample = vec![0; 3 * WINDOW as usize];
     for (index, part) in sample.chunks_mut(WINDOW as usize).enumerate() {
         read_at(file, part, (size - WINDOW) / 2 * index as u64)?;
@@ -276,13 +284,14 @@ fn part(tools: &mut Tools, item: &Item, index: u64) -> Result<Piece> {
         return Err(changed(path));
     }
     let size = item.size;
-    let dense = match item.dense.get() {
-        Some(dense) => *dense,
-        None => {
-            let dense = is_dense(&mut tools.deflate, &file, size).map_err(|e| io_error(path, e))?;
-            *item.dense.get_or_init(|| dense)
-        }
-    };
+    // Read and compress the sample only once, even when every worker starts on the same file.
+    let dense = *item
+        .dense
+        .get_or_init(|| {
+            is_dense(&mut tools.deflate, &file, size).map_err(|e| Box::new(io_error(path, e)))
+        })
+        .as_ref()
+        .map_err(|failure| (**failure).clone())?;
     let start = index * PIECE;
     let before = if index == 0 || dense { 0 } else { WINDOW };
     let end = size.min(start + PIECE);
@@ -495,10 +504,7 @@ fn pack(job: &mut Job, sources: Vec<PathBuf>, archive: &Path) -> Result<()> {
             threads,
             window: threads * 4,
         },
-        || Tools {
-            deflate: Deflate::new(LEVEL, false, 15),
-            raw: Vec::new(),
-        },
+        Tools::default,
         |tools, index, _| {
             let task = tasks[index];
             let item = &items[task.item];

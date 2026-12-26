@@ -284,11 +284,15 @@ fn create(mut app: App, opening: Opening) -> Result<Rc<Window>> {
             *window.drops.borrow_mut() = shell::accept_drops(handle.0 as isize, Rc::new(Drops(handle))).ok();
         }
 
-        // The first picture is complete before the window appears.
+        // A tray launch needs no drawing surface until the first Win+E.
         window.with(|state| {
             let events = state.app.engine.results.take();
             state.app.events(events);
-            state.paint(handle);
+            if hidden {
+                state.app.hide();
+            } else {
+                state.paint(handle);
+            }
         });
         if window.closing.get() {
             return Ok(window);
@@ -296,12 +300,12 @@ fn create(mut app: App, opening: Opening) -> Result<Rc<Window>> {
         let maximized = placement.is_some_and(|placement| placement.maximized);
         window.first_show.set(Some(first_show(maximized)));
         window.hold_owner(true);
-        match hidden {
-            true => {
-                window.with(|state| state.app.hide());
+        if !hidden {
+            if choosing || detached {
+                window.appear();
+            } else {
+                window.show();
             }
-            false if choosing || detached => window.appear(),
-            false => window.show(),
         }
         window.state.borrow().app.engine.results.announce_to(handle.0 as isize);
         if !hidden && !detached {
@@ -661,11 +665,15 @@ impl Window {
 
     fn take_results(&self) {
         let late = self.with(|state| {
+            use trellis_files::api::{FilesEvent, FolderState};
             let events = state.app.engine.results.take();
+            let first = events.iter().any(|event| {
+                matches!(event, Event::Files(FilesEvent::Folder { state: FolderState::Listing(list), .. }) if list.revision == 1)
+            });
             state.app.events(events);
-            state.app.dirty && !state.app.hidden && state.app.painted.elapsed() > Duration::from_millis(40)
+            state.app.dirty && !state.app.hidden && (first || state.app.painted.elapsed() > Duration::from_millis(40))
         });
-        // A stream of results must not keep the picture waiting.
+        // Show the names before a stream of thumbnail results can hold up WM_PAINT.
         if late == Some(true) {
             let _ = unsafe { UpdateWindow(self.handle) };
         }
@@ -1571,6 +1579,7 @@ impl State {
 
     /// Everything here is made again with the next picture.
     fn rest(&mut self) {
+        self.app.thumbnails = Default::default();
         if let Some(surface) = &mut self.surface {
             surface.release();
         }

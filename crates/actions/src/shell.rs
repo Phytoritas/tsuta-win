@@ -75,6 +75,9 @@ pub(crate) fn open(paths: &[PathBuf], properties: bool) -> Result<()> {
     if text[..text.len() - 1].contains(&0) {
         return Err(E_INVALIDARG.into());
     }
+    if tsuta_takeover::redirect(path.as_os_str(), &[])? {
+        return Ok(());
+    }
     // Scripts look for their files beside themselves, as when Windows opens them.
     let folder = path.parent().filter(|_| path.is_absolute()).map(wide);
     let mut info = SHELLEXECUTEINFOW {

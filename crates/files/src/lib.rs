@@ -271,3 +271,4 @@ impl Files {
 mod tests;
 
 pub use host::{keep_shell_apart, serve_pages};
+pub use inside::content_reader;

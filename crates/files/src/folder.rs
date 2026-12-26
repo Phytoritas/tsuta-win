@@ -93,92 +93,128 @@ impl Drop for Watch {
 }
 
 // LCMapStringEx takes and returns byte counts for LCMAP_SORTKEY.
-pub(super) fn key(name: &[u16]) -> Vec<u8> {
+fn append_key(name: &[u16], buf: &mut [u16], into: &mut Vec<u8>) {
     if name.is_empty() {
-        return Vec::new();
+        return;
     }
-    let mut buf = [0u16; 1024];
     let n = unsafe {
         LCMapStringEx(
             w!("ko-KR"),
             LCMAP_SORTKEY | SORT_DIGITSASNUMBERS.0 | NORM_IGNORECASE.0 | NORM_IGNOREWIDTH.0,
             name,
-            Some(&mut buf),
+            Some(buf),
             None,
             None,
             Default::default(),
         )
     };
     if n <= 0 {
-        return name.iter().flat_map(|c| c.to_be_bytes()).collect();
+        into.extend(name.iter().flat_map(|c| c.to_be_bytes()));
+    } else {
+        let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast(), n as usize) };
+        into.extend_from_slice(bytes);
     }
-    unsafe { std::slice::from_raw_parts(buf.as_ptr().cast(), n as usize) }.to_vec()
+}
+
+fn key(name: &[u16]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    append_key(name, &mut [0; 1024], &mut bytes);
+    bytes
 }
 
 mod groups;
-struct Row {
-    entry: Entry,
-    name: Vec<u8>,
-    kind: Option<Vec<u8>>,
+
+// One contiguous set of collation keys per worker. None outlive a sort.
+struct Keys {
+    bytes: Vec<u8>,
+    ends: Vec<(usize, usize)>,
 }
-// Large columns often spend more time in locale collation than enumeration.
-fn prepare(rows: &mut [Row]) {
-    let fill = |rows: &mut [Row]| {
+impl Keys {
+    fn for_entries(entries: &[Entry], by_kind: bool) -> Self {
+        let mut bytes = Vec::with_capacity(entries.len() * 24);
+        let mut ends = Vec::with_capacity(entries.len() + 1);
         let mut wide = Vec::with_capacity(256);
-        for row in rows {
-            if row.name.is_empty() {
+        let mut buf = [0; 1024];
+        ends.push((0, 0));
+        for entry in entries {
+            wide.clear();
+            wide.extend(entry.name.encode_wide());
+            append_key(&wide, &mut buf, &mut bytes);
+            let name_end = bytes.len();
+            if by_kind && let Some(extension) = Path::new(&entry.name).extension() {
                 wide.clear();
-                wide.extend(row.entry.name.encode_wide());
-                row.name = key(&wide);
+                wide.extend(extension.encode_wide());
+                append_key(&wide, &mut buf, &mut bytes);
             }
+            ends.push((name_end, bytes.len()));
         }
-    };
-    if rows.len() < 8192 {
-        fill(rows);
-        return;
+        Self { bytes, ends }
     }
-    let chunk_size = rows.len().div_ceil(4);
-    std::thread::scope(|s| {
-        let mut chunks = rows.chunks_mut(chunk_size);
-        let first = chunks.next().unwrap();
-        for chunk in chunks {
-            s.spawn(move || fill(chunk));
-        }
-        fill(first);
-    });
+    fn pairs(&self) -> impl Iterator<Item = (&[u8], &[u8])> {
+        self.ends.windows(2).map(|pair| {
+            let (middle, end) = pair[1];
+            (&self.bytes[pair[0].1..middle], &self.bytes[middle..end])
+        })
+    }
 }
-fn listing(
-    rows: &mut [Row],
-    path: &Path,
-    view: FolderView,
-    complete: bool,
-    revision: u64,
-) -> Listing {
-    prepare(rows);
-    if view.sort == SortBy::Kind {
-        for row in rows.iter_mut() {
-            row.kind.get_or_insert_with(|| {
-                Path::new(&row.entry.name)
-                    .extension()
-                    .map(|v| key(&v.encode_wide().collect::<Vec<_>>()))
-                    .unwrap_or_default()
-            });
-        }
+
+fn prepare(entries: &[Entry], by_kind: bool) -> Vec<Keys> {
+    let fill = |entries: &[Entry]| Keys::for_entries(entries, by_kind);
+    const GRAIN: usize = 2048;
+    if entries.len() < 2 * GRAIN {
+        return vec![fill(entries)];
     }
-    let mut shown: Vec<_> = rows
-        .iter()
-        .filter(|r| view.show_hidden || !r.entry.hidden)
-        .collect();
-    let compare = |a: &&Row, b: &&Row| {
-        let (x, y) = (&a.entry, &b.entry);
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let workers = threads.min(entries.len() / GRAIN);
+    std::thread::scope(|scope| {
+        let mut chunks = entries.chunks(entries.len().div_ceil(workers));
+        let first = chunks.next().unwrap();
+        let handles: Vec<_> = chunks
+            .map(|chunk| {
+                std::thread::Builder::new()
+                    .name("trellis-sort".into())
+                    .spawn_scoped(scope, move || fill(chunk))
+                    .map_err(|_| chunk)
+            })
+            .collect();
+        let mut parts = Vec::with_capacity(workers);
+        parts.push(fill(first));
+        parts.extend(handles.into_iter().map(|handle| match handle {
+            Ok(handle) => handle.join().unwrap(),
+            Err(chunk) => fill(chunk),
+        }));
+        parts
+    })
+}
+
+// Move each name into place once. The listing itself is shared between the watcher and the window.
+fn reorder<T>(entries: &mut [T], order: &mut [usize]) {
+    for start in 0..order.len() {
+        let mut next = start;
+        while order[next] != start {
+            let from = std::mem::replace(&mut order[next], next);
+            entries.swap(next, from);
+            next = from;
+        }
+        order[next] = next;
+    }
+}
+
+fn sort(entries: &mut [Entry], view: FolderView) -> Vec<Section> {
+    let parts = prepare(entries, view.sort == SortBy::Kind);
+    let mut keys = Vec::with_capacity(entries.len());
+    keys.extend(parts.iter().flat_map(Keys::pairs));
+    let mut shown: Vec<_> = (0..entries.len()).collect();
+    let compare = |&a: &usize, &b: &usize| {
+        let (x, y) = (&entries[a], &entries[b]);
         y.folder.cmp(&x.folder).then_with(|| {
             let order = match view.sort {
                 SortBy::Name => std::cmp::Ordering::Equal,
                 SortBy::Size => x.size.cmp(&y.size),
                 SortBy::Modified => x.modified.cmp(&y.modified),
-                SortBy::Kind => a.kind.cmp(&b.kind),
+                SortBy::Kind => keys[a].1.cmp(keys[b].1),
             }
-            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| keys[a].0.cmp(keys[b].0))
             .then_with(|| x.name.cmp(&y.name));
             if view.descending {
                 order.reverse()
@@ -191,20 +227,28 @@ fn listing(
         shown.sort_unstable_by(compare);
         Vec::new()
     } else {
-        groups::arrange(&mut shown, view.group, compare)
+        groups::arrange(&mut shown, entries, view.group, compare)
     };
+    reorder(entries, &mut shown);
+    sections
+}
+
+fn listing(
+    mut entries: Vec<Entry>,
+    path: &Path,
+    view: FolderView,
+    complete: bool,
+    revision: u64,
+) -> Listing {
+    let sections = sort(&mut entries, view);
     let (mut folders, mut bytes) = (0, 0u64);
-    let entries: Vec<_> = shown
-        .into_iter()
-        .map(|r| {
-            if r.entry.folder {
-                folders += 1
-            } else {
-                bytes = bytes.saturating_add(r.entry.size);
-            }
-            r.entry.clone()
-        })
-        .collect();
+    for entry in &entries {
+        if entry.folder {
+            folders += 1;
+        } else {
+            bytes = bytes.saturating_add(entry.size);
+        }
+    }
     Listing {
         sections,
         path: path.to_owned(),
@@ -248,34 +292,49 @@ impl Session {
         self.last = Some(state.clone());
         (self.sink)(FilesEvent::Folder { id: self.id, state });
     }
-    fn publish(&mut self, rows: &mut [Row], complete: bool) {
-        let list = listing(rows, &self.path, self.view, complete, self.revision + 1);
+    fn publish(&mut self, entries: Vec<Entry>, complete: bool) {
+        let list = listing(entries, &self.path, self.view, complete, self.revision + 1);
         self.send(FolderState::Listing(Arc::new(list)));
     }
-    fn read(&mut self, lease: &Lease) -> Option<Vec<Row>> {
+
+    // The watcher only needs to keep entries omitted from the published listing.
+    fn change_view(&mut self, hidden: &mut Vec<Entry>) {
+        let Some(FolderState::Listing(list)) = &self.last else {
+            return;
+        };
+        let mut entries = list.entries.clone();
+        if self.view.show_hidden {
+            entries.append(hidden);
+        } else {
+            hidden.extend(entries.extract_if(.., |entry| entry.hidden));
+        }
+        self.publish(entries, true);
+    }
+
+    fn read(&mut self, lease: &Lease) -> Option<Vec<Entry>> {
         if self.closed() || lease.cancelled() {
             return None;
         }
-        let mut rows = Vec::new();
+        let mut hidden = Vec::new();
+        let mut entries = Vec::new();
         let start = Instant::now();
         let path = self.path.clone();
-        let result = scan::column(&path, |entry, name| {
+        let result = scan::column(&path, |entry, _| {
             if self.closed() || lease.cancelled() {
                 return false;
             }
-            let visible = self.view.show_hidden || !entry.hidden;
-            let name = if rows.len() < 1024 {
-                key(name)
-            } else {
-                Vec::new()
-            };
-            rows.push(Row {
-                entry,
-                name,
-                kind: None,
-            });
-            if self.last.is_none() && visible && start.elapsed() >= Duration::from_millis(120) {
-                self.publish(&mut rows, false);
+            if !self.view.show_hidden && entry.hidden {
+                hidden.push(entry);
+                return true;
+            }
+            entries.push(entry);
+            // Give the first frame a page of names without sorting the whole folder twice.
+            if self.last.is_none()
+                && (entries.len() >= 2048
+                    || (entries.len() >= 64 && start.elapsed() >= Duration::from_millis(8)))
+            {
+                let page = entries.len().min(256);
+                self.publish(entries[..page].to_vec(), false);
             }
             true
         });
@@ -284,8 +343,8 @@ impl Session {
         }
         match result {
             Ok(()) => {
-                self.publish(&mut rows, true);
-                Some(rows)
+                self.publish(entries, true);
+                Some(hidden)
             }
             Err(e) => {
                 self.send(FolderState::Failed(e));
@@ -333,7 +392,7 @@ impl Session {
     // Never leave a handle or a retry timer on a WSL share. Even a dormant tab
     // would otherwise keep Linux running. F5 explicitly asks for a fresh listing.
     fn on_demand(&mut self, rx: Receiver<Command>, gate: Arc<Gate>, wake: Arc<Wake>) {
-        let mut rows = None;
+        let mut hidden = None;
         let mut refresh = true;
         while !self.closed() {
             let old = self.view;
@@ -347,15 +406,15 @@ impl Session {
             if refresh && !gate.resting() {
                 match gate.enter(&self.path, Some(wake.clone())) {
                     Ok(lease) => {
-                        rows = self.read(&lease);
+                        hidden = self.read(&lease);
                         refresh = lease.cancelled();
                     }
                     Err(end) => due = Some(end),
                 }
             } else if self.view != old
-                && let Some(rows) = &mut rows
+                && let Some(hidden) = &mut hidden
             {
-                self.publish(rows, true);
+                self.change_view(hidden);
             }
             unsafe {
                 WaitForMultipleObjects(&[wake.handle()], false, timeout(due));
@@ -424,9 +483,9 @@ impl Session {
                 }
                 if !force
                     && self.view != old
-                    && let Some(rows) = data.as_mut()
+                    && let Some(hidden) = data.as_mut()
                 {
-                    self.publish(rows, true);
+                    self.change_view(hidden);
                 }
             } else if result == WAIT_TIMEOUT {
                 if !dirty {
@@ -538,4 +597,38 @@ pub(crate) fn open(
         }
     };
     Handle { tx, closed, wake }
+}
+
+#[test]
+fn parallel_keys_follow_their_own_rows() {
+    let mut entries: Vec<_> = (0..8191u64)
+        .map(|i| {
+            let number = i * 37 % 8191;
+            Entry {
+                name: format!("보고서 {number}.k{}", number % 23).into(),
+                folder: false,
+                size: number,
+                modified: FileTime(0),
+                created: FileTime(0),
+                attributes: 0,
+                hidden: false,
+                link: false,
+                online_only: false,
+            }
+        })
+        .collect();
+    sort(&mut entries, FolderView::default());
+    assert!(entries.iter().enumerate().all(|(i, e)| i as u64 == e.size));
+    let view = FolderView {
+        sort: SortBy::Kind,
+        descending: true,
+        ..Default::default()
+    };
+    sort(&mut entries, view);
+    assert!(
+        entries
+            .iter()
+            .rev()
+            .is_sorted_by_key(|entry| (entry.size % 23, entry.size))
+    );
 }

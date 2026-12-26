@@ -1,7 +1,7 @@
 use crate::{
     Sink,
     api::*,
-    images::{self, Apartment, Photo},
+    images::{self, Apartment, Decoder},
     scan, text,
     tree::{self, Ticket},
 };
@@ -150,7 +150,11 @@ fn media(ext: &str) -> bool {
     )
 }
 
-pub(crate) fn thumbnail(key: &ThumbnailKey, lease: &crate::gate::Lease) -> Thumbnail {
+pub(crate) fn thumbnail(
+    key: &ThumbnailKey,
+    lease: &crate::gate::Lease,
+    decoder: &mut Decoder,
+) -> Thumbnail {
     let path = &key.path;
     if scan::is_wsl(path) {
         return Thumbnail::None;
@@ -171,8 +175,9 @@ pub(crate) fn thumbnail(key: &ThumbnailKey, lease: &crate::gate::Lease) -> Thumb
     }
     if !cached
         && image(&ext)
-        && let Some(pic) =
-            Photo::open(path, &mut Facts::default(), lease).and_then(|photo| photo.render(key.edge))
+        && let Some(pic) = decoder
+            .open(path, None, lease)
+            .and_then(|photo| photo.render(key.edge))
     {
         return Thumbnail::Picture(Arc::new(pic));
     }
@@ -229,7 +234,7 @@ pub(crate) fn run(
         return;
     }
     let photo = if local && image(&ext) {
-        Photo::open(&path, &mut facts, &lease)
+        Decoder::default().open(&path, Some(&mut facts), &lease)
     } else {
         None
     };

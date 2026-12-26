@@ -33,6 +33,10 @@ pub fn supports(ext: &str) -> bool {
     if !cfg!(feature = "formats") {
         return ext == "pdf";
     }
+    reader_supports(ext)
+}
+/// Win sends documents to Trellis even when Win itself only links the PDF reader.
+pub fn reader_supports(ext: &str) -> bool {
     matches!(
         ext,
         "zip"

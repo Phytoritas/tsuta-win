@@ -2648,6 +2648,7 @@ name = "trellis-actions"
 version = "0.2.2"
 dependencies = [
  "trellis-words",
+ "tsuta-takeover",
  "windows",
  "zlib-rs",
 ]
@@ -2686,6 +2687,7 @@ dependencies = [
  "serde_bytes",
  "trellis-documents",
  "trellis-words",
+ "tsuta-index",
  "windows",
 ]
 
@@ -2776,7 +2778,9 @@ dependencies = [
  "trellis-actions",
  "trellis-files",
  "trellis-words",
+ "tsuta-index",
  "tsuta-shell",
+ "tsuta-takeover",
  "tsuta-ui",
  "windows",
  "windows-core 0.101.0",

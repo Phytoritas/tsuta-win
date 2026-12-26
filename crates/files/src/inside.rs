@@ -26,6 +26,9 @@ use windows::Win32::System::Threading::{
 
 fn mark(line: &str, query: &str, page: Option<u32>, number: Option<u32>) -> Option<Place> {
     let line = line.trim();
+    if !query.is_ascii() && line.is_ascii() {
+        return None;
+    }
     let folded = tree::fold(line);
     let hit = folded.find(query)?;
     let end = hit + query.len();
@@ -112,9 +115,91 @@ struct Work {
     file: PathBuf,
     entry: Entry,
 }
+
+#[derive(Default)]
+struct Worker {
+    host: Host,
+    bytes: Vec<u8>,
+    text: String,
+}
+
+#[derive(Default)]
+struct Reader {
+    worker: Worker,
+    gate: Arc<Gate>,
+    phrase: String,
+    query: String,
+}
+
+/// One reader per index worker, reusing the isolated process between files.
+pub fn content_reader() -> Box<dyn tsuta_index::Contents> {
+    Box::<Reader>::default()
+}
+
+impl tsuta_index::Contents for Reader {
+    fn contains(&mut self, path: &Path, phrase: &str, current: &dyn Fn() -> bool) -> bool {
+        if !current() || phrase.is_empty() || scan::is_wsl(path) {
+            return false;
+        }
+        let Ok(lease) = self.gate.enter(path, None) else {
+            return false;
+        };
+        let Some(entry) = scan::named(path) else {
+            return false;
+        };
+        if entry.folder
+            || entry.online_only
+            || entry.link
+            || entry.size == 0
+            || entry.name.as_encoded_bytes().starts_with(b"~$")
+        {
+            return false;
+        }
+        let valid = || current() && !lease.cancelled();
+        if self.phrase != phrase {
+            phrase.clone_into(&mut self.phrase);
+            self.query = tree::fold(phrase);
+        }
+        let place = find_content(
+            path,
+            &preview::extension(path),
+            &mut self.worker,
+            &self.query,
+            Ink::default(),
+            valid,
+        );
+        place.is_some() && valid()
+    }
+}
+
+fn find_content(
+    path: &Path,
+    ext: &str,
+    worker: &mut Worker,
+    query: &str,
+    ink: Ink,
+    current: impl Fn() -> bool,
+) -> Option<Place> {
+    if !trellis_documents::reader_supports(ext) && !trellis_documents::has_filter(ext) {
+        let file = crate::stream::file(path, 0).ok()?;
+        return search_text(worker, file, query, current);
+    }
+    let (stamp, bytes) = pages::read_while(path, &current).ok()?;
+    let request = Request::Find {
+        path: path.as_os_str().encode_wide().collect(),
+        bytes,
+        query: query.to_owned(),
+        ink,
+    };
+    match worker.host.call_while(request, &stamp, current)? {
+        Reply::Found(place) => place,
+        _ => None,
+    }
+}
+
 fn inspect(
     w: &Work,
-    host: &mut Host,
+    worker: &mut Worker,
     gate: &Arc<Gate>,
     ticket: &Ticket,
     query: &str,
@@ -149,32 +234,26 @@ fn inspect(
         return None;
     }
     let lease = gate.enter(path, None).ok()?;
-    if trellis_documents::supports(&ext) || trellis_documents::has_filter(&ext) {
-        let (stamp, bytes) = pages::read(path, &lease, ticket).ok()?;
-        let req = Request::Find {
-            path: path.as_os_str().encode_wide().collect(),
-            bytes,
-            query: query.to_owned(),
-            ink,
-        };
-        if let Reply::Found(place) = host.call_guarded(req, &stamp, ticket, Some(&lease))? {
-            return place;
-        }
-        return None;
-    }
-    let file = crate::stream::file(path, 0).ok()?;
-    search_text(file, query, || ticket.current() && !lease.cancelled())
+    let valid = || ticket.current() && !lease.cancelled();
+    find_content(path, &ext, worker, query, ink, valid)
 }
 
 // Carry incomplete characters through the decoder. Keep a short suffix of a
 // long line, including enough context for a match that crosses the next read.
-fn search_text(mut file: impl Read, query: &str, current: impl Fn() -> bool) -> Option<Place> {
+fn search_text(
+    worker: &mut Worker,
+    mut file: impl Read,
+    query: &str,
+    current: impl Fn() -> bool,
+) -> Option<Place> {
     use encoding_rs::{Decoder, EUC_KR, Encoding, UTF_8, UTF_16BE, UTF_16LE};
     let mut decoder: Option<Decoder> = None;
     const BLOCK: usize = 128 * 1024;
-    let mut part = vec![0; BLOCK + 3];
+    let part = &mut worker.bytes;
+    part.resize(BLOCK + 3, 0);
     let mut line_number = 0u32;
-    let mut pending = String::new();
+    let pending = &mut worker.text;
+    pending.clear();
     let keep = query.len().saturating_mul(4).saturating_add(512);
     while current() {
         let mut n = file.read(&mut part[..BLOCK]).ok()?;
@@ -207,7 +286,7 @@ fn search_text(mut file: impl Read, query: &str, current: impl Fn() -> bool) -> 
         let start = pending.len();
         if let Some(dec) = decoder.as_mut() {
             pending.reserve(dec.max_utf8_buffer_length(n)?);
-            let (_, consumed, errors) = dec.decode_to_string(raw, &mut pending, n == 0);
+            let (_, consumed, errors) = dec.decode_to_string(raw, pending, n == 0);
             if errors || consumed != n {
                 return None;
             }
@@ -232,7 +311,7 @@ fn search_text(mut file: impl Read, query: &str, current: impl Fn() -> bool) -> 
         }
         pending.drain(..end);
         if n == 0 || pending.len() > keep.saturating_mul(2) {
-            if let Some(place) = mark(&pending, query, None, Some(line_number)) {
+            if let Some(place) = mark(pending, query, None, Some(line_number)) {
                 return Some(place);
             }
             if n == 0 {
@@ -248,7 +327,7 @@ fn search_text(mut file: impl Read, query: &str, current: impl Fn() -> bool) -> 
 fn first_cp949_character_can_straddle_a_read() {
     let mut raw = vec![b'x'; 128 * 1024 - 1];
     raw.extend([0xc7, 0xd1, 0xb1, 0xdb]);
-    let hit = search_text(&raw[..], "한글", || true).unwrap();
+    let hit = search_text(&mut Worker::default(), &raw[..], "한글", || true).unwrap();
     assert_eq!(&hit.words[hit.mark.0..hit.mark.1], "한글");
 }
 
@@ -268,7 +347,7 @@ fn long_lines_match_across_reads_in_either_utf16_order() {
                 }
             })
             .collect();
-        let hit = search_text(&bytes[..], "한글", || true).unwrap();
+        let hit = search_text(&mut Worker::default(), &bytes[..], "한글", || true).unwrap();
         assert_eq!(hit.line, Some(2));
         assert_eq!(&hit.words[hit.mark.0..hit.mark.1], "한글");
     }
@@ -313,7 +392,7 @@ pub fn run(
                 let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
             }
             let _apt = crate::images::Apartment::enter();
-            let mut host = Host::default();
+            let mut worker = Worker::default();
             while ticket.current() {
                 let Ok(mut w) = queue.lock().unwrap().recv() else {
                     break;
@@ -321,7 +400,7 @@ pub fn run(
                 if !ticket.current() {
                     break;
                 }
-                if let Some(place) = inspect(&w, &mut host, &gate, &ticket, &query, ink) {
+                if let Some(place) = inspect(&w, &mut worker, &gate, &ticket, &query, ink) {
                     w.file.pop();
                     let _ = tx.send(Found {
                         folder: w.file,

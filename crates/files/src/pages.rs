@@ -22,6 +22,13 @@ pub(super) fn read(
     lease: &Lease,
     ticket: &Ticket,
 ) -> Result<(Stamp, Vec<u8>), &'static str> {
+    read_while(path, || ticket.current() && !lease.cancelled())
+}
+
+pub(super) fn read_while(
+    path: &Path,
+    current: impl Fn() -> bool,
+) -> Result<(Stamp, Vec<u8>), &'static str> {
     let error = words().file_read;
     let mut file = crate::stream::file(path, 0).map_err(|_| error)?;
     let meta = file.metadata().map_err(|_| error)?;
@@ -30,7 +37,7 @@ pub(super) fn read(
     }
     let mut buf = Vec::with_capacity(meta.len() as usize);
     let mut part = vec![0; 128 * 1024];
-    while ticket.current() && !lease.cancelled() {
+    while current() {
         let n = file.read(&mut part).map_err(|_| error)?;
         if n == 0 {
             return Ok((

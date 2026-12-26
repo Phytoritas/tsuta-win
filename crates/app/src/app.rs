@@ -1198,6 +1198,9 @@ impl App {
         }
         self.hidden = true;
         self.engine.files.rest(true);
+        // Rest cancels pending decodes. Ask for those same pictures again on return.
+        self.asked_thumbnails.clear();
+        self.wanted.clear();
     }
 
     /// The window comes back with everything as it is by now.
@@ -1351,7 +1354,9 @@ impl App {
             FilesEvent::Drives(drives) => self.drives = drives,
             FilesEvent::Folder { id, state } => self.folder_state(id, state),
             FilesEvent::Thumbnail { key, result } => {
-                self.thumbnails.insert(key, (result, self.frame));
+                if !self.hidden {
+                    self.thumbnails.insert(key, (result, self.frame));
+                }
             }
             FilesEvent::Preview { id, preview } => {
                 if self.subject.id == Some(id) {

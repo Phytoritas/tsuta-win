@@ -261,16 +261,30 @@ impl App {
         }
     }
 
-    /// Forgets thumbnails that were not shown for a while and asks for missing ones.
+    /// Keep a windowful of pixels, rather than a fixed number of pictures at any DPI.
     fn keep_thumbnails(&mut self) {
-        if self.thumbnails.len() > 3_000 {
-            let oldest = self.frame.saturating_sub(600);
+        use trellis_files::api::Thumbnail;
+        if self.wanted == self.asked_thumbnails {
+            return;
+        }
+        let room = (self.width * self.height * self.scale * self.scale * 4.0) as usize;
+        let bytes: usize = self
+            .thumbnails
+            .iter()
+            .map(|(key, (thumbnail, _))| {
+                let pixels = match thumbnail {
+                    Thumbnail::Picture(pic) | Thumbnail::Icon(pic) => pic.pixels.len(),
+                    Thumbnail::None => 0,
+                };
+                pixels + size_of_val(key) + key.path.as_os_str().len() + size_of_val(thumbnail)
+            })
+            .sum();
+        if bytes > room {
+            let oldest = self.frame.saturating_sub(1);
             self.thumbnails.retain(|_, (_, used)| *used >= oldest);
         }
-        if self.wanted != self.asked_thumbnails {
-            self.asked_thumbnails = self.wanted.clone();
-            self.engine.files.show_thumbnails(self.wanted.clone());
-        }
+        std::mem::swap(&mut self.asked_thumbnails, &mut self.wanted);
+        self.engine.files.show_thumbnails(self.asked_thumbnails.clone());
     }
 }
 
