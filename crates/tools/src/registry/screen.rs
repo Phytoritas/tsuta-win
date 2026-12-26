@@ -55,7 +55,7 @@ impl Editor {
             if self.stop.is_some() {
                 choices.push((CANCEL, tr("찾기 중지", "Stop search")));
             }
-            if let Some(command) = cx.menu(&choices) {
+            if let Some(command) = command_menu(cx, Window::Registry, choices) {
                 self.command(cx, command)?;
             }
             return Ok(());
@@ -77,7 +77,7 @@ impl Editor {
         if !self.undo.is_empty() {
             items.insert(0, (UNDO, tr("실행 취소", "Undo")));
         }
-        if let Some(id) = cx.menu(&items) {
+        if let Some(id) = command_menu(cx, Window::Registry, items) {
             self.command(cx, id)?;
         }
         Ok(())
@@ -417,16 +417,18 @@ impl Tool for Editor {
         } else {
             match &self.state {
                 State::Loading => tr("불러오는 중", "Loading").into(),
-                State::Values => format!("{} {}", self.values.len(), tr("개 값", "values")),
-                State::Searching => format!("{} · {count}", tr("레지스트리 전체에서 찾는 중", "Searching the registry")),
-                State::Stopped => format!("{} · {count}", tr("찾기를 멈췄어요", "Search stopped")),
+                State::Values => quantity(self.values.len(), "값", "value"),
+                State::Searching => format!(
+                    "{} · {}",
+                    tr("레지스트리 전체에서 찾는 중", "Searching the registry"),
+                    quantity(count, "결과", "result")
+                ),
+                State::Stopped => format!("{} · {}", tr("찾기를 멈췄어요", "Search stopped"), quantity(count, "결과", "result")),
                 State::Results(stats) => format!(
-                    "{count} {} · {} {} · {} {}",
-                    tr("개 결과", "results"),
-                    stats.keys,
-                    tr("개 키", "keys"),
-                    stats.denied,
-                    tr("개 읽기 실패", "unreadable")
+                    "{} · {} · {}",
+                    quantity(count, "결과", "result"),
+                    quantity(stats.keys, "키", "key"),
+                    quantity(stats.denied, "읽기 실패", "unreadable key")
                 ),
                 State::Saved => tr("저장했어요", "Saved").into(),
                 State::Error(e) => e.clone(),

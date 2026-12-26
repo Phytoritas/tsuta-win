@@ -137,7 +137,12 @@ impl Manager {
             self.load(cx);
             return Ok(());
         }
-        let Some((disk, index)) = self.selected() else { return Ok(()) };
+        let Some((disk, index)) = self.selected() else {
+            if id == MENU && command_menu(cx, Window::Disks, vec![(REFRESH, tr("새로 고침", "Refresh"))]) == Some(REFRESH) {
+                self.load(cx);
+            }
+            return Ok(());
+        };
         let part = index.map(|i| &disk.partitions[i]);
         let description = summary(disk, part);
         if id == MENU {
@@ -166,7 +171,7 @@ impl Manager {
                     entries.push((CREATE, tr("새 파티션", "New partition")));
                 }
             }
-            if let Some(choice) = cx.menu(&entries) {
+            if let Some(choice) = command_menu(cx, Window::Disks, entries) {
                 self.command(cx, choice)?;
             }
             return Ok(());
@@ -379,11 +384,9 @@ impl Tool for Manager {
                 tr("저장소를 읽는 중", "Reading storage")
             } else if self.info.is_empty() {
                 summary = format!(
-                    "{} {}    {} {}",
-                    tr("디스크", "Disks"),
-                    self.disks.len(),
-                    tr("파티션", "Partitions"),
-                    self.lines.len() - self.disks.len()
+                    "{}    {}",
+                    quantity(self.disks.len(), "디스크", "disk"),
+                    quantity(self.lines.len() - self.disks.len(), "파티션", "partition"),
                 );
                 &summary
             } else {

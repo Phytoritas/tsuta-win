@@ -203,7 +203,7 @@ impl Viewer {
                 if !self.source.file {
                     items.push((CLEAR, tr("백업 후 로그 지우기", "Back up and clear log")));
                 }
-                if let Some(choice) = cx.menu(&items) {
+                if let Some(choice) = command_menu(cx, Window::Events, items) {
                     self.command(cx, choice);
                 }
             }
