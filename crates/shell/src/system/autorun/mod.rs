@@ -1,6 +1,8 @@
-//! Only the Task Manager approval record is changed. A Run command or
-//! shortcut remains exactly where its installer put it.
+//! Switching an entry changes only its Task Manager approval record.
+//! The sign-in shell consumes eligible RunOnce values separately.
 mod packages;
+mod sign_in;
+pub(crate) use sign_in::start;
 mod watch;
 pub use watch::Watch;
 
@@ -168,11 +170,21 @@ fn executable(line: &str) -> Option<PathBuf> {
     let text = line.trim_start();
     let file = if let Some(quoted) = text.strip_prefix('"') {
         quoted.split_once('"')?.0
-    } else if let Some(end) = text
-        .as_bytes()
-        .windows(4)
-        .position(|w| w.eq_ignore_ascii_case(b".exe"))
-    {
+    } else if let Some(end) = text.as_bytes().windows(4).enumerate().find_map(|(at, w)| {
+        if !w.eq_ignore_ascii_case(b".exe")
+            || text
+                .as_bytes()
+                .get(at + 4)
+                .is_some_and(|ch| !ch.is_ascii_whitespace())
+        {
+            return None;
+        }
+        let prefix = &text[..at];
+        let first = prefix.split_whitespace().next().unwrap_or("");
+        // An executable named in a bare command's arguments isn't
+        // the command itself. Retain compatibility with unquoted paths.
+        (!prefix.contains('"') && (first == prefix || first.contains(['\\', '/']))).then_some(at)
+    }) {
         &text[..end + 4]
     } else {
         text.split_whitespace().next()?

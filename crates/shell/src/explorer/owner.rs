@@ -23,7 +23,7 @@ fn session(id: u32) -> Option<u32> {
     Some(session)
 }
 
-fn explorer() -> Option<PathBuf> {
+pub(crate) fn explorer() -> Option<PathBuf> {
     let mut directory = [0u16; 260];
     let length = unsafe { GetSystemWindowsDirectoryW(Some(&mut directory)) } as usize;
     if length == 0 || length >= directory.len() {

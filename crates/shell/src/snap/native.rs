@@ -79,7 +79,12 @@ impl Native {
                 if attempt != 0 {
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
-                if !standalone && !taskbar::watching(&home, process, started) {
+                // The desktop's own watcher is already armed. No Explorer
+                // taskbar was borrowed, so there is no taskbar.json.
+                if !standalone
+                    && !crate::desktop::active()
+                    && !taskbar::watching(&home, process, started)
+                {
                     return None;
                 }
                 taskbar::handover(&home).ok()
@@ -97,7 +102,7 @@ impl Native {
             owner: (process, started),
             original: read()?,
         };
-        if standalone {
+        if standalone && !crate::desktop::active() {
             // The shell example runs without a replacement bar.
             taskbar::watch(&home, process, started)?;
         }

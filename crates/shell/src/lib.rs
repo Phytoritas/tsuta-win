@@ -6,6 +6,7 @@ pub mod bars;
 pub mod counts;
 mod courier;
 pub mod desk_menu;
+pub mod desktop;
 pub mod desktops;
 mod errands;
 mod explorer;
@@ -48,6 +49,8 @@ pub enum Event {
     Start,
     Notifications,
     QuickSettings,
+    TaskView,
+    SystemMenu,
     Shortcut(Shortcut),
     /// The desktop number on the key, from one through nine.
     Desktop(u8),

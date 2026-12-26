@@ -1,6 +1,6 @@
 use super::Id;
 use crate::windows::{Process, process_of, top_windows};
-use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::Foundation::{LPARAM, WAIT_TIMEOUT, WPARAM};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, PostMessageW, WM_CLOSE};
@@ -65,16 +65,19 @@ fn checked(id: Id, force: bool) -> Option<Process> {
     if id.started == 0 || id.pid <= 4 {
         return None;
     }
-    let access = if force {
-        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE
-    } else {
-        PROCESS_QUERY_LIMITED_INFORMATION
-    };
+    let mut access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+    if force {
+        access |= PROCESS_TERMINATE;
+    }
     let process = Process(unsafe { OpenProcess(access, false, id.pid) }.ok()?);
     let path = process.path()?;
     let name = path.file_name()?.to_str()?;
-    let (started, ended, _) = process.times()?;
-    (ended == 0 && started == id.started && !protected(id.pid, &process, name)).then_some(process)
+    let (started, _, _) = process.times()?;
+    // GetProcessTimes leaves the exit time undefined while the process lives.
+    (started == id.started
+        && !protected(id.pid, &process, name)
+        && unsafe { WaitForSingleObject(process.0, 0) } == WAIT_TIMEOUT)
+        .then_some(process)
 }
 
 /// Reopen and check the entire selection before acting. Keep the handles until

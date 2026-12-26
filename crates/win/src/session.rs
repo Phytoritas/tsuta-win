@@ -88,6 +88,48 @@ pub fn power(state: &State) -> Menu {
     Menu { items }
 }
 
+/// Win+X uses the same names, icons and launch path as search.
+pub(crate) fn system_menu(state: &State) -> Menu {
+    use crate::screens::Screen;
+    use crate::state::Part;
+    use Action::{Page, Tool};
+    let actions = [
+        Page("appsfeatures"),
+        Page("powersleep"),
+        Tool("eventvwr.msc"),
+        Page("about"),
+        Tool("devmgmt.msc"),
+        Page("network-status"),
+        Tool("diskmgmt.msc"),
+        Tool("compmgmt.msc"),
+        Tool("wt.exe"),
+        Tool("Taskmgr.exe"),
+        Page(""),
+    ];
+    let mut items = Vec::new();
+    for action in actions {
+        if let Tool(tool) = action
+            && tool_path(tool).is_none()
+        {
+            continue;
+        }
+        if let Some(deed) = deeds::windows::for_action(action) {
+            let mut item = Item::new(deed.name(), Some(deed.icon), deed.command);
+            item.apart = action == Tool("Taskmgr.exe");
+            items.push(item);
+        }
+    }
+    if state.trellis.is_some() {
+        items.push(Item::new(words::open_trellis(), Some(Icon::FolderLine), Command::OpenTrellis));
+    }
+    items.push(Item::new(either("검색", "Search"), Some(Icon::Search), Command::Open(Screen::Sheet, Part::Search)));
+    items.push(Item::new(either("실행", "Run"), Some(Icon::Play), Command::Open(Screen::Sheet, Part::Run)));
+    items.push(
+        Item::new(either("종료 또는 로그아웃", "Shut down or sign out"), Some(Icon::Power), Command::Menu(power(state))).apart(),
+    );
+    Menu { items }
+}
+
 pub fn name(desktops: &Desktops, index: usize) -> String {
     if let Some(desktop) = desktops.order.get(index).filter(|one| !one.name.is_empty()) {
         return desktop.name.clone();

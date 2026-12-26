@@ -2,7 +2,7 @@
 mod look;
 mod owner;
 mod trellis;
-pub(super) use owner::{cabinet, taskbar, taskbars};
+pub(super) use owner::{cabinet, explorer, taskbar, taskbars};
 pub(super) use trellis::Trellis;
 
 use crate::WindowId;

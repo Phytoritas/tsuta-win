@@ -87,6 +87,7 @@ const NOTES: &str = "notes.json";
 /// The settings and notes on the disk. They are written by a thread of their own.
 pub struct Files {
     store: Store,
+    beside: Option<bool>,
 }
 
 impl Files {
@@ -97,7 +98,8 @@ impl Files {
         if let Some(language) = settings.language.as_deref().and_then(Language::from_code) {
             language.select();
         }
-        (Files { store }, settings, notes)
+        let beside = tsuta_shell::desktop::active().then_some(settings.instead);
+        (Files { store, beside }, settings, notes)
     }
 
     /// Sentences about files that could not be read.
@@ -113,7 +115,11 @@ impl Files {
     }
 
     pub fn keep_settings(&self, settings: &Settings) {
-        self.store.write(SETTINGS, settings.clone());
+        let mut saved = settings.clone();
+        if let Some(instead) = self.beside {
+            saved.instead = instead;
+        }
+        self.store.write(SETTINGS, saved);
     }
 
     pub fn keep_notes(&self, notes: &Notes) {

@@ -66,6 +66,7 @@ pub(crate) struct Visit {
     pub(super) groups: Vec<Group>,
     pub(super) app: usize,
     pub(super) revision: u32,
+    separate: bool,
     order: HashMap<WindowId, usize>,
 }
 
@@ -82,6 +83,11 @@ impl Visit {
         let mut visit = Self { session, monitor, origin, local, order, ..Default::default() };
         visit.update(apps);
         visit
+    }
+
+    pub fn ungroup(&mut self, apps: &[App]) {
+        self.separate = true;
+        self.update(apps);
     }
 
     pub fn start(&mut self, windows: bool, back: bool) {
@@ -106,6 +112,10 @@ impl Visit {
             for open in &mut windows {
                 open.active = false;
             }
+            if self.separate {
+                groups.extend(windows.into_iter().map(|open| Group { key: app.key.clone(), windows: vec![open], at: 0 }));
+                continue;
+            }
             windows.sort_by_key(|open| rank(open.id));
             let before = self.groups.iter().find(|group| group.key == app.key);
             let at = before.map_or(0, |group| {
@@ -116,7 +126,11 @@ impl Visit {
         }
         groups.sort_by_key(|group| rank(group.windows[0].id));
         let previous = self.group();
-        let keep = previous.and_then(|old| groups.iter().position(|group| group.key == old.key));
+        let keep = previous.and_then(|old| {
+            groups.iter().position(|group| {
+                if self.separate { group.windows[0].id == old.windows[old.at].id } else { group.key == old.key }
+            })
+        });
         self.app = keep.unwrap_or_else(|| self.app.min(groups.len().saturating_sub(1)));
         let changed = self.groups != groups;
         if changed {

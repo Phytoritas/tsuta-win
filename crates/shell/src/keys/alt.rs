@@ -157,8 +157,10 @@ pub(super) fn send_shortcut(shortcut: Shortcut) -> bool {
 /// Ask the shell between Alt down and Tab, outside the keyboard callback.
 pub(super) fn check() {
     let front = unsafe { GetForegroundWindow() };
-    let allowed = unsafe { SHQueryUserNotificationState() }
-        .is_ok_and(|state| state != QUNS_RUNNING_D3D_FULL_SCREEN);
+    let allowed = unsafe { SHQueryUserNotificationState() }.map_or_else(
+        |_| crate::desktop::active(),
+        |state| state != QUNS_RUNNING_D3D_FULL_SCREEN,
+    );
     CHECKED.set(allowed.then_some(front));
 }
 

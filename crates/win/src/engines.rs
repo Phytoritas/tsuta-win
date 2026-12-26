@@ -873,6 +873,8 @@ impl Engines {
                 }
             }
             Event::Shortcut(shortcut) => reply.commands.push(Command::Shortcut(shortcut)),
+            Event::TaskView => reply.commands.push(Command::Toggle(Screen::Tidy, Part::Usual)),
+            Event::SystemMenu => reply.commands.push(Command::Menu(crate::session::system_menu(state))),
             Event::Desktop(number) => {
                 let change = tsuta_shell::desktops::Action::Number(number.into());
                 reply.commands.push(Command::System(crate::session::Action::Desktop(change)));
@@ -944,13 +946,18 @@ impl Engines {
         let look = match (known, &icon.picture) {
             (Some(known), _) => known.look.clone(),
             (None, Some(picture)) => Look::Picture(shared(picture)),
+            (None, None) if icon.key.as_deref() == Some(tray::REMOVAL) => Look::Icon(Icon::Eject),
             (None, None) => Look::Icon(Icon::App),
         };
         TrayIcon {
             id: icon.id.clone(),
             key: icon.key.clone(),
             promoted: icon.promoted,
-            name: icon.name.clone(),
+            name: if icon.name.is_empty() && icon.key.as_deref() == Some(tray::REMOVAL) {
+                words::either("안전하게 제거", "Safely remove hardware").into()
+            } else {
+                icon.name.clone()
+            },
             look,
             plain: icon.plain,
             calls: false,
@@ -1698,6 +1705,7 @@ impl Engine for Engines {
             }
             Command::Instead(on) => {
                 if let Some(bars) = self.shell.bars() {
+                    let on = on || tsuta_shell::desktop::active();
                     let mode = if on { Mode::Instead } else { Mode::Beside };
                     bars.set_mode(mode);
                     if on {
@@ -1967,6 +1975,7 @@ impl Engine for Engines {
     }
 
     fn session_ends(&mut self, state: &State) {
+        tsuta_shell::desktop::session_ends();
         // The next session begins with the bar again. Giving the colours back in between would only flash.
         self.colours.stay = state.starts == Some(true);
     }

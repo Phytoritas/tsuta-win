@@ -45,6 +45,24 @@ fn z_order_not_pin_order_and_only_windows_on_this_desktop() {
 }
 
 #[test]
+fn without_explorer_ungrouped_alt_tab_keeps_each_window_in_front_to_back_order() {
+    let mut apps = vec![app("notes", &[1, 2, 3]), app("browser", &[4])];
+    let order = [2, 1, 4, 3].map(WindowId);
+    let mut visit = Visit::new(7, 1, false, Some(WindowId(2)), &order, &apps);
+    visit.ungroup(&apps);
+    assert_eq!(visit.groups.len(), 4);
+    visit.start(false, false);
+    assert_eq!(chosen(&visit), 1);
+    assert!(!visit.update(&apps));
+    assert_eq!(chosen(&visit), 1);
+    apps[0].windows.remove(0);
+    visit.update(&apps);
+    assert_eq!(chosen(&visit), 4);
+    visit.program(true);
+    assert_eq!(chosen(&visit), 2);
+}
+
+#[test]
 fn short_grave_and_shift_tab_start_from_the_front_not_the_first_pin() {
     let apps = vec![app("a", &[1, 2, 3]), app("b", &[4, 5]), app("c", &[6])];
     let order = [6, 1, 3, 5, 4, 2].map(WindowId);
