@@ -323,15 +323,17 @@ impl Host {
         let code = VIRTUAL_KEY(message.wParam.0 as u16);
         let digit = matches!(code.0, 0x31..=0x39 | 0x61..=0x69) && mods == Mods::default();
         let key = glass::key_of(code, mods);
-        if key.is_none() && !digit {
+        let letter = matches!(code.0, 0x30..=0x39 | 0x41..=0x5a) && !mods.ctrl && !mods.alt;
+        if key.is_none() && !digit && !letter {
             return false;
         }
         let mut program = self.program.borrow_mut();
         let Some(pane) = program.panes.iter().find(|pane| pane.frame.window == message.hwnd) else { return false };
         let key = match key {
             Some(key) => key,
+            None if letter && pane.shown.screen == Some(Screen::Desktop) => Key::Letter(code.0 as u8 as char),
             // Holding the layout number must never also pick a zone.
-            None if pane.shown.screen == Some(Screen::Snap) => {
+            None if digit && pane.shown.screen == Some(Screen::Snap) => {
                 if message.lParam.0 & (1 << 30) != 0 {
                     return true;
                 }

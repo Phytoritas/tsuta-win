@@ -107,6 +107,10 @@ impl State {
                 self.settings.snap = *on;
                 return Some(What::Settings);
             }
+            Command::UseDesktopMenu(on) => {
+                self.settings.desktop_menu = *on;
+                return Some(What::Settings);
+            }
             Command::SwitchThisMonitor(on) => {
                 self.settings.switch_this_monitor = *on;
                 return Some(What::Settings);

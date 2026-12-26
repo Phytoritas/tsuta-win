@@ -323,6 +323,7 @@ pub struct State {
     pub day: Days,
     /// What the menu, the message at the lower edge and the preview show.
     pub menu: Menu,
+    pub(crate) desktop: Option<Arc<tsuta_shell::desk_menu::Menu>>,
     pub notice: String,
     pub hint: Option<Hint>,
     /// The pointer is over the preview, so it stays.
@@ -407,6 +408,7 @@ impl State {
             desks: Vec::new(),
             day: Days::default(),
             menu: Menu::default(),
+            desktop: None,
             notice: String::new(),
             hint: None,
             hint_held: false,
@@ -522,6 +524,11 @@ pub enum Command {
     CloseAll,
     /// Opens a menu at the place that was pressed.
     Menu(Menu),
+    DesktopMenu(Box<tsuta_shell::desk_menu::Menu>),
+    DesktopAction(tsuta_shell::desk_menu::Action),
+    DesktopChoice(Arc<trellis_actions::desktop::Menu>, u32, (i32, i32)),
+    DesktopVerb(Box<trellis_actions::desktop::Request>, &'static str),
+    TerminalHere(PathBuf),
     /// Shows the windows of a program or a few words beside the bar. None takes it away, unless it is held.
     Hint(Option<Hint>),
     HoldHint,
@@ -739,6 +746,7 @@ pub enum Command {
     NotificationShortcuts(bool),
     GroupAltTab(bool),
     Snap(bool),
+    UseDesktopMenu(bool),
     SnapChanged(Box<tsuta_shell::snap::SnapChange>),
     SnapPane(Option<Pixels>, Vec<tsuta_shell::snap::Hit>),
     SnapTo {

@@ -121,6 +121,7 @@ enum News {
     Task(tasks::Update),
     ClipForDrawer(Option<clipboard::Clip>),
     ShowPath(PathBuf),
+    DesktopFolder(PathBuf),
     NotStarted,
     NotOpened,
     AppFailed(crate::apps::Failure),
@@ -690,9 +691,10 @@ impl Engines {
 
     // News.
 
-    fn follow_snap(&mut self, state: &State) {
+    fn follow_replacement(&mut self, state: &State) {
         if personal::allowed(self.keeps_room && self.keys) && self.shell.bars().is_some() {
             self.shell.use_snap(state.settings.instead && state.settings.snap);
+            self.shell.use_desk_menu(state.settings.instead && state.settings.desktop_menu);
         }
     }
 
@@ -843,6 +845,11 @@ impl Engines {
                 reply.change(What::Desks);
             }
             Event::Switch(signal) => reply.commands.push(Command::Switch(signal)),
+            Event::DeskMenu(menu) => {
+                if self.shell.desk_menu().is_some() {
+                    reply.commands.push(Command::DesktopMenu(Box::new(menu)));
+                }
+            }
             Event::Snap(change) => {
                 use tsuta_shell::snap::SnapChange;
                 // A fullscreen or elevated window may have taken over while the message waited.
@@ -877,7 +884,7 @@ impl Engines {
                 reply.say(words::taskbar_stays());
             }
             Event::Bars(BarChange::Ready) => {
-                self.follow_snap(state);
+                self.follow_replacement(state);
                 if state.settings.instead {
                     self.shell.start(Service::Tray);
                 }
@@ -905,6 +912,12 @@ impl Engines {
                 self.shell.use_snap(false);
                 reply.change(What::Settings);
                 reply.say(words::either("지금은 화면 분할을 사용할 수 없어요", "Screen splitting is unavailable right now."));
+            }
+            Event::Refused { service: Service::DeskMenu, .. } => {
+                state.settings.desktop_menu = false;
+                self.shell.use_desk_menu(false);
+                reply.change(What::Settings);
+                reply.say(words::either("지금은 Windows의 바탕 화면 메뉴를 사용해요", "Using the Windows desktop menu for now."));
             }
             Event::Refused { .. } => {}
         }
@@ -1187,6 +1200,11 @@ impl Engines {
                 clipboard::Paste::Failed => reply.say(words::copy_failed()),
             },
             News::ShowPath(path) => self.show_path(path),
+            News::DesktopFolder(path) => {
+                if let Some(desktop) = self.shell.desk_menu() {
+                    desktop.act(tsuta_shell::desk_menu::Action::Rename(path));
+                }
+            }
             News::NotStarted => reply.say(words::not_started()),
             News::NotOpened => reply.say(words::not_opened()),
             News::AppFailed(reason) => reply.say(reason.words()),
@@ -1586,10 +1604,60 @@ impl Engine for Engines {
                         self.shell.start(Service::Tray);
                     }
                     self.shell.use_start(mode);
-                    self.follow_snap(state);
+                    self.follow_replacement(state);
                 }
             }
-            Command::Snap(_) => self.follow_snap(state),
+            Command::Snap(_) | Command::UseDesktopMenu(_) => self.follow_replacement(state),
+            Command::DesktopAction(action) => {
+                if let Some(desktop) = self.shell.desk_menu() {
+                    desktop.act(action);
+                }
+            }
+            Command::DesktopChoice(menu, id, at) => {
+                if let Some(desktop) = self.shell.desk_menu()
+                    && !menu.invoke(id)
+                {
+                    desktop.act(tsuta_shell::desk_menu::Action::Windows(at));
+                }
+            }
+            Command::DesktopVerb(request, verb) => {
+                use trellis_actions::desktop;
+                let trellis = state.trellis.clone();
+                let post = self.post.clone();
+                self.run(move || {
+                    if verb == "newfolder" && request.paths.is_empty() {
+                        post.put(desktop::new_folder(&request.folder).map_or(News::NotSaved, News::DesktopFolder));
+                        return;
+                    }
+                    if verb == "properties"
+                        && let Some(exe) = trellis
+                        && request.paths.iter().all(|p| p.is_absolute())
+                        && desktop::properties(&exe, &request.paths).is_ok()
+                    {
+                        return;
+                    }
+                    if desktop::invoke(&request, verb).is_err() {
+                        post.put(News::NotOpened);
+                    }
+                });
+            }
+            Command::TerminalHere(path) => {
+                let post = self.post.clone();
+                self.run(move || {
+                    let terminal = crate::session::tool_path("wt.exe");
+                    // Keep folder names out of Terminal's command list.
+                    if let Some(exe) = terminal
+                        && std::process::Command::new(exe).current_dir(&path).args(["-d", "."]).spawn().is_ok()
+                    {
+                        return;
+                    }
+                    if !crate::session::tool_path("cmd.exe")
+                        .is_some_and(|exe| std::process::Command::new(exe).current_dir(path).spawn().is_ok())
+                    {
+                        post.put(News::NotOpened);
+                    }
+                });
+            }
             Command::SnapPane(bounds, hits) => {
                 if let Some(snap) = self.shell.snap() {
                     snap.pane(bounds, hits);

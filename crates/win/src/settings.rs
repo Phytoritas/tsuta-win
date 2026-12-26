@@ -43,6 +43,7 @@ pub struct Settings {
     pub notification_shortcuts: bool,
     pub group_alt_tab: bool,
     pub snap: bool,
+    pub desktop_menu: bool,
     pub switch_this_monitor: bool,
     /// The card of the first start was answered.
     pub welcomed: bool,
@@ -70,6 +71,7 @@ impl Default for Settings {
             notification_shortcuts: true,
             group_alt_tab: true,
             snap: true,
+            desktop_menu: true,
             switch_this_monitor: false,
             welcomed: false,
             scenery: None,
@@ -147,6 +149,7 @@ mod tests {
         settings.notification_shortcuts = false;
         settings.group_alt_tab = false;
         settings.snap = false;
+        settings.desktop_menu = false;
         settings.switch_this_monitor = true;
         settings.city = Some(crate::weather::CITIES[0].city());
         notes.add_todo("종이 두께 묻기", 42);
@@ -165,6 +168,7 @@ mod tests {
         assert!(short.notification_shortcuts);
         assert!(short.group_alt_tab && !short.switch_this_monitor);
         assert!(short.snap);
+        assert!(short.desktop_menu);
         assert_eq!((short.theme, short.gauges), (ThemeChoice::Dark, true));
         std::fs::remove_dir_all(&home).unwrap();
     }

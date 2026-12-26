@@ -47,6 +47,7 @@ Install both programs for your account without administrator rights. Windows Exp
 | Light and dark | Click the half-filled circle on the bar to switch the theme. The wallpaper pane has the same choice at the top and can follow Windows. |
 | Switch windows | Hold <kbd>Alt</kbd> and press <kbd>Tab</kbd>. The windows stand together by app, with live previews and the monitor each one is on. |
 | Split the screen | While Tsuta Win replaces the taskbar, hover over the maximize button or drag a window to the top of the screen. Pick a space, then choose another window from the live previews. Drag a shared edge to resize both windows. Right-click the leaf to turn off **Split the screen with Tsuta Win**. |
+| Desktop menu | While Tsuta Win replaces the taskbar, right-click the desktop or an icon for a menu in the same theme. Sort icons, create files or change the wallpaper. Hold <kbd>Shift</kbd> as you right-click to open the Windows menu. Right-click the leaf to turn off **Use Tsuta Win for the desktop menu**. |
 | Find in one line | Press <kbd>Alt</kbd>+<kbd>Space</kbd> to search for a file, launch an app, open a page of Windows Settings, calculate a result or add an appointment. |
 | App icons | Right-click an app on the bar for its recent files and its tasks. Drop a file on the icon to open it in that app. |
 | Pick up work | Save the current desk with a note and reopen its folders and windows later. An optional record helps you retrace the day. |
@@ -277,6 +278,7 @@ To send folders back to Windows Explorer, use <kbd>Win</kbd>+<kbd>R</kbd> to ope
 | Tidy windows | <kbd>Ctrl</kbd>+<kbd>←</kbd>, <kbd>Ctrl</kbd>+<kbd>→</kbd>, <kbd>Ctrl</kbd>+<kbd>Z</kbd> | Choose the main side or undo the layout |
 | Split the screen | <kbd>Win</kbd>+<kbd>Z</kbd>, then two numbers | Choose a layout, then a space. You can also use the arrow keys or <kbd>Tab</kbd> and press <kbd>Enter</kbd>. <kbd>Esc</kbd> leaves the remaining spaces empty. |
 | Split the screen | <kbd>Win</kbd> + arrow keys | Move a window to an edge, a corner or another monitor, maximize it, restore it or minimize it |
+| Desktop menu | Menu key or <kbd>Shift</kbd>+<kbd>F10</kbd> | Open the menu for the desktop or the selected icons. Move with the arrow keys and choose with <kbd>Enter</kbd>. <kbd>Esc</kbd> closes one list at a time. |
 | Drawer | <kbd>Ctrl</kbd>+<kbd>D</kbd>, <kbd>Alt</kbd>+<kbd>↑</kbd>, <kbd>Alt</kbd>+<kbd>↓</kbd>, <kbd>Delete</kbd> | Add the latest clip, reorder an item, remove it from the list |
 | Drawer list | <kbd>Enter</kbd>, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> | Collect in a folder, create a ZIP |
 | Moments | <kbd>Tab</kbd>, <kbd>Enter</kbd>, <kbd>Ctrl</kbd>+<kbd>C</kbd> | Move between actions, act, copy when offered |

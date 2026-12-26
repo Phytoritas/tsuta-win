@@ -2,6 +2,7 @@
 
 pub mod alerts;
 mod calendars;
+pub(crate) mod desktop;
 pub mod drawer;
 mod edge;
 pub mod find;
@@ -51,6 +52,7 @@ pub enum Screen {
     /// Small panels that belong to the bar.
     Preview,
     Menu,
+    Desktop,
     Volume,
     Tray,
     /// The background of the desktop.
@@ -60,7 +62,7 @@ pub enum Screen {
 }
 
 impl Screen {
-    pub const ALL: [Screen; 24] = [
+    pub const ALL: [Screen; 25] = [
         Screen::Sheet,
         Screen::Sound,
         Screen::Tidy,
@@ -81,6 +83,7 @@ impl Screen {
         Screen::Welcome,
         Screen::Preview,
         Screen::Menu,
+        Screen::Desktop,
         Screen::Volume,
         Screen::Tray,
         Screen::Walls,
@@ -109,6 +112,7 @@ impl Screen {
             Screen::Resume => Box::new(resume::Resume::default()),
             Screen::Preview => Box::new(preview::Preview::default()),
             Screen::Menu => Box::new(menu::Popup::default()),
+            Screen::Desktop => Box::new(desktop::Pane::default()),
             Screen::Volume => Box::new(volume::Display::default()),
             Screen::Tray => Box::new(tray::Tray::default()),
             Screen::Walls => Box::new(walls::Walls::default()),
@@ -139,6 +143,7 @@ impl Screen {
             Screen::Welcome => "welcome",
             Screen::Preview => "preview",
             Screen::Menu => "menu",
+            Screen::Desktop => "desktop",
             Screen::Volume => "volume",
             Screen::Tray => "tray",
             Screen::Walls => "walls",

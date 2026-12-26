@@ -11,6 +11,7 @@
 //!     screen=load [part=cpu|ram|gpu|startup] [with=empty|crowded]
 //!     screen=snap [with=top|lit|keys|drag] or screen=plate
 //!     screen=picker [with=many|one|long|quarter] [size=900x1600]
+//!     screen=desktop [with=folder|file|program|bin|corner|keyboard] key:home key:right
 //!     with=split split:move,x,y split:top split:drag split:drop split:picker split:pick,x,y split:edge,x
 //!     A move, drop, pick or change of edge takes the length of the next film step.
 //!     open:sheet,notes toggle:sheet close:sheet theme:dark time:864 run:word,excel say:text share:on
@@ -168,6 +169,7 @@ fn main() -> Result<()> {
     }
     let at_bottom = option("edge") == Some("bottom");
     let initial = screen.map(|screen| match screen {
+        Screen::Desktop => demo::desktop(&mut state, option("with").unwrap_or(""), size),
         Screen::Snap | Screen::SnapPlate | Screen::SnapPicker => {
             demo.split(&mut state, screen, option("with").unwrap_or(""), size, scale, at_bottom)
         }

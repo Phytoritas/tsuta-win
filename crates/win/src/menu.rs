@@ -48,10 +48,10 @@ impl Item {
     }
 }
 
-const ROW: f32 = 30.0;
-const APART: f32 = 9.0;
-const EDGE: f32 = 6.0;
-const SIGN: f32 = 16.0;
+pub(crate) const ROW: f32 = 30.0;
+pub(crate) const APART: f32 = 9.0;
+pub(crate) const EDGE: f32 = 6.0;
+pub(crate) const SIGN: f32 = 16.0;
 
 #[derive(Default)]
 pub struct Popup {

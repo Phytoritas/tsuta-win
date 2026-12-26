@@ -19,7 +19,7 @@ use tsuta_win::settings;
 /// administrator, and the program calls itself with them when the user has chosen a colour for folders.
 fn main() -> ExitCode {
     // The same program also reads foreign documents, looks up icons and brings the taskbar back, each in a process of its own.
-    if trellis_files::serve_pages() || serve_looks() || watch_taskbar_if_asked() {
+    if trellis_actions::desktop::serve() || trellis_files::serve_pages() || serve_looks() || watch_taskbar_if_asked() {
         return ExitCode::SUCCESS;
     }
     let given: Vec<String> = std::env::args().skip(1).collect();

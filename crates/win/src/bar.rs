@@ -1385,6 +1385,8 @@ pub fn own_menu(state: &State) -> Menu {
             items.push(Entry::new(words::group_alt_tab(), None, Command::GroupAltTab(!grouped)).ticked(grouped));
             let snap = state.settings.snap;
             items.push(Entry::new(words::snap(), None, Command::Snap(!snap)).ticked(snap));
+            let desktop = state.settings.desktop_menu;
+            items.push(Entry::new(words::desktop_menu(), None, Command::UseDesktopMenu(!desktop)).ticked(desktop));
         }
         items.push(Entry::new(words::wallpaper(), None, Command::Wallpaper(!wallpaper)).ticked(wallpaper));
     }
@@ -1533,6 +1535,7 @@ mod tests {
         let mut state = demo::state(false);
         state.settings.instead = false;
         assert!(!own_menu(&state).items.iter().any(|item| item.text == words::snap()));
+        assert!(!own_menu(&state).items.iter().any(|item| item.text == words::desktop_menu()));
         state.settings.instead = true;
         for on in [true, false] {
             let items = own_menu(&state).items;
@@ -1541,6 +1544,10 @@ mod tests {
             assert_eq!((item.text.as_str(), item.ticked), (words::snap(), on));
             assert!(matches!(item.command, Some(Command::Snap(next)) if next != on));
             state.apply(item.command.as_ref().unwrap());
+            let menu = &items[i + 2];
+            assert_eq!((menu.text.as_str(), menu.ticked), (words::desktop_menu(), on));
+            assert!(matches!(menu.command, Some(Command::UseDesktopMenu(next)) if next != on));
+            state.apply(menu.command.as_ref().unwrap());
         }
     }
 

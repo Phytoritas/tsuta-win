@@ -254,8 +254,15 @@ impl<F: Frames> Program<F> {
             let site = self.sites.iter().find(|site| site.room.monitor == pane.shown.room.monitor).copied();
             let old = before.iter().find(|site| site.room.monitor == pane.shown.room.monitor);
             match (site, old) {
-                // The user can split a screen even with its secondary bar turned off.
+                // These panes also open on a screen whose secondary bar is turned off.
                 (None, None) if pane.is_open() && pane.shown.screen.is_some_and(Screen::splitting) => self.panes.push(pane),
+                (None, None)
+                    if pane.is_open()
+                        && pane.shown.screen == Some(Screen::Desktop)
+                        && self.state.tidying.monitors.iter().any(|m| m.handle == pane.shown.room.monitor) =>
+                {
+                    self.panes.push(pane)
+                }
                 (Some(site), Some(old)) if site == *old => self.panes.push(pane),
                 (Some(site), Some(old)) if site.slim == old.slim && pane.is_seen() => self.follow(pane, site),
                 _ => self.drop_pane(pane),
@@ -395,7 +402,20 @@ impl<F: Frames> Program<F> {
                 place = index;
             }
         }
-        let site = if screen.splitting() {
+        let site = if screen == Screen::Desktop {
+            self.state.desktop.as_ref().and_then(|menu| {
+                let point = Pixels::new(menu.at.0, menu.at.1, 1, 1);
+                self.sites
+                    .iter()
+                    .find(|site| site.pixels(site.room.screen).contains(&point))
+                    .copied()
+                    .or_else(|| {
+                        let monitor = self.state.tidying.monitors.iter().find(|m| m.area.contains(&point))?;
+                        self.switch_site(monitor.handle)
+                    })
+                    .filter(|site| !site.covered)
+            })
+        } else if screen.splitting() {
             self.state.split.as_ref().and_then(|split| self.switch_site(split.monitor.handle)).filter(|site| !site.covered)
         } else if screen == Screen::Switcher
             && let Some(visit) = &self.state.switches.visit
@@ -410,7 +430,16 @@ impl<F: Frames> Program<F> {
             self.state.moments.defer();
             return;
         }
-        let room = Room { anchor: origin.and_then(|origin| origin.anchor), ..site.room };
+        let anchor = if screen == Screen::Desktop {
+            self.state.desktop.as_ref().map(|menu| {
+                let x = (menu.at.0 - site.corner.0) as f32 / site.scale;
+                let y = (menu.at.1 - site.corner.1) as f32 / site.scale;
+                Rect::new(x, y, 0.0, 0.0)
+            })
+        } else {
+            origin.and_then(|origin| origin.anchor)
+        };
+        let room = Room { anchor, ..site.room };
         let known = self.panes.iter().position(|pane| pane.shown.screen == Some(screen));
         let index = match known {
             // A window stays on the monitor it was made for.
@@ -504,6 +533,9 @@ impl<F: Frames> Program<F> {
         if pane.shown.screen == Some(Screen::Preview) {
             (self.state.hint, self.state.hint_held) = (None, false);
         }
+        if pane.shown.screen == Some(Screen::Desktop) {
+            self.state.desktop = None;
+        }
         if matches!(pane.shown.screen, Some(Screen::Snap | Screen::SnapPicker))
             && self.state.split.as_ref().is_some_and(|split| !split.dragging())
         {
@@ -539,6 +571,9 @@ impl<F: Frames> Program<F> {
     fn last_words(&mut self, pane: &mut Pane<F::Frame>) {
         if pane.is_open() {
             pane.shown.ask(&self.state, &mut self.canvas, |panel, cx| panel.closing(cx));
+            if pane.shown.screen == Some(Screen::Desktop) {
+                self.state.desktop = None;
+            }
             let orders = std::mem::take(&mut pane.shown.orders);
             self.queue.extend(orders.commands.into_iter().map(|command| (command, None)));
         }
@@ -626,6 +661,7 @@ impl<F: Frames> Program<F> {
                     Screen::Moments,
                     Screen::Preview,
                     Screen::Menu,
+                    Screen::Desktop,
                     Screen::Volume,
                     Screen::Notice,
                     Screen::Switcher,
@@ -670,6 +706,17 @@ impl<F: Frames> Program<F> {
         match command {
             Command::Switch(signal) => self.switch(signal),
             Command::SnapChanged(change) => self.snap(*change),
+            Command::DesktopMenu(menu) => {
+                if !self.locked && !self.trouble && self.state.settings.instead && self.state.settings.desktop_menu {
+                    self.close(Screen::Desktop);
+                    self.close(Screen::Preview);
+                    self.state.desktop = Some(std::sync::Arc::from(menu));
+                    self.open(Screen::Desktop, Part::Usual, None);
+                    if !self.state.is_open(Screen::Desktop) {
+                        self.state.desktop = None;
+                    }
+                }
+            }
             Command::Shortcut(shortcut) => self.shortcut(shortcut),
             Command::Open(screen, part) => self.open(screen, part, origin),
             Command::Toggle(screen, part) => {
@@ -700,7 +747,10 @@ impl<F: Frames> Program<F> {
                 }
             }
             Command::Hint(ref hint) => {
-                let busy = self.panes.iter().any(|pane| pane.is_open() && pane.shown.screen == Some(Screen::Menu));
+                let busy = self
+                    .panes
+                    .iter()
+                    .any(|pane| pane.is_open() && matches!(pane.shown.screen, Some(Screen::Menu | Screen::Desktop)));
                 let known = self.state.hint == *hint;
                 match hint {
                     Some(_) if busy || known => {}
@@ -805,6 +855,9 @@ impl<F: Frames> Program<F> {
     fn tell(&mut self, what: What) {
         if what == What::Settings && !(self.state.settings.instead && self.state.settings.snap) {
             self.stop_splitting();
+        }
+        if what == What::Settings && !(self.state.settings.instead && self.state.settings.desktop_menu) {
+            self.close(Screen::Desktop);
         }
         if matches!(what, What::Windows | What::Settings) {
             self.allow_switching();
@@ -1087,7 +1140,8 @@ impl<F: Frames> Program<F> {
     }
 
     pub fn waits_to_paint(&self, pane: &Pane<F::Frame>) -> bool {
-        let own_monitor = matches!(pane.shown.screen, Some(Screen::Switcher | Screen::Snap | Screen::SnapPicker));
+        let own_monitor =
+            matches!(pane.shown.screen, Some(Screen::Switcher | Screen::Snap | Screen::SnapPicker | Screen::Desktop));
         pane.is_seen() && pane.paint.is_some() && (self.is_looked_at() || own_monitor)
     }
 

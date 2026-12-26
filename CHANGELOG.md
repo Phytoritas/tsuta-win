@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2
+
+### New
+
+- While Tsuta Win replaces the taskbar, the right-click menus of the desktop and its icons follow the light or dark theme. Open the menu with the Menu key or Shift+F10, too. Shift+right-click opens the Windows menu. The menu of the leaf turns this off.
+
 ## 0.2.1
 
 ### New

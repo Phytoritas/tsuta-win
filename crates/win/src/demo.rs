@@ -951,6 +951,43 @@ fn app_of(name: &str) -> &'static str {
     }
 }
 
+/// A right click on the background, a folder, or a desktop icon.
+pub fn desktop(state: &mut State, which: &str, size: (u32, u32)) -> Command {
+    use tsuta_shell::desk_menu::{Item, Menu, Size, Sort, View};
+    let folder = PathBuf::from(r"C:\Desktop");
+    let items = match which {
+        "folder" => vec![Item { path: folder.join("Photos"), folder: true, virtual_item: false }],
+        "file" => vec![Item { path: folder.join("Sea.jpg"), folder: false, virtual_item: false }],
+        "program" => vec![Item { path: folder.join("Notes.exe"), folder: false, virtual_item: false }],
+        "bin" => vec![Item { path: "::RecycleBin".into(), folder: true, virtual_item: true }],
+        _ => Vec::new(),
+    };
+    let at = if which == "corner" { (size.0 as i32 - 8, size.1 as i32 - 8) } else { (size.0 as i32 / 3, size.1 as i32 / 5) };
+    let view = View { size: Size::Medium, sort: Sort::Name, descending: false, auto_arrange: false, align: true, icons: true };
+    state.settings.instead = true;
+    Command::DesktopMenu(Box::new(Menu { at, keyboard: which == "keyboard", folder, items, view }))
+}
+
+pub(crate) fn desktop_entries(menu: &tsuta_shell::desk_menu::Menu) -> Vec<trellis_actions::desktop::Entry> {
+    use trellis_actions::desktop::Entry;
+    let entry =
+        |id, verb: &str, text: &str| Entry { id, text: text.into(), verb: verb.into(), enabled: true, ..Entry::default() };
+    if menu.items.iter().any(|item| item.virtual_item) {
+        return vec![entry(1, "empty", either("휴지통 비우기", "Empty Recycle Bin"))];
+    }
+    let mut entries = vec![entry(1, "paste", ""), entry(2, "archive", either("ZIP 파일로 압축", "Compress to ZIP file"))];
+    if menu.items.is_empty() {
+        let children = vec![
+            entry(4, "text", either("텍스트 문서", "Text document")),
+            entry(5, "image", either("비트맵 이미지", "Bitmap image")),
+            entry(6, "zip", either("압축 폴더", "Compressed folder")),
+        ];
+        entries.push(Entry { children, ..entry(3, "new", "") });
+        entries.push(entry(7, "undo", either("이름 바꾸기 실행 취소", "Undo rename")));
+    }
+    entries
+}
+
 /// Answers like the real engines, from the content of the pictures alone.
 pub struct Demo {
     /// Where the icons and photos of the drafts lie. Without it there are none.
