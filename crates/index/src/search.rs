@@ -128,13 +128,19 @@ struct Part {
     kinds: u32,
     /// Consecutive candidates are usually siblings.
     previous_folder: Option<(u32, u16)>,
+    previous_above: Option<(u32, u16)>,
 }
 
 impl Part {
     #[inline]
-    fn add(&mut self, limit: usize, key: Key, kind: u8) {
+    fn count(&mut self, kind: u8) {
         self.total += 1;
         self.kinds |= 1 << kind;
+    }
+
+    #[inline]
+    fn add(&mut self, limit: usize, key: Key, kind: u8) {
+        self.count(kind);
         if self.best.len() < limit {
             self.best.push(Reverse(key));
         } else if let Some(mut worst) = self.best.peek_mut()
@@ -164,6 +170,8 @@ pub(crate) struct Search {
     now: u32,
     version: Option<usize>,
     previous: VecDeque<Previous>,
+    /// A run of longer queries need not evict the first keystrokes.
+    initials: VecDeque<Previous>,
     folders: Mutex<VecDeque<(String, Option<String>)>>,
     /// What each folder holds of the question, before following parents.
     carried: Vec<u16>,
@@ -186,6 +194,7 @@ impl Search {
     pub fn on_version(&mut self, version: usize) {
         if self.version != Some(version) {
             self.previous.clear();
+            self.initials.clear();
             self.folders
                 .get_mut()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -208,7 +217,13 @@ impl Search {
             self.crew = Some(Crew::new(cores.saturating_sub(1)));
         }
         self.prepare(question, now);
-        if let Some(previous) = self.previous.iter().rev().find(|past| {
+        let initial = matches!(&question.words[..], [word] if word.chars().count() == 1);
+        let history = if initial {
+            &self.initials
+        } else {
+            &self.previous
+        };
+        if let Some(previous) = history.iter().rev().find(|past| {
             (past.from..past.until).contains(&self.now)
                 && past.near == near
                 && past.question == *question
@@ -267,10 +282,15 @@ impl Search {
                 .map(|&(id, _)| freshness(self.now, index.time[id as usize]).1)
                 .min()
                 .unwrap_or(u32::MAX);
-            if self.previous.len() == 128 {
-                self.previous.pop_front();
+            let history = if initial {
+                &mut self.initials
+            } else {
+                &mut self.previous
+            };
+            if history.len() == 128 {
+                history.pop_front();
             }
-            self.previous.push_back(Previous {
+            history.push_back(Previous {
                 question: question.clone(),
                 near,
                 from: self.now,
@@ -417,17 +437,26 @@ impl Search {
         if self.reference {
             return self.carried[parent as usize];
         }
-        let mut id = parent;
-        let mut holds = 0;
-        while id != NONE {
-            if let Some((previous, known)) = part.previous_folder
-                && previous == id
-            {
-                holds |= known;
-                break;
+        if let Some((previous, known)) = part.previous_folder
+            && previous == parent
+        {
+            return known;
+        }
+        let above = index.parent[parent as usize];
+        let mut holds = self.carried[parent as usize];
+        if let Some((previous, known)) = part.previous_above
+            && previous == above
+        {
+            holds |= known;
+        } else {
+            let mut id = above;
+            let mut higher = 0;
+            while id != NONE {
+                higher |= self.carried[id as usize];
+                id = index.parent[id as usize];
             }
-            holds |= self.carried[id as usize];
-            id = index.parent[id as usize];
+            part.previous_above = Some((above, higher));
+            holds |= higher;
         }
         part.previous_folder = Some((parent, holds));
         holds
@@ -448,14 +477,27 @@ impl Search {
             && self.extra.is_empty()
         {
             let literal = word.literal();
+            let bound = word.inside_bound();
             index.candidates(range, &self.words, None, false, |id| {
                 let name = index.name(id);
+                let kind = index.kind_number(id);
+                // Most names for a single key match, but only names that
+                // can still win a place in the list need an exact score.
+                if let Some((key, ceiling)) = bound
+                    && part.best.len() == self.limit
+                    && name.away_from_start(key)
+                    && index.original(id)
+                    && let Some(Reverse((worst, _, _))) = part.best.peek()
+                    && self.weigh(index, id, kind, index.parent[id], 0, ceiling) < *worst
+                {
+                    part.count(kind);
+                    return;
+                }
                 let fit = match literal {
                     Some(key) => name.literal_score(key),
                     None => word.score(index.bits[id], name),
                 };
                 if fit != 0 {
-                    let kind = index.kind_number(id);
                     let points = self.weigh(index, id, kind, index.parent[id], 0, fit);
                     part.add(
                         self.limit,
@@ -818,6 +860,8 @@ mod tests {
         index.put_app(root, &["a", "알파", "app"], &wide("open"));
         let removed = index.put(root, &wide("deleted Apple"), false, 1, 1).0;
         index.remove(removed);
+        let renamed = index.put(root, &wide("apple ㅅㅈ"), false, 1, 1).0;
+        index.rename(renamed, &wide("orchid.txt"));
         let mut before = Search {
             reference: true,
             ..Search::default()

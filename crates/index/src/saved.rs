@@ -276,6 +276,28 @@ fn load_as(file: &Path, mapped: bool) -> Loaded {
     loaded
 }
 
+/// Read the names and check their bounds alongside the sequential check
+/// of the whole file. Neither one changes the mapped columns.
+fn valid(index: &Index, expected: u64) -> bool {
+    let matches = || {
+        columns(index)
+            .iter()
+            .fold(0, |sum, column| check(column, sum))
+            == expected
+    };
+    if index.len() < 100_000 {
+        return matches() && index.is_sound();
+    }
+    std::thread::scope(|scope| {
+        let helper = std::thread::Builder::new().spawn_scoped(scope, || index.is_sound());
+        let checked = matches();
+        match helper {
+            Ok(worker) => worker.join().unwrap_or(false) && checked,
+            Err(_) => checked && index.is_sound(),
+        }
+    })
+}
+
 fn read(file: &Path, mapped: bool, loaded: &mut Loaded) -> Option<()> {
     let mut file = File::open(file).ok()?;
     let size = file.metadata().ok()?.len();
@@ -284,27 +306,29 @@ fn read(file: &Path, mapped: bool, loaded: &mut Loaded) -> Option<()> {
     let mut place = Place { head, end: 0 };
     if place.head[..8] != MAGIC
         || !(3..=VERSION).contains(&(place.number(8) as u32))
+        || size > LARGEST
+        || place.number(16) > size
+        || place.number(24) > size / 4
         || place.number(40) != check(&place.head[..40], 0)
     {
         return None;
     }
     // The head passed its own check, so these lengths are small enough to be added up.
     place = Place::new(head);
-    if size < place.end || size > LARGEST {
+    if size < place.end {
         return None;
     }
-    let mut index = match mapped.then(|| map(&file, &place)).flatten() {
-        Some(index) => index,
-        None => copy(&mut file, &place)?,
-    };
-    let sum = columns(&index)
-        .iter()
-        .fold(0, |sum, column| check(column, sum));
     // The latest uses still have the same representation in the old file.
-    if place.number(8) as u32 == VERSION && sum == place.sum() && index.is_sound() {
-        index.read_roots();
-        loaded.index = Some(index);
-        loaded.place = Some(place);
+    if place.number(8) as u32 == VERSION {
+        let mut index = match mapped.then(|| map(&file, &place)).flatten() {
+            Some(index) => index,
+            None => copy(&mut file, &place)?,
+        };
+        if valid(&index, place.sum()) {
+            index.restore();
+            loaded.index = Some(index);
+            loaded.place = Some(place);
+        }
     }
     let mut rest = Vec::new();
     file.seek(SeekFrom::Start(place.end)).ok()?;

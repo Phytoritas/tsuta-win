@@ -14,6 +14,7 @@ pub(crate) const BLOCK: usize = 1024;
 const LANES: usize = BLOCK / 64;
 const ALIVE: usize = 0;
 const FOLDER: usize = 1;
+const ORIGINAL: usize = 2;
 pub(crate) const HIDDEN: usize = 18;
 pub(crate) const AWAY: usize = 19;
 const PAIRS: usize = 128;
@@ -26,7 +27,7 @@ pub(crate) fn size(count: usize) -> usize {
 
 // Upper case bytes stand for Korean initials. The ending of a syllable is
 // never an initial and is only tested through its pairs.
-fn single(key: u8) -> Option<usize> {
+pub(crate) fn single(key: u8) -> Option<usize> {
     match key {
         1..=14 => Some(2 + usize::from(key)),
         32..=126 => Some(usize::from(key)),
@@ -70,7 +71,7 @@ fn features(keys: &[u8], mut mark: impl FnMut(usize)) {
     }
 }
 
-pub(crate) fn enter(rows: &mut Column<u64>, id: usize, keys: &[u8], kind: Kind) {
+pub(crate) fn enter(rows: &mut Column<u64>, id: usize, keys: &[u8], kind: Kind, original: bool) {
     let base = id / BLOCK * STRIDE + id % BLOCK / 64;
     if rows.len() < size(id + 1) {
         // Keep an empty block on the stack small even on the helper threads.
@@ -84,6 +85,9 @@ pub(crate) fn enter(rows: &mut Column<u64>, id: usize, keys: &[u8], kind: Kind) 
         rows.set(at, rows[at] | bit);
     };
     mark(ALIVE);
+    if original && keys.len() <= usize::from(u16::MAX) {
+        mark(ORIGINAL);
+    }
     if kind == Kind::Folder {
         mark(FOLDER);
     }
@@ -95,7 +99,7 @@ pub(crate) fn leave(rows: &mut Column<u64>, id: usize) {
     let keep = !(1 << (id % 64));
     // A rename can leave the old keys as harmless false positives.
     // Touch only the first page rather than privatizing the whole block.
-    for row in [ALIVE, FOLDER, HIDDEN, AWAY] {
+    for row in [ALIVE, FOLDER, ORIGINAL, HIDDEN, AWAY] {
         let at = base + row * LANES;
         rows.set(at, rows[at] & keep);
     }
@@ -178,6 +182,14 @@ impl Need {
 }
 
 impl Index {
+    /// Single-key rows are exact until this name changes. Older snapshots
+    /// leave this bit clear and take the full comparison path.
+    #[inline]
+    pub fn original(&self, id: usize) -> bool {
+        let lane = id / BLOCK * STRIDE + ORIGINAL * LANES + id % BLOCK / 64;
+        self.rows[lane] & (1 << (id % 64)) != 0
+    }
+
     /// The caller takes whole blocks, except for the last one.
     pub fn candidates(
         &self,
