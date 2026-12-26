@@ -177,7 +177,7 @@ impl Finder {
         let shared = Arc::new(Shared {
             shelf: Shelf::new(Index::new()),
             commands,
-            signals: Arc::default(),
+            signals: Arc::new(Signals::for_file(file)),
             asked: Mutex::new(None),
             bell: Condvar::new(),
             newest: AtomicU64::new(0),

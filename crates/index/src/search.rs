@@ -445,12 +445,17 @@ impl Search {
             && self.kinds == ALL
             && self.time.is_none()
             && let [word] = &self.words[..]
-            && let Some(key) = word.literal()
+            && self.extra.is_empty()
         {
+            let literal = word.literal();
             index.candidates(range, &self.words, None, false, |id| {
-                let kind = index.kind_number(id);
-                let fit = index.name(id).literal_score(key);
+                let name = index.name(id);
+                let fit = match literal {
+                    Some(key) => name.literal_score(key),
+                    None => word.score(index.bits[id], name),
+                };
                 if fit != 0 {
+                    let kind = index.kind_number(id);
                     let points = self.weigh(index, id, kind, index.parent[id], 0, fit);
                     part.add(
                         self.limit,
@@ -620,6 +625,7 @@ impl Search {
         // 200 keeps the distance from pushing a weak match below zero.
         200 + fit + KINDS[usize::from(kind)] + fresh + near + used - far
     }
+
     /// The name of the folder that a word calls, whole or up to a gap in it.
     pub(crate) fn folder_called(
         &self,

@@ -460,6 +460,26 @@ fn write(path: impl AsRef<Path>) {
 }
 
 #[test]
+fn saving_inside_the_tree_does_not_index_the_save_itself() {
+    let dir = Folder::new("own");
+    let file = dir.path().join("dbmarker.bin");
+    // An unreadable old table is still the keeper's own file.
+    write(&file);
+    write(dir.path().join("keep").join("dbmarker.bin"));
+    for _ in 0..2 {
+        let watched = Watched::start(&file, dir.path());
+        watched.settled();
+        let found = watched.answer("dbmarker");
+        assert_eq!(found.total, 1);
+        assert!(found.hits[0].path.ends_with(r"keep\dbmarker.bin"));
+        watched.finder.save();
+        write(dir.path().join("ready.txt"));
+        watched.expect("ready.txt", 1);
+        assert_eq!(watched.answer("dbmarker").total, 1);
+    }
+}
+
+#[test]
 fn a_folder_search_uses_the_shared_index() {
     struct Shared(Root);
     impl Source for Shared {

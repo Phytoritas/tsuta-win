@@ -205,7 +205,11 @@ pub(crate) fn all(
 ) -> windows::core::Result<(Listing, Vec<Wide>)> {
     let mut listing = Listing::default();
     let mut below = Vec::new();
+    let saving = desk.signals.writes_in(path);
     read_handle(desk, folder, buffer, |seen| {
+        if saving && desk.signals.writes(&join(path, seen.name)) {
+            return;
+        }
         if seen.details.folder {
             let child = join(path, seen.name);
             if !plan.holds(&child) || plan.is_root(&child) {
@@ -329,7 +333,11 @@ pub(crate) fn list(
     let mut listing = Listing::default();
     let mut below = Vec::new();
     let mut marked = false;
+    let saving = desk.signals.writes_in(path);
     read_folder(desk, path, buffer, |seen| {
+        if saving && desk.signals.writes(&join(path, seen.name)) {
+            return;
+        }
         marked |= MARKS
             .iter()
             .any(|mark| seen.name.iter().copied().eq(mark.encode_utf16()));
