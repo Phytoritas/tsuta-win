@@ -73,7 +73,7 @@ pub(super) fn down() -> bool {
 }
 
 fn sizing(window: WindowId, at: (i32, i32)) -> bool {
-    (HTLEFT..=HTBOTTOMRIGHT).contains(&hit_test(window.handle(), at))
+    hit_test(window.handle(), at).is_some_and(|hit| (HTLEFT..=HTBOTTOMRIGHT).contains(&hit))
 }
 
 /// Windows can draw only an outline until the button goes up, and a window at its smallest size stands still. Any

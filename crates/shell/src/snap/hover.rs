@@ -1,4 +1,4 @@
-//! One hit test per rest. No hook or window queries while the pointer moves.
+//! One answer of the window per rest. No hook or window queries while the pointer moves.
 
 use super::{Engine, SnapChange, cursor, hit_test, inside, under};
 use crate::monitors::monitor_of;
@@ -14,18 +14,21 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 // The first observation follows the last movement by up to one 180 ms tick.
 const DWELL: Duration = Duration::from_millis(350);
 const GRACE: Duration = Duration::from_millis(175);
+/// A window that has just opened is too busy to answer or has no buttons yet. It is asked again for a few seconds.
+const TRIES: u8 = 20;
 
 #[derive(Default)]
 pub(super) struct Hover {
     at: Option<(i32, i32)>,
-    since: Option<Instant>,
+    due: Option<Instant>,
+    tries: u8,
     button: Option<Rect>,
     left: Option<Instant>,
 }
 
 impl Hover {
     pub fn dismiss(&mut self) -> bool {
-        self.since = None;
+        self.due = None;
         self.left = None;
         self.button.take().is_some()
     }
@@ -33,15 +36,18 @@ impl Hover {
     fn sample(&mut self, at: (i32, i32), now: Instant) -> bool {
         if self.at != Some(at) {
             self.at = Some(at);
-            self.since = Some(now);
-        } else if self
-            .since
-            .is_some_and(|since| now.duration_since(since) >= DWELL)
-        {
-            self.since = None;
+            self.due = Some(now + DWELL);
+            self.tries = TRIES;
+        } else if self.due.is_some_and(|due| now >= due) {
+            self.due = None;
             return true;
         }
         false
+    }
+
+    fn ask_again(&mut self, now: Instant) {
+        self.tries = self.tries.saturating_sub(1);
+        self.due = (self.tries > 0).then_some(now);
     }
 }
 
@@ -77,8 +83,12 @@ impl Engine {
         if self.hover.sample(at, now)
             && self.pane.is_none()
             && unsafe { GetAsyncKeyState(VK_LBUTTON.0.into()) } >= 0
-            && let Some((window, button, monitor)) = maximize_button(at)
+            && let Some(found) = maximize_button(at)
         {
+            let Ok((window, button, monitor)) = found else {
+                self.hover.ask_again(now);
+                return;
+            };
             self.hover.button = Some(button);
             self.tell(SnapChange::HoverMaximize {
                 window,
@@ -89,7 +99,9 @@ impl Engine {
     }
 }
 
-fn maximize_button((x, y): (i32, i32)) -> Option<(WindowId, Rect, Monitor)> {
+struct NotYet;
+
+fn maximize_button((x, y): (i32, i32)) -> Option<Result<(WindowId, Rect, Monitor), NotYet>> {
     let at = (x, y);
     let (part, window) = under(at);
     let whole = tidy::whole_window(window)?;
@@ -110,21 +122,23 @@ fn maximize_button((x, y): (i32, i32)) -> Option<(WindowId, Rect, Monitor)> {
         // The usual title bar. Windows answers with the narrower buttons of older versions, so only the
         // bounds of those on the screen tell which one lies under the pointer.
         let style = unsafe { GetWindowLongPtrW(window, GWL_STYLE) } as u32;
-        if style & WS_MAXIMIZEBOX.0 == 0
-            || ![HTMINBUTTON, HTMAXBUTTON, HTCLOSE].contains(&hit_test(window, at))
-        {
+        if style & WS_MAXIMIZEBOX.0 == 0 {
             return None;
         }
+        let buttons = [HTMINBUTTON, HTMAXBUTTON, HTCLOSE];
+        if !hit_test(window, at).is_some_and(|hit| buttons.contains(&hit)) {
+            return Some(Err(NotYet));
+        }
         middle_button(caption_buttons(window)?.moved(whole.left, whole.top), w)
-    } else if hit_test(part, at) == HTMAXBUTTON
-        || (part != window && hit_test(window, at) == HTMAXBUTTON)
-    {
-        // A title bar of its own, sometimes with the buttons in a child window. It need not tell their bounds.
-        Rect::new(x - w / 2, y - h / 2, w, h).kept_in(&whole)
     } else {
-        return None;
+        // A title bar of its own, sometimes with the buttons in a child window. It need not tell their bounds.
+        let maximize = |w| hit_test(w, at) == Some(HTMAXBUTTON);
+        if !maximize(part) && (part == window || !maximize(window)) {
+            return Some(Err(NotYet));
+        }
+        Rect::new(x - w / 2, y - h / 2, w, h).kept_in(&whole)
     };
-    inside(button, (x, y)).then(|| (window.into(), button, monitor))
+    inside(button, (x, y)).then(|| Ok((window.into(), button, monitor)))
 }
 
 /// All three together, from the corner of the window.
@@ -160,4 +174,22 @@ fn the_pointer_must_rest_and_is_only_tested_once() {
     assert!(hover.sample((11, 20), at(540)));
     assert!(!hover.sample((11, 20), at(720)));
     assert!(!hover.sample((11, 20), at(10_000)));
+}
+
+#[test]
+fn a_window_that_still_opens_is_asked_again_for_a_while() {
+    let mut hover = Hover::default();
+    let start = Instant::now();
+    let at = |millis| start + Duration::from_millis(millis);
+    assert!(!hover.sample((10, 20), start));
+    let mut asked = 0;
+    for tick in 1..100 {
+        if hover.sample((10, 20), at(tick * 180)) {
+            asked += 1;
+            hover.ask_again(at(tick * 180));
+        }
+    }
+    assert_eq!(asked, TRIES as usize);
+    assert!(!hover.sample((12, 20), at(20_000)));
+    assert!(hover.sample((12, 20), at(20_360)));
 }

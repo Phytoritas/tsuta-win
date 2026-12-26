@@ -171,14 +171,14 @@ fn under((x, y): (i32, i32)) -> (HWND, HWND) {
     (part, unsafe { GetAncestor(part, GA_ROOT) })
 }
 
-/// Nowhere when the program does not answer soon.
-fn hit_test(window: HWND, (x, y): (i32, i32)) -> u32 {
+/// Nothing when the program is too busy to answer soon.
+fn hit_test(window: HWND, (x, y): (i32, i32)) -> Option<u32> {
     let mut hit = 0;
     let at = (x as u16 as isize) | ((y as u16 as isize) << 16);
     let how = SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT;
     let (w, l) = (WPARAM(0), LPARAM(at));
     let done = unsafe { SendMessageTimeoutW(window, WM_NCHITTEST, w, l, how, 30, Some(&mut hit)) };
-    if done.0 != 0 { hit as u32 } else { HTNOWHERE }
+    (done.0 != 0).then_some(hit as u32)
 }
 
 struct Engine {

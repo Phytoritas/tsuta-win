@@ -16,6 +16,8 @@ pub(super) struct Pull {
     at: (i32, i32),
     down: bool,
     over: Option<WindowId>,
+    /// Where the button went down, until the window has told whether that is its title.
+    pressed: Option<(i32, i32)>,
     held: Option<(i32, i32)>,
     often: bool,
 }
@@ -32,6 +34,7 @@ impl Engine {
         let down = drag::down();
         let first = !std::mem::replace(&mut pull.down, down) && down;
         if !down {
+            pull.pressed = None;
             pull.held = None;
         }
         if first || (!down && before != at) {
@@ -39,9 +42,16 @@ impl Engine {
         }
         if first {
             // The last look with the button still up was hardly anywhere else.
-            pull.held = pull.over.filter(|w| on_title(*w, before)).map(|_| before);
+            pull.pressed = Some(before);
         }
-        let often = pull.over.is_some() && (before != at || pull.held.is_some());
+        if let (Some(window), Some(pressed)) = (pull.over, pull.pressed)
+            && let Some(title) = on_title(window, pressed)
+        {
+            pull.pressed = None;
+            pull.held = title.then_some(pressed);
+        }
+        let often =
+            pull.over.is_some() && (before != at || pull.pressed.is_some() || pull.held.is_some());
         if std::mem::replace(&mut pull.often, often) != often {
             self.look_again(often);
         }
@@ -65,7 +75,8 @@ fn near_top(at: (i32, i32)) -> Option<WindowId> {
     near.then(|| window.into())
 }
 
-fn on_title(window: WindowId, at: (i32, i32)) -> bool {
+/// Nothing while the window is too busy to answer.
+fn on_title(window: WindowId, at: (i32, i32)) -> Option<bool> {
     let (part, whole) = under(at);
     // Tabs and other things that a program lets the user drag take the pointer for themselves.
     let free = || {
@@ -76,9 +87,8 @@ fn on_title(window: WindowId, at: (i32, i32)) -> bool {
         let thread = unsafe { GetWindowThreadProcessId(whole, None) };
         unsafe { GetGUIThreadInfo(thread, &mut info) }.is_ok() && info.hwndCapture.is_invalid()
     };
-    whole == window.handle()
-        && place::resizable(window)
-        && place::movable(window)
-        && hit_test(part, at) == HTCAPTION
-        && free()
+    if whole != window.handle() || !place::resizable(window) || !place::movable(window) {
+        return Some(false);
+    }
+    Some(hit_test(part, at)? == HTCAPTION && free())
 }
