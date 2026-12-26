@@ -44,13 +44,24 @@ pub(crate) fn preferred() -> Result<FORMATETC> {
 
 pub(crate) fn clipboard_object(items: &[Item], cut: bool) -> Result<IDataObject> {
     let object = selection::object(items)?;
+    set_block(&object, preferred()?.cfFormat, &effect(cut))?;
+    Ok(object)
+}
+
+fn effect(cut: bool) -> [u8; 4] {
     let effect = if cut {
         DROPEFFECT_MOVE
     } else {
         DROPEFFECT_COPY
     };
-    set_block(&object, preferred()?.cfFormat, &effect.0.to_ne_bytes())?;
-    Ok(object)
+    effect.0.to_ne_bytes()
+}
+
+pub(crate) fn file_bytes(paths: &[PathBuf], cut: bool) -> (Vec<u8>, [u8; 4]) {
+    (
+        selection::drop_files(paths.iter().map(|p| p.as_path())),
+        effect(cut),
+    )
 }
 
 fn block(bytes: &[u8]) -> Result<Medium> {
@@ -120,6 +131,10 @@ pub(crate) fn number(object: &IDataObject, name: PCWSTR) -> Option<u32> {
 
 pub(crate) struct ClipboardBlock(u16, Medium);
 impl ClipboardBlock {
+    pub fn new(id: u16, bytes: &[u8]) -> Result<Self> {
+        Ok(Self(id, block(bytes)?))
+    }
+
     pub fn copy(data: &IDataObject, id: u16) -> Option<Self> {
         let medium = get(data, format(id))?;
         // A custom release owner may keep using the same memory.

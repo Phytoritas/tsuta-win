@@ -139,7 +139,7 @@ fn folder_creation_returns_the_path_even_after_the_registered_types_arrive() {
     let text = Entry { text: "Text document".into(), enabled: true, id: 27, ..Entry::default() };
     let items = [Entry { verb: "new".into(), enabled: true, children: vec![folder, text], ..Entry::default() }];
     for extra in [&[][..], &items[..]] {
-        let rows = rows(&menu, extra, state.dark);
+        let rows = rows(&menu, extra, state.dark, false);
         let new = rows.iter().find(|row| row.text == "New").unwrap();
         let Choice::More(children) = &new.choice else { unreachable!() };
         assert!(matches!(children[0].choice, Choice::Verb("newfolder")));
@@ -183,13 +183,36 @@ fn documents_arriving_at_a_lower_corner_leave_folder_and_shortcut_in_place() {
             };
             let before = locations(&mut pane, &mut canvas);
             assert_eq!(before.last().unwrap().0, "Shortcut");
-            pane.replace(rows(&menu, &extra, false));
+            pane.replace(rows(&menu, &extra, false, false));
             let after = locations(&mut pane, &mut canvas);
             assert!(after.starts_with(&before));
             let child = &mut pane.lists[1];
             child.at = Some(child.rows.len() - 1);
             child.reveal();
             assert_eq!(locations(&mut pane, &mut canvas).last().unwrap().0, "Document 80");
+        }
+    }
+}
+
+#[test]
+fn files_can_be_pasted_on_the_desktop_and_into_a_folder_even_if_the_shell_disables_paste() {
+    let _turn = words::speak(Language::English);
+    let choices = [
+        Entry { id: 1, verb: "copy".into(), enabled: true, ..Entry::default() },
+        Entry { id: 2, verb: "cut".into(), enabled: true, ..Entry::default() },
+        Entry { id: 3, verb: "paste".into(), enabled: false, ..Entry::default() },
+    ];
+    for which in ["", "folder"] {
+        let (_, menu) = menu(which);
+        let with_files = rows(&menu, &choices, false, true);
+        let without_files = rows(&menu, &choices, false, false);
+        let paste = |rows: &[rows::Row]| rows.iter().position(|row| row.key == 'P').unwrap();
+        assert_eq!(paste(&with_files), paste(&without_files));
+        assert!(matches!(with_files[paste(&with_files)].choice, Choice::Verb("paste")));
+        assert!(!without_files[paste(&without_files)].enabled());
+        if which == "folder" {
+            assert!(matches!(with_files[0].choice, Choice::Verb("cut")));
+            assert!(matches!(with_files[1].choice, Choice::Verb("copy")));
         }
     }
 }

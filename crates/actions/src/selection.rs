@@ -84,7 +84,13 @@ pub(crate) fn object(items: &[Item]) -> Result<IDataObject> {
     // An explicit desktop parent makes the absolute IDs available as a shell ID list.
     let desktop = Common::ITEMIDLIST::default();
     let object: IDataObject = unsafe { SHCreateDataObject(Some(&desktop), Some(&raw), None)? };
-    // Preserve original spellings for consumers that request CF_HDROP.
+    let bytes = drop_files(items.iter().map(|item| item.path.as_path()));
+    crate::data::set_block(&object, windows::Win32::System::Ole::CF_HDROP.0, &bytes)?;
+    Ok(object)
+}
+
+// Preserve original spellings for consumers that request CF_HDROP.
+pub(crate) fn drop_files<'a>(paths: impl IntoIterator<Item = &'a std::path::Path>) -> Vec<u8> {
     let mut bytes = vec![0u8; size_of::<DROPFILES>()];
     unsafe {
         bytes
@@ -96,18 +102,16 @@ pub(crate) fn object(items: &[Item]) -> Result<IDataObject> {
                 ..Default::default()
             });
     }
-    for item in items {
+    for path in paths {
         bytes.extend(
-            item.path
-                .as_os_str()
+            path.as_os_str()
                 .encode_wide()
                 .chain([0])
                 .flat_map(u16::to_ne_bytes),
         );
     }
     bytes.extend([0, 0]);
-    crate::data::set_block(&object, windows::Win32::System::Ole::CF_HDROP.0, &bytes)?;
-    Ok(object)
+    bytes
 }
 
 #[cfg(test)]

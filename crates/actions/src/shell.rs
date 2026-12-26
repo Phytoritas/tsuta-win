@@ -49,6 +49,10 @@ impl Drop for Pidl {
 }
 
 pub(crate) fn data_object(paths: &[PathBuf]) -> Result<IDataObject> {
+    unsafe { item_array(paths)?.BindToHandler(None, &BHID_DataObject) }
+}
+
+pub(crate) fn item_array(paths: &[PathBuf]) -> Result<IShellItemArray> {
     if paths.is_empty() {
         return Err(E_INVALIDARG.into());
     }
@@ -57,7 +61,7 @@ pub(crate) fn data_object(paths: &[PathBuf]) -> Result<IDataObject> {
         .map(|p| Pidl::parse(p))
         .collect::<Result<Vec<_>>>()?;
     let raw = ids.iter().map(|i| i.0.cast_const()).collect::<Vec<_>>();
-    unsafe { SHCreateShellItemArrayFromIDLists(&raw)?.BindToHandler(None, &BHID_DataObject) }
+    unsafe { SHCreateShellItemArrayFromIDLists(&raw) }
 }
 
 pub(crate) fn open(paths: &[PathBuf], properties: bool) -> Result<()> {

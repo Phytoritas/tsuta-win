@@ -109,11 +109,21 @@ fn find<'a>(items: &'a [Entry], verb: &str) -> Option<&'a Entry> {
 
 fn standard(items: &[Entry], verb: &'static str, text: &str, icon: Icon, key: char) -> Row {
     let choice = match find(items, verb) {
+        Some(item) if item.enabled && matches!(verb, "cut" | "copy") => Choice::Verb(verb),
         Some(item) => other(item).choice,
         None if verb == "undo" || verb == "paste" && !items.is_empty() => Choice::None,
         None => Choice::Verb(verb),
     };
     Row::new(text, icon, key, choice)
+}
+
+fn paste(items: &[Entry], files: bool) -> Row {
+    let mut row = standard(items, "paste", either("붙여넣기", "Paste"), Icon::Paste, 'P');
+    // An unhosted desktop menu can disable Paste even with files on the clipboard.
+    if files {
+        row.choice = Choice::Verb("paste");
+    }
+    row
 }
 
 fn new(items: &[Entry]) -> Vec<Row> {
@@ -136,7 +146,7 @@ fn new(items: &[Entry]) -> Vec<Row> {
     rows
 }
 
-fn background(menu: &Menu, items: &[Entry], dark: bool) -> Vec<Row> {
+fn background(menu: &Menu, items: &[Entry], dark: bool, files: bool) -> Vec<Row> {
     let theme = if dark {
         Row::run(words::to_light(), Icon::Sun, 'L', Command::Theme(ThemeChoice::Light))
     } else {
@@ -151,7 +161,7 @@ fn background(menu: &Menu, items: &[Entry], dark: bool) -> Vec<Row> {
         Row::more(either("정렬 기준", "Sort by"), Icon::TextLines, 'O', sort(menu.view)),
         Row::run(either("새로 고침", "Refresh"), Icon::Refresh, 'E', Command::DesktopAction(Action::Refresh)),
         Row::run(either("모두 선택", "Select all"), Icon::Group, 'A', Command::DesktopAction(Action::SelectAll)),
-        standard(items, "paste", either("붙여넣기", "Paste"), Icon::Paste, 'P').apart(),
+        paste(items, files).apart(),
         undo,
         Row::more(either("새로 만들기", "New"), Icon::Plus, 'W', new(items)),
         Row::run(words::change_wallpaper(), Icon::Picture, 'B', Command::Open(Screen::Walls, Part::Usual)).apart(),
@@ -180,7 +190,7 @@ fn open_folder(rows: &mut Vec<Row>, path: &std::path::Path) {
     ));
 }
 
-fn selection(menu: &Menu, items: &[Entry]) -> Vec<Row> {
+fn selection(menu: &Menu, items: &[Entry], files: bool) -> Vec<Row> {
     let open = standard(items, "open", either("열기", "Open"), Icon::Sharing, 'O');
     if menu.items.iter().any(|item| item.virtual_item) {
         return vec![open];
@@ -191,7 +201,7 @@ fn selection(menu: &Menu, items: &[Entry]) -> Vec<Row> {
     ];
     if let [one] = menu.items.as_slice() {
         if one.folder {
-            rows.push(standard(items, "paste", either("붙여넣기", "Paste"), Icon::Paste, 'P'));
+            rows.push(paste(items, files));
         }
         let rename = Command::DesktopAction(Action::Rename(one.path.clone()));
         rows.push(Row::run(either("이름 바꾸기", "Rename"), Icon::Pencil, 'M', rename));
@@ -215,9 +225,9 @@ fn selection(menu: &Menu, items: &[Entry]) -> Vec<Row> {
     rows
 }
 
-pub(super) fn rows(menu: &Menu, items: &[Entry], dark: bool) -> Arc<[Row]> {
+pub(super) fn rows(menu: &Menu, items: &[Entry], dark: bool, files: bool) -> Arc<[Row]> {
     let background = menu.items.is_empty();
-    let mut rows = if background { self::background(menu, items, dark) } else { selection(menu, items) };
+    let mut rows = if background { self::background(menu, items, dark, files) } else { selection(menu, items, files) };
     let virtual_item = menu.items.iter().any(|i| i.virtual_item);
     let extra = items.iter().filter(|item| match item.standard() {
         Some("view" | "sort" | "refresh" | "undo" | "new" | "newfolder" | "newlink" | "display" | "personalize") => !background,

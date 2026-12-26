@@ -175,3 +175,59 @@ fn creating_a_folder_twice_keeps_every_existing_name() {
     assert!(first.is_dir() && next.is_dir());
     assert_eq!(std::fs::read_to_string(other).unwrap(), "keep");
 }
+
+#[test]
+fn paste_copies_and_moves_between_the_background_and_a_folder_icon() {
+    use crate::data;
+    use std::fs;
+    use windows::Win32::System::{Com::IDataObject, Ole::CF_HDROP};
+    let _apt = Apartment::enter().unwrap();
+    let temp = crate::tests::Temp::new();
+    let icon = temp.0.join("한글 폴더");
+    let file = temp.0.join("Sample.txt");
+    fs::create_dir(&icon).unwrap();
+    fs::write(&file, b"test").unwrap();
+    let desk = Request {
+        folder: temp.0.clone(),
+        ..Request::default()
+    };
+    let selected = Request {
+        paths: vec![icon.clone()],
+        ..desk.clone()
+    };
+    let put = |target: &Request, source: &PathBuf, cut| {
+        let paths = vec![source.clone()];
+        // Take the two clipboard blocks across threads without using the real clipboard.
+        let (names, effect) = std::thread::spawn(move || data::file_bytes(&paths, cut))
+            .join()
+            .unwrap();
+        let obj: IDataObject = unsafe { SHCreateDataObject(None, None, None) }.unwrap();
+        data::set_block(&obj, data::preferred().unwrap().cfFormat, &effect).unwrap();
+        data::set_block(&obj, CF_HDROP.0, &names).unwrap();
+        let files = data::files(&obj).unwrap();
+        assert_eq!(files.cut, cut);
+        assert_eq!(files.paths, std::slice::from_ref(source));
+        paste(target, files, FOF_NO_UI | FOFX_EARLYFAILURE).unwrap()
+    };
+
+    assert!(!put(&desk, &file, false));
+    let copy = fs::read_dir(&temp.0)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p != &file && p != &icon)
+        .unwrap();
+    assert_eq!(fs::read(&copy).unwrap(), b"test");
+    assert!(!put(&selected, &file, false));
+    assert_eq!(fs::read(icon.join("Sample.txt")).unwrap(), b"test");
+    assert_eq!(fs::read(&file).unwrap(), b"test");
+
+    assert!(!put(&desk, &copy, true));
+    assert!(copy.exists());
+    assert!(put(&selected, &copy, true));
+    let moved = icon.join(copy.file_name().unwrap());
+    assert!(!copy.exists());
+    assert_eq!(fs::read(&moved).unwrap(), b"test");
+    assert!(put(&desk, &moved, true));
+    assert!(!moved.exists());
+    assert_eq!(fs::read(copy).unwrap(), b"test");
+}

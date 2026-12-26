@@ -121,7 +121,7 @@ enum News {
     Task(tasks::Update),
     ClipForDrawer(Option<clipboard::Clip>),
     ShowPath(PathBuf),
-    DesktopFolder(PathBuf),
+    DesktopCreated(PathBuf),
     NotStarted,
     NotOpened,
     AppFailed(crate::apps::Failure),
@@ -1200,7 +1200,7 @@ impl Engines {
                 clipboard::Paste::Failed => reply.say(words::copy_failed()),
             },
             News::ShowPath(path) => self.show_path(path),
-            News::DesktopFolder(path) => {
+            News::DesktopCreated(path) => {
                 if let Some(desktop) = self.shell.desk_menu() {
                     desktop.act(tsuta_shell::desk_menu::Action::Rename(path));
                 }
@@ -1614,8 +1614,9 @@ impl Engine for Engines {
                 }
             }
             Command::DesktopChoice(menu, id, at) => {
+                let post = self.post.clone();
                 if let Some(desktop) = self.shell.desk_menu()
-                    && !menu.invoke(id)
+                    && !menu.invoke_and_edit(id, move |path| post.put(News::DesktopCreated(path)))
                 {
                     desktop.act(tsuta_shell::desk_menu::Action::Windows(at));
                 }
@@ -1626,7 +1627,7 @@ impl Engine for Engines {
                 let post = self.post.clone();
                 self.run(move || {
                     if verb == "newfolder" && request.paths.is_empty() {
-                        post.put(desktop::new_folder(&request.folder).map_or(News::NotSaved, News::DesktopFolder));
+                        post.put(desktop::new_folder(&request.folder).map_or(News::NotSaved, News::DesktopCreated));
                         return;
                     }
                     if verb == "properties"

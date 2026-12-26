@@ -295,11 +295,17 @@ pub(super) fn give_back() {
             | MOUSEEVENTF_VIRTUALDESK
             | MOUSEEVENTF_MOVE
             | MOUSEEVENTF_MOVE_NOCOALESCE;
+        // Sent buttons are the physical ones, before Windows swaps them for the left hand.
+        let (press, release) = if GetSystemMetrics(SM_SWAPBUTTON) == 0 {
+            (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
+        } else {
+            (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
+        };
         let batch = [
             input(from, move_to),
-            input(from, MOUSEEVENTF_RIGHTDOWN),
+            input(from, press),
             input(to, move_to),
-            input(to, MOUSEEVENTF_RIGHTUP),
+            input(to, release),
         ];
         let count = if up { 4 } else { 3 };
         let sent = SendInput(&batch[..count], size_of::<INPUT>() as i32);

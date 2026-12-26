@@ -177,7 +177,7 @@ impl Panel for Pane {
         let Some(menu) = state.desktop.clone() else { return Rect::default() };
         if self.menu.as_ref().is_none_or(|current| !Arc::ptr_eq(current, &menu)) {
             *self = Self::default();
-            self.lists.push(List::new(rows(&menu, &[], state.dark), menu.keyboard));
+            self.lists.push(List::new(rows(&menu, &[], state.dark, false), menu.keyboard));
             self.menu = Some(menu);
         }
         let free = room.free().inset(8.0, 8.0);
@@ -196,7 +196,7 @@ impl Panel for Pane {
             self.load = true;
             cx.wake_in(Duration::ZERO);
         } else {
-            self.lists[0].rows = rows(&menu, &crate::demo::desktop_entries(&menu), cx.state.dark);
+            self.lists[0].rows = rows(&menu, &crate::demo::desktop_entries(&menu), cx.state.dark, false);
         }
         cx.stage.all.move_to(Point { x: 0.0, y: -5.0 }, Motion::AT_ONCE);
         cx.stage.all.fade_to(0.55, Motion::AT_ONCE);
@@ -272,7 +272,7 @@ impl Panel for Pane {
             let (window, dark) = (cx.window.0, cx.state.dark);
             cx.orders.work(move || {
                 let other = desktop::read(&request(&menu, window)).ok()?;
-                let rows = rows(&menu, &other.items, dark);
+                let rows = rows(&menu, &other.items, dark, desktop::can_paste_files());
                 Some(Loaded { menu, other, rows })
             });
         }

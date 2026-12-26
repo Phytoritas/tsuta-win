@@ -112,7 +112,9 @@ fn command(
     verb: Option<&str>,
     choose: impl FnOnce(&[Entry]) -> Option<u32>,
 ) -> Result<()> {
-    if let Some(verb @ ("openas" | "properties")) = verb {
+    if let Some(verb) = verb.filter(|v| {
+        matches!(*v, "openas" | "properties") || *v == "paste" && super::can_paste_files()
+    }) {
         let direct = Entry {
             id: FIRST,
             text: String::new(),
@@ -135,10 +137,66 @@ fn command(
                 unsafe { SHOpenWithDialog(Some(HWND(request.window as _)), &open) }
             }
             ("properties", [_, ..]) => super::windows_properties(&request.paths),
+            ("paste", _) => {
+                let (files, sequence) =
+                    crate::clipboard::files_with_sequence()?.ok_or(E_INVALIDARG)?;
+                if paste(request, files, FOFX_ADDUNDORECORD)? {
+                    crate::clipboard::finish_cut(sequence);
+                }
+                Ok(())
+            }
             _ => Err(E_INVALIDARG.into()),
         };
     }
     present(&context(request)?, request, verb, choose)
+}
+
+// Returns true only after a completed move. The caller can then release the cut files.
+fn paste(
+    request: &Request,
+    mut files: crate::api::ClipboardFiles,
+    mut flags: FILEOPERATION_FLAGS,
+) -> Result<bool> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    let destination = match request.paths.as_slice() {
+        [] => &request.folder,
+        [folder] => folder,
+        _ => return Err(E_INVALIDARG.into()),
+    };
+    if !destination.is_absolute()
+        || files
+            .paths
+            .iter()
+            .any(|path| !path.is_absolute() || path == destination)
+    {
+        return Err(E_INVALIDARG.into());
+    }
+    let here = |path: &PathBuf| path.parent() == Some(destination);
+    if files.cut {
+        files.paths.retain(|p| !here(p));
+        if files.paths.is_empty() {
+            return Ok(false);
+        }
+    } else if files.paths.iter().any(here) {
+        flags |= FOF_RENAMEONCOLLISION;
+    }
+    let items = crate::shell::item_array(&files.paths)?;
+    unsafe {
+        let folder: IShellItem =
+            SHCreateItemFromParsingName(PCWSTR(wide(destination).as_ptr()), None)?;
+        let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
+        op.SetOperationFlags(flags | FOF_NO_CONNECTED_ELEMENTS | FOF_NORECURSEREPARSE)?;
+        if request.window != 0 {
+            op.SetOwnerWindow(HWND(request.window as _))?;
+        }
+        if files.cut {
+            op.MoveItems(&items, &folder)?;
+        } else {
+            op.CopyItems(&items, &folder)?;
+        }
+        op.PerformOperations()?;
+        Ok(files.cut && !op.GetAnyOperationsAborted()?.as_bool())
+    }
 }
 
 fn present(
@@ -181,10 +239,19 @@ fn present(
     let _host = Host::install();
     unsafe { menu.InvokeCommand(std::ptr::from_ref(&info).cast())? }
     // The OLE clipboard can still be asking this apartment for the file list.
-    if matches!(entry.standard(), Some("cut" | "copy")) {
+    if matches!(entry.standard(), Some("cut" | "copy")) && owns_clipboard() {
         let _ = unsafe { windows::Win32::System::Ole::OleFlushClipboard() };
     }
     Ok(())
+}
+
+fn owns_clipboard() -> bool {
+    let Ok(owner) = (unsafe { windows::Win32::System::DataExchange::GetClipboardOwner() }) else {
+        return false;
+    };
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(owner, Some(&mut pid)) };
+    pid == std::process::id()
 }
 
 fn list(

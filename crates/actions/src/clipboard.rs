@@ -115,20 +115,57 @@ pub(crate) fn keep() {
     let ids = (ids != 0)
         .then(|| data::ClipboardBlock::copy(&object, ids as u16))
         .flatten();
-    if unsafe { EmptyClipboard() }.is_err() {
-        return;
-    }
+    let _ = publish(&_open, effect, paths, ids);
+}
+
+fn publish(
+    _open: &Open,
+    effect: data::ClipboardBlock,
+    paths: data::ClipboardBlock,
+    ids: Option<data::ClipboardBlock>,
+) -> Result<()> {
+    unsafe { EmptyClipboard()? };
     // Publish the effect first so a failed cut never becomes a copy.
-    if effect.publish().is_err() || paths.publish().is_err() {
+    if let Err(error) = effect.publish().and_then(|()| paths.publish()) {
         let _ = unsafe { EmptyClipboard() };
-        return;
+        return Err(error);
     }
     if let Some(ids) = ids {
         let _ = ids.publish();
     }
+    Ok(())
+}
+
+/// The bar's worker has no OLE message loop. Give both blocks to Windows now.
+pub(crate) fn copy_now(paths: &[std::path::PathBuf], cut: bool) -> Result<()> {
+    use data::ClipboardBlock;
+    if paths.is_empty()
+        || paths
+            .iter()
+            .any(|p| !p.is_absolute() || crate::native::safe_path(p).is_err())
+    {
+        return Err(windows::Win32::Foundation::E_INVALIDARG.into());
+    }
+    let (bytes, effect) = data::file_bytes(paths, cut);
+    let paths = ClipboardBlock::new(CF_HDROP.0, &bytes)?;
+    let effect = ClipboardBlock::new(data::preferred()?.cfFormat, &effect)?;
+    publish(&Open::acquire()?, effect, paths, None)
+}
+
+pub(crate) fn finish_cut(sequence: u32) {
+    if let Ok(_open) = Open::acquire()
+        && sequence != 0
+        && unsafe { GetClipboardSequenceNumber() } == sequence
+    {
+        let _ = unsafe { EmptyClipboard() };
+    }
 }
 
 pub(crate) fn files() -> Result<Option<ClipboardFiles>> {
+    Ok(files_with_sequence()?.map(|(files, _)| files))
+}
+
+pub(crate) fn files_with_sequence() -> Result<Option<(ClipboardFiles, u32)>> {
     let _apt = Apartment::enter()?;
     let clipboard = Open::acquire()?;
     let Some(paths) = clipboard.read(CF_HDROP.0, data::paths)? else {
@@ -137,7 +174,9 @@ pub(crate) fn files() -> Result<Option<ClipboardFiles>> {
     let cut = clipboard
         .read(data::preferred()?.cfFormat, data::cut)?
         .unwrap_or(false);
-    Ok(Some(ClipboardFiles { paths, cut }))
+    Ok(Some((ClipboardFiles { paths, cut }, unsafe {
+        GetClipboardSequenceNumber()
+    })))
 }
 
 fn decode_text(bytes: &[u8]) -> String {
@@ -238,6 +277,14 @@ mod tests {
             assert_eq!(result.paths, paths);
             assert_eq!(result.cut, cut);
             assert!(pump(worker(window::clipboard_text)).unwrap().is_none());
+            let selection = paths.clone();
+            pump(worker(move || copy_now(&selection, cut))).unwrap();
+            let (result, sequence) = files_with_sequence().unwrap().unwrap();
+            assert_eq!(result.paths, paths);
+            assert_eq!(result.cut, cut);
+            copy_now(&paths[..1], false).unwrap();
+            finish_cut(sequence);
+            assert_eq!(files().unwrap().unwrap().paths, paths[..1]);
         }
         let obj: IDataObject = unsafe { SHCreateDataObject(None, None, None) }.unwrap();
         let bytes = "한글\0extra"

@@ -1,4 +1,5 @@
 //! The desktop menu may include code from other programs. Only the helper loads it.
+mod created;
 mod helper;
 mod wire;
 use std::io::{self, Read, Write};
@@ -10,7 +11,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc::{self, SyncSender},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::Win32::{
     Foundation::{HANDLE, WAIT_TIMEOUT},
     System::Threading::{CREATE_NO_WINDOW, WaitForSingleObject},
@@ -82,8 +83,13 @@ impl Entry {
 #[derive(Clone, Debug)]
 pub struct Menu {
     pub items: Vec<Entry>,
-    choice: SyncSender<u32>,
+    choice: SyncSender<Choice>,
     chosen: Arc<AtomicBool>,
+}
+
+struct Choice {
+    id: u32,
+    edit: Option<Box<dyn FnOnce(PathBuf) + Send>>,
 }
 
 fn find(items: &[Entry], test: impl Fn(&Entry) -> bool + Copy) -> Option<&Entry> {
@@ -101,9 +107,30 @@ fn find(items: &[Entry], test: impl Fn(&Entry) -> bool + Copy) -> Option<&Entry>
 impl Menu {
     /// Hand a choice back to the process which understood it. Never waits for the command.
     pub fn invoke(&self, id: u32) -> bool {
+        self.send(id, None)
+    }
+
+    /// Report the name chosen by a registered document handler on the pipe thread.
+    pub fn invoke_and_edit(&self, id: u32, edit: impl FnOnce(PathBuf) + Send + 'static) -> bool {
+        let document = self.items.iter().any(|item| {
+            item.enabled
+                && item.standard() == Some("new")
+                && find(&item.children, |e| {
+                    e.id == id && !matches!(e.standard(), Some("newfolder" | "newlink"))
+                })
+                .is_some()
+        });
+        if document {
+            self.send(id, Some(Box::new(edit)))
+        } else {
+            self.invoke(id)
+        }
+    }
+
+    fn send(&self, id: u32, edit: Option<Box<dyn FnOnce(PathBuf) + Send>>) -> bool {
         find(&self.items, |e| e.id == id).is_some()
             && !self.chosen.swap(true, Ordering::AcqRel)
-            && self.choice.try_send(id).is_ok()
+            && self.choice.try_send(Choice { id, edit }).is_ok()
     }
 }
 
@@ -141,7 +168,8 @@ fn read_for(request: &Request, verb: Option<&str>) -> io::Result<Menu> {
     let output = child.stdout.take().expect("piped");
     let mut process = Loading(Some(child));
     let (ready, answer) = mpsc::sync_channel(1);
-    let (choice, chosen) = mpsc::sync_channel::<u32>(1);
+    let (choice, chosen) = mpsc::sync_channel::<Choice>(1);
+    let background = request.paths.is_empty().then(|| request.folder.clone());
     let (admit, guard) = mpsc::sync_channel::<Loading>(1);
     std::thread::Builder::new()
         .name("desktop menu".into())
@@ -158,10 +186,21 @@ fn read_for(request: &Request, verb: Option<&str>) -> io::Result<Menu> {
             let Ok(mut process) = guard.recv() else {
                 return;
             };
-            let child = process.0.as_ref().expect("loaded");
-            if let Ok(id) = chosen.recv() {
+            let child = process.0.as_mut().expect("loaded");
+            if let Ok(Choice { id, edit }) = chosen.recv() {
+                let watch = edit
+                    .zip(background.as_deref())
+                    .and_then(|(edit, folder)| Some((edit, created::Watch::start(folder)?)));
                 let _ = unsafe { AllowSetForegroundWindow(child.id()) };
                 if input.write_all(&id.to_le_bytes()).is_ok() {
+                    if let Some((edit, watch)) = watch {
+                        let until = Instant::now() + LOADING;
+                        if let Some(path) = watch.document(until)
+                            && !matches!(child.try_wait(), Ok(Some(status)) if !status.success())
+                        {
+                            edit(path);
+                        }
+                    }
                     // A command may be waiting for the user in its own window.
                     process.0.take();
                     return;
@@ -185,6 +224,12 @@ fn read_for(request: &Request, verb: Option<&str>) -> io::Result<Menu> {
     })
 }
 
+/// Checking the advertised format never asks its owner to supply the files.
+pub fn can_paste_files() -> bool {
+    use windows::Win32::System::{DataExchange::IsClipboardFormatAvailable, Ole::CF_HDROP};
+    unsafe { IsClipboardFormatAvailable(CF_HDROP.0.into()).is_ok() }
+}
+
 /// Make one folder with an unused name. The live desktop view can then edit it in place.
 pub fn new_folder(parent: &Path) -> io::Result<PathBuf> {
     if !parent.is_absolute() {
@@ -197,6 +242,9 @@ pub fn new_folder(parent: &Path) -> io::Result<PathBuf> {
 
 /// For a standard command chosen while the menu is still being read.
 pub fn invoke(request: &Request, verb: &str) -> io::Result<()> {
+    if matches!(verb, "cut" | "copy") && request.paths.iter().all(|p| p.is_absolute()) {
+        return crate::clipboard::copy_now(&request.paths, verb == "cut").map_err(io::Error::other);
+    }
     if verb == "newfolder" && request.paths.is_empty() {
         return new_folder(&request.folder).map(|_| ());
     }
@@ -265,13 +313,16 @@ pub fn serve() -> bool {
     if let Ok(bytes) = wire::receive(&mut input)
         && let Some(request) = wire::parse_request(&bytes)
     {
-        let _ = helper::run(&request, verb.as_deref(), |items| {
+        let result = helper::run(&request, verb.as_deref(), |items| {
             let bytes = wire::menu(items).ok()?;
             wire::send(io::stdout().lock(), &bytes).ok()?;
             let mut id = [0; 4];
             input.read_exact(&mut id).ok()?;
             Some(u32::from_le_bytes(id))
         });
+        if result.is_err() {
+            std::process::exit(1);
+        }
     }
     true
 }
@@ -297,9 +348,35 @@ fn a_choice_survives_cloning_the_menu_and_can_be_made_only_once() {
     assert!(!copy.invoke(0));
     assert!(!menu.invoke(4));
     assert!(copy.invoke(2));
-    assert_eq!(answer.recv().unwrap(), 2);
+    assert_eq!(answer.recv().unwrap().id, 2);
     assert!(!menu.invoke(6));
     drop(menu);
     drop(copy);
     assert!(answer.recv().is_err());
+}
+
+#[test]
+fn only_new_document_commands_trigger_the_edit_callback() {
+    let leaf = |id, verb: &str| Entry {
+        id,
+        enabled: true,
+        verb: verb.to_owned(),
+        ..Default::default()
+    };
+    let new = Entry {
+        children: vec![leaf(2, "newfolder"), leaf(3, "newlink"), leaf(4, "")],
+        ..leaf(0, "new")
+    };
+    for id in 1..=4 {
+        let (choice, answer) = mpsc::sync_channel(1);
+        let menu = Menu {
+            items: vec![leaf(1, "open"), new.clone()],
+            choice,
+            chosen: Arc::default(),
+        };
+        assert!(menu.invoke_and_edit(id, |_| {}));
+        let selected = answer.recv().unwrap();
+        assert_eq!(selected.id, id);
+        assert_eq!(selected.edit.is_some(), id == 4);
+    }
 }
