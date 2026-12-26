@@ -526,7 +526,8 @@ impl App {
     }
 
     fn renaming(&self, folder: &Path, entry: &Entry) -> bool {
-        matches!(&self.editing, Some(Editing { purpose: Purpose::Rename { folder: at, name, .. }, .. })
+        self.properties.is_none()
+            && matches!(&self.editing, Some(Editing { purpose: Purpose::Rename { folder: at, name, .. }, .. })
             if *name == entry.name && at == folder)
     }
 

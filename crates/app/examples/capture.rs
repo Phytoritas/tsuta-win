@@ -3,6 +3,7 @@
 //!     capture <sample folder> [lang=en|ko] [favorites=Name,Name] [size=1240x780] [scale=2] [look=light|dark] [wall=picture] [at=folder] step...
 //! With recent=folder,folder it shows the window that chooses a folder for another program.
 //! With places=on it shows invented cloud roots, a portable device, WSL and the editor command.
+//! After Alt+Enter, properties:sample substitutes an invented location and application for a picture.
 //! Steps are for example click:100,80 row:0,name key:ctrl+f type:text wait:300 shot:file.png, and visit:path
 //! for a path that comes from another program.
 //! With pointer=on, move:200,100 film:frames,30 glide:320,150,400 click:320,150 rest:600
@@ -242,6 +243,41 @@ impl Stage {
             "open" if self.film.is_some() => return self.run("row", value),
             "open" => self.open(value),
             "visit" => self.app.open_at(value, None),
+            "properties" => {
+                use tsuta_trellis::properties::Card;
+                if value == "drive" {
+                    let d = &self.drives[1];
+                    let mut card = Card::new(vec![d.root.clone()], self.app.now);
+                    card.drive = Some(trellis_files::properties::Volume {
+                        name: d.label.clone(),
+                        system: "NTFS".into(),
+                        capacity: d.capacity,
+                        free: d.free,
+                    });
+                    self.app.properties = Some(Box::new(card));
+                } else {
+                    let card = self.app.properties.as_mut().expect("open Properties first");
+                    let d = card.details.as_mut().expect("file or folder");
+                    if Language::current() != Language::windows() && d.entry.as_ref().is_some_and(|e| !e.folder) {
+                        let ext = card.paths[0].extension().unwrap_or_default().to_string_lossy().to_uppercase();
+                        d.kind = (words().file_type)(&ext);
+                    }
+                    d.location = Some(r"D:\Research\온실 관찰\12월".into());
+                    if d.program.is_some() {
+                        d.program = Some("Notes".into());
+                    }
+                    if value == "counting" {
+                        d.count.totals.complete = false;
+                    }
+                    if value == "shortcut" {
+                        d.target = Some(r"D:\Research\온실 관찰\생장 기록.xlsx".into());
+                    }
+                    if value == "long" {
+                        d.location =
+                            Some(r"D:\Research\Greenhouses\2026\온실별 관찰 기록\오전 10시 관찰\조사구별 생장 기록\12월".into());
+                    }
+                }
+            }
             // A fictitious holder for pictures. Never asks a real program to close.
             "held" => {
                 use trellis_actions::{api, locks};

@@ -35,6 +35,7 @@
 - Browse installed WSL distributions and cloud folders in Trellis, and open portable devices in Explorer.
 - Open a selection of Trellis in VS Code or start a terminal as administrator.
 - Give local folders one of eight colors in Trellis and restore their original icons at any time.
+- Press Alt+Enter in Trellis to see file, folder and drive properties, rename an item or change and undo read-only and hidden attributes.
 
 ### Fixed
 

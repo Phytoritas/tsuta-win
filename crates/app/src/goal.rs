@@ -3,7 +3,6 @@
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
-use windows::Win32::Foundation::MAX_PATH;
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::core::{HSTRING, Interface, Result};
@@ -37,6 +36,10 @@ pub fn of_path(path: &Path) -> Goal {
 }
 
 pub fn of_shortcut(link: &Path) -> Goal {
+    shortcut_target(link).filter(|target| target.is_dir()).map_or(Goal::Program, Goal::Folder)
+}
+
+pub(crate) fn shortcut_target(link: &Path) -> Option<PathBuf> {
     let target = unsafe {
         let entered = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
         let target = target_of(link);
@@ -45,12 +48,12 @@ pub fn of_shortcut(link: &Path) -> Goal {
         }
         target
     };
-    target.ok().filter(|target| target.is_dir()).map_or(Goal::Program, Goal::Folder)
+    target.ok().filter(|target| target.is_absolute())
 }
 
 /// Empty when the target is no place on a drive.
 unsafe fn target_of(link: &Path) -> Result<PathBuf> {
-    let mut target = [0; MAX_PATH as usize];
+    let mut target = vec![0; 32768];
     unsafe {
         let shortcut: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         shortcut.cast::<IPersistFile>()?.Load(&HSTRING::from(link), STGM_READ)?;

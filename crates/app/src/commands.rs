@@ -25,11 +25,16 @@ const HISTORY: usize = 100;
 /// Opening more files than this at once is more likely a slip than a wish.
 const OPEN_AT_ONCE: usize = 20;
 
+pub(crate) fn invalid_name(text: &str) -> bool {
+    text.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
+}
+
 /// Moving between folders.
 impl App {
     /// Call before other folders come into sight. A new name that was being typed is kept. Everything else
     /// that belonged to the old view ends.
     pub fn leave_view(&mut self) {
+        self.close_properties();
         self.visits = self.visits.map(|visits| visits + 1);
         self.follow_due = None;
         self.menu = None;
@@ -520,8 +525,10 @@ impl App {
             }
             Purpose::Rename { folder, name, is_folder } => {
                 if !text.is_empty() && *text != *composed(&name.to_string_lossy()) {
-                    if text.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
-                        self.say(words().invalid_chars, None, true);
+                    if invalid_name(&text) {
+                        if self.properties.is_none() {
+                            self.say(words().invalid_chars, None, true);
+                        }
                         return false;
                     }
                     let path = folder.join(name);
@@ -974,7 +981,7 @@ impl App {
                 self.ask(request, Asked { count: 1, rename_after: true, ..Asked::default() });
             }
             Command::Properties => {
-                self.engine.actions.show_properties(if paths.is_empty() { vec![folder] } else { paths });
+                self.show_properties(if paths.is_empty() { vec![folder] } else { paths });
             }
             Command::WindowsMenu => {
                 let folder = if paths.is_empty() { folder } else { parent };
@@ -1496,6 +1503,15 @@ impl App {
             entries[4].line_before = true;
             self.add_programs(&mut entries, context);
         }
+        let context = context.or_else(|| {
+            self.settings.favorites.get(index).map(|favorite| Context {
+                pane: self.tab().active,
+                parent: PathBuf::new(),
+                folder: PathBuf::from(&favorite.path),
+                items: Vec::new(),
+            })
+        });
+        entries.push(MenuEntry { line_before: true, ..self.entry(Properties, words().properties, Icon::Info, "") });
         self.show_menu(at, entries, context);
     }
 

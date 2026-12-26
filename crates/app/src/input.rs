@@ -112,7 +112,12 @@ impl App {
         }
         let clicks = if first.is_some_and(|first| first.target == target) { clicks } else { 1 };
         self.press = Some(Press { target, at: point, button, grab: None, collapse: false });
-        if target != Target::Field {
+        if target == Target::Field
+            && let Some(card) = &mut self.properties
+        {
+            card.focus = crate::properties::Button::Name;
+        }
+        if target != Target::Field && self.properties.is_none() {
             self.leave_field(target);
         }
         match target {
@@ -356,6 +361,7 @@ impl App {
 
     fn click(&mut self, target: Target) {
         match target {
+            Target::Property(button) => self.property_button(button),
             Target::Minimize => self.requests.push(Request::Minimize),
             Target::Maximize => self.requests.push(Request::ToggleMaximize),
             Target::Close => self.close(),
@@ -497,6 +503,17 @@ impl App {
             Target::Tag(index) => {
                 if let Some(id) = self.tags.known.get(index).map(|tag| tag.id) {
                     self.open_known_tag_menu(point, id);
+                }
+            }
+            Target::Place(place @ crate::integrations::Place::Device(index)) => {
+                if let Some(device) = self.integrations.devices.get(index) {
+                    let path = PathBuf::from(&device.parsing);
+                    let context = Context { pane: self.tab().active, parent: path.clone(), folder: path, items: Vec::new() };
+                    let entries = vec![
+                        self.entry(Command::Visit(place), words().open, place.sign(), ""),
+                        self.entry(Command::Properties, words().properties, crate::icons::Icon::Info, ""),
+                    ];
+                    self.show_menu(point, entries, Some(context));
                 }
             }
             Target::Drive(_) | Target::Place(_) | Target::Crumb { .. } => {
@@ -652,6 +669,10 @@ impl App {
         if self.menu.is_some() || !self.dialogs.is_empty() {
             return;
         }
+        if let Some(card) = &mut self.properties {
+            card.scroll((-down * 3.0).round() as isize);
+            return;
+        }
         if let Some(batch) = &mut self.batch {
             batch.scroll((-down * 3.0).round() as isize);
             return;
@@ -780,6 +801,8 @@ impl App {
         self.reconsider();
         let used = if !self.dialogs.is_empty() {
             self.dialog_key(key, repeat)
+        } else if self.properties.is_some() {
+            self.property_key(key, mods, repeat)
         } else if self.batch.is_some() {
             self.names_key(key, mods, repeat)
         } else if self.menu.is_some() {
@@ -1209,6 +1232,9 @@ impl App {
 /// Letters and the input method.
 impl App {
     pub fn character(&mut self, letter: char) {
+        if !self.accepts_property_text() {
+            return;
+        }
         if letter.is_control() || !self.dialogs.is_empty() || self.menu.is_some() {
             return;
         }
@@ -1230,6 +1256,9 @@ impl App {
 
     /// The input method shows an unfinished syllable.
     pub fn compose(&mut self, text: &str) {
+        if !self.accepts_property_text() {
+            return;
+        }
         self.dirty = true;
         if let Some(editing) = &mut self.editing {
             editing.since = self.now;
@@ -1246,6 +1275,9 @@ impl App {
 
     /// The input method finished a syllable.
     pub fn commit(&mut self, text: &str) {
+        if !self.accepts_property_text() {
+            return;
+        }
         self.dirty = true;
         if let Some(editing) = &mut self.editing {
             editing.since = self.now;

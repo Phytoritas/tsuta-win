@@ -133,6 +133,11 @@ pub(crate) fn execute(job: &mut Job, request: Request) {
             transfer::execute(job, sources, into)
         }
         Request::Recycle { paths } => recycle_paths(job, paths),
+        Request::Attributes {
+            items,
+            read_only,
+            hidden,
+        } => crate::attributes::execute(job, items, read_only, hidden),
         Request::RenameMany { items } => rename::execute(job, items),
         Request::Pack { sources, archive } => archive::pack::execute(job, sources, archive),
         Request::Unpack {

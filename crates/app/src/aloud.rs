@@ -7,6 +7,7 @@
 use crate::app::{App, Dialog, Target};
 use crate::geometry::Rect;
 use crate::names::Button;
+use crate::properties::Tick;
 use trellis_words::words;
 pub const WM_PRESS: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 9;
 
@@ -14,6 +15,7 @@ pub const WM_PRESS: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 9;
 pub enum Role {
     Button,
     Switch(bool),
+    Check(Tick),
     Field(String),
     Text,
 }
@@ -263,13 +265,13 @@ impl IRawElementProviderSimple_Impl for Part_Impl {
 
     fn GetPatternProvider(&self, pattern: UIA_PATTERN_ID) -> Result<IUnknown> {
         let role = self.about()?.role;
-        let presses = matches!(role, Role::Button | Role::Switch(_) | Role::Field(_));
+        let presses = matches!(role, Role::Button | Role::Switch(_) | Role::Check(_) | Role::Field(_));
         match pattern {
             UIA_InvokePatternId if presses => {
                 let own: IInvokeProvider = Part(self.0.clone(), self.1).into();
                 own.cast()
             }
-            UIA_TogglePatternId if matches!(role, Role::Switch(_)) => {
+            UIA_TogglePatternId if matches!(role, Role::Switch(_) | Role::Check(_)) => {
                 let own: IToggleProvider = Part(self.0.clone(), self.1).into();
                 own.cast()
             }
@@ -293,6 +295,7 @@ impl IRawElementProviderSimple_Impl for Part_Impl {
             })),
             UIA_ControlTypePropertyId => VARIANT::from(match about.role {
                 Role::Button | Role::Switch(_) => UIA_ButtonControlTypeId.0,
+                Role::Check(_) => UIA_CheckBoxControlTypeId.0,
                 Role::Text => UIA_TextControlTypeId.0,
                 Role::Field(_) => UIA_EditControlTypeId.0,
             }),
@@ -367,7 +370,10 @@ impl IToggleProvider_Impl for Part_Impl {
     }
 
     fn ToggleState(&self) -> Result<ToggleState> {
-        let on = matches!(self.about()?.role, Role::Switch(true));
-        Ok(if on { ToggleState_On } else { ToggleState_Off })
+        Ok(match self.about()?.role {
+            Role::Switch(true) | Role::Check(Tick::On) => ToggleState_On,
+            Role::Check(Tick::Mixed) => ToggleState_Indeterminate,
+            _ => ToggleState_Off,
+        })
     }
 }

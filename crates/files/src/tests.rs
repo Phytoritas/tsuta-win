@@ -58,6 +58,56 @@ fn engine() -> (Files, Receiver<FilesEvent>) {
 fn next(rx: &Receiver<FilesEvent>) -> FilesEvent {
     rx.recv_timeout(Duration::from_secs(6)).unwrap()
 }
+
+#[test]
+fn properties_includes_hidden_children_and_stops_before_a_directory_link() {
+    let temp = Temp::new();
+    let folder = temp.0.join("sample");
+    let elsewhere = temp.0.join("outside");
+    fs::create_dir_all(folder.join("inside")).unwrap();
+    fs::create_dir(&elsewhere).unwrap();
+    fs::write(elsewhere.join("excluded"), b"more").unwrap();
+    let file = folder.join("inside").join("leaf");
+    fs::write(&file, b"abc").unwrap();
+    unsafe {
+        SetFileAttributesW(
+            PCWSTR(scan::path_buf(&file).as_ptr()),
+            FILE_ATTRIBUTE_HIDDEN,
+        )
+        .unwrap();
+    }
+    let (entry, _) = properties::record(&file).unwrap();
+    assert!(entry.hidden);
+    assert!(properties::allocation(&file, &entry).is_some());
+    assert_eq!(
+        properties::allocation(
+            &file,
+            &Entry {
+                online_only: true,
+                ..entry
+            }
+        ),
+        None
+    );
+    let link = symlink_dir(&elsewhere, folder.join("link")).is_ok();
+    let mut report = properties::Count::default();
+    report.below(vec![folder.clone()], || false, |n| report = n);
+    assert_eq!(
+        report.totals,
+        FolderTotals {
+            folders: 1 + u64::from(link),
+            files: 1,
+            bytes: 3,
+            complete: true
+        }
+    );
+    assert!(!report.partial);
+    report.below(
+        vec![folder],
+        || true,
+        |_| panic!("sent a result after cancellation"),
+    );
+}
 fn listing(rx: &Receiver<FilesEvent>, id: FolderId) -> Arc<Listing> {
     match next(rx) {
         FilesEvent::Folder {

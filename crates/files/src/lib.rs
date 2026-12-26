@@ -14,6 +14,7 @@ mod inside;
 mod name;
 mod pages;
 mod preview;
+pub mod properties;
 mod scan;
 mod stream;
 mod text;

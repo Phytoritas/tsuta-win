@@ -190,6 +190,7 @@ Tsuta Trellis is a glass file manager for Windows 11. Each folder opens in the n
 - **WSL and the cloud in the sidebar.** Browse installed WSL distributions and cloud folders. Phones and cameras open in Explorer.
 - **Straight to your tools.** Open the selection in VS Code, or start a terminal as administrator in this folder.
 - **A color for every folder.** Give a local folder one of eight colors and restore its original icon at any time.
+- **Properties in Trellis.** Press <kbd>Alt</kbd>+<kbd>Enter</kbd> to check sizes and dates, rename an item or change read-only and hidden attributes. Choose **Windows properties** for security and sharing.
 
 ## Side by side with Windows Explorer
 

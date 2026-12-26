@@ -99,4 +99,5 @@ pub enum MenuOutcome {
     Closed,
     Invoked,
     Rename,
+    Properties,
 }

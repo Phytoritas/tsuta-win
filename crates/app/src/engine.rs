@@ -29,6 +29,8 @@ impl std::fmt::Debug for Waiting {
 pub enum Event {
     Files(FilesEvent),
     Windows(crate::integrations::Reply),
+    Properties(Arc<AtomicBool>, crate::properties::Reply),
+    Unblocked(bool),
     Actions(ActionEvent),
     Names {
         field: u64,
