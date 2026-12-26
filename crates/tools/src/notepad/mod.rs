@@ -6,7 +6,7 @@ mod search;
 mod session;
 mod view;
 
-use crate::frame::{Context, Event, Rect, Style, Tool, Ui, Weight, tr};
+use crate::frame::{Context, Event, Icon, Rect, Style, Tool, Ui, Weight, tr};
 use document::Document;
 use encoding::Encoding;
 use session::Journal;
@@ -72,7 +72,6 @@ struct Notepad {
     wrap: bool,
     numbers: bool,
     zoom: u16,
-    print: bool,
 }
 
 impl Default for Notepad {
@@ -96,7 +95,6 @@ impl Default for Notepad {
             wrap: true,
             numbers: true,
             zoom: 15,
-            print: false,
         }
     }
 }
@@ -105,26 +103,43 @@ pub fn open(args: &[OsString]) -> crate::Opening {
     let mut pad = Notepad::default();
     pad.tabs.clear();
     let mut force = None;
+    let mut print = None;
     let mut paths = Vec::new();
     for arg in args {
         match arg.to_string_lossy().to_lowercase().as_str() {
-            "/p" | "-p" | "/pt" | "-pt" => pad.print = true,
+            "/p" | "-p" => print = Some(false),
+            "/pt" | "-pt" => print = Some(true),
             "/a" | "-a" => force = Some(Encoding::Korean),
             "/w" | "-w" => force = Some(Encoding::Le),
-            _ if !pad.print || paths.is_empty() => paths.push(PathBuf::from(arg)),
-            _ => {}
+            _ => paths.push(PathBuf::from(arg)),
         }
     }
-    if !pad.print {
-        match Journal::new() {
-            Ok(mut journal) => {
-                if let Err(e) = journal.reopen(&mut pad.tabs, &mut pad.active) {
-                    pad.message = e.to_string();
-                }
-                pad.journal = Some(journal);
+    if let Some(named) = print {
+        // A print command must never restore and print a different tab when
+        // its file is missing. The spooler resolves the installed driver.
+        let Some(path) = paths.first() else {
+            return Err(tr("인쇄할 파일이 필요해요.", "Specify a file to print.").into());
+        };
+        let printer = if named {
+            let Some(name) = paths.get(1).filter(|p| !p.as_os_str().is_empty()) else {
+                return Err(tr("프린터 이름이 필요해요.", "Specify a printer name.").into());
+            };
+            Some(name.as_os_str())
+        } else {
+            None
+        };
+        let doc = Document::open(path, force).map_err(|e| e.to_string())?;
+        printing::send(&doc, printer).map_err(|e| e.to_string())?;
+        return Ok(None);
+    }
+    match Journal::new() {
+        Ok(mut journal) => {
+            if let Err(e) = journal.reopen(&mut pad.tabs, &mut pad.active) {
+                pad.message = e.to_string();
             }
-            Err(e) => pad.message = e.to_string(),
+            pad.journal = Some(journal);
         }
+        Err(e) => pad.message = e.to_string(),
     }
     for path in paths {
         if let Err(e) = pad.add(&path, force) {
@@ -189,9 +204,6 @@ impl Notepad {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        if self.print {
-            return Ok(());
-        }
         if self.journal.is_none() {
             self.journal = Some(Journal::new()?);
         }
@@ -526,9 +538,9 @@ impl Tool for Notepad {
             ui.tab(button(right, 0., width - 2.), TAB + i as u64, &name, i == self.active);
             right += width;
         }
-        ui.button(button(right, 0., 28.), NEW, "+");
-        ui.button(button(area.w - 61., 0., 29.), LIST, "⌄");
-        ui.button(button(area.w - 30., 0., 29.), CLOSE, "×");
+        ui.icon_button(button(right, 0., 28.), NEW, Icon::Plus, tr("새 탭", "New tab"));
+        ui.icon_button(button(area.w - 61., 0., 29.), LIST, Icon::Down, tr("탭 목록", "List tabs"));
+        ui.icon_button(button(area.w - 30., 0., 29.), CLOSE, Icon::Close, tr("탭 닫기", "Close tab"));
         for (i, (id, label)) in [
             (FILE, tr("파일", "File")),
             (TOOLS, tr("편집", "Edit")),
@@ -566,7 +578,7 @@ impl Tool for Notepad {
                 ui.tab(button(x, y, w - 2.), id, label, active);
                 x += w;
             }
-            ui.button(button(area.w - 27., y, 27.), 55, "×");
+            ui.icon_button(button(area.w - 27., y, 27.), 55, Icon::Close, tr("찾기 닫기", "Close search"));
             y += 31.;
         }
         self.draw_text(ui, Rect::new(area.x, area.y + y, area.w, area.h - y - 29.));
@@ -589,11 +601,6 @@ impl Tool for Notepad {
         let tick = matches!(event, Event::Tick);
         let result = (|| -> io::Result<()> {
             match event {
-                Event::Start if self.print => {
-                    let result = self.command(cx, PRINT);
-                    cx.close();
-                    result?;
-                }
                 Event::Tick if self.changed => self.flush()?,
                 Event::Key(key) => self.key(cx, key)?,
                 Event::Text(text) => self.text(&text)?,

@@ -1,5 +1,7 @@
+mod layout;
 use super::{EDIT, Notepad, SCROLL, document::Document};
 use crate::frame::{Align, Point, Rect, Style, Ui, Weight, tr};
+use layout::Layout;
 
 pub(super) struct Row {
     y: f32,
@@ -28,7 +30,7 @@ impl Notepad {
 
     pub(super) fn vertical(&mut self, up: bool, extend: bool) {
         let doc = &mut self.tabs[self.active];
-        let Some((index, row)) = self.rows.iter().enumerate().find(|(_, r)| {
+        let Some((index, row)) = self.rows.iter().enumerate().rfind(|(_, r)| {
             let (a, b) = r.bounds();
             (a..=b).contains(&doc.caret)
         }) else {
@@ -75,13 +77,14 @@ impl Notepad {
         if area.w < 20. || area.h < 10. {
             return;
         }
-        let font = Style::new(self.zoom as f32, Weight::Regular).fixed();
+        let font = Style::new(self.zoom as f32, Weight::Regular);
         let height = (font.size * 1.55).ceil();
         let gutter = if self.numbers { (font.size * 4.5).min(area.w * 0.2) } else { 4. };
         let t = ui.theme;
         let width = (area.w - gutter - 14.).max(1.);
         let page = (area.h / height).floor().max(1.) as usize;
-        let columns = (width / ui.canvas.advance('0', font).max(1.)).floor().max(1.) as usize;
+        let cell = ui.canvas.advance('0', font.fixed()).max(1.);
+        let columns = (width / cell).floor().max(1.) as usize;
         let doc = &mut self.tabs[self.active];
         if self.follow {
             let displayed = self.rows.iter().any(|r| {
@@ -131,14 +134,8 @@ impl Notepad {
             let x = area.x + gutter;
             let row_area = Rect::new(x, y, width, height);
             let (mut text, positions, mut next, newline) = read_row(doc, at, columns * 3 + 8);
-            let mut stops = ui.canvas.stops_of(&text, font);
-            if stops.len() == 1 && !text.is_empty() {
-                let mut x = 0.;
-                for (offset, ch) in text.char_indices() {
-                    x += ui.canvas.advance(ch, font).max(1.);
-                    stops.push((offset + ch.len_utf8(), x));
-                }
-            }
+            let mut layout = Layout::new(ui.canvas, &text, font, cell);
+            let stops = &layout.stops;
             let fit = stops.partition_point(|(_, offset)| *offset <= width).saturating_sub(1).max(1);
             let mut cut = fit.min(positions.len() - 1);
             let overflowing = cut + 1 < positions.len() || !newline && next < doc.len();
@@ -149,19 +146,16 @@ impl Notepad {
             {
                 cut = stops.partition_point(|(i, _)| *i <= space).min(cut);
             }
-            // A tab expands to spaces but still consumes exactly one character.
-            while cut + 1 < positions.len() && positions[cut] == at {
-                cut += 1;
-            }
             if cut + 1 < positions.len() {
                 text.truncate(stops[cut].0);
-                stops.truncate(cut + 1);
+                // Joining and ligatures can change at the new end of a run.
+                layout = Layout::new(ui.canvas, &text, font, cell);
             }
             let end = positions[cut];
             if overflowing {
                 next = if self.wrap { end } else { doc.next(doc.line_end(end)) };
             }
-            let coords = stops.iter().zip(&positions).map(|((_, offset), p)| (*p, x + offset)).collect();
+            let coords = layout.stops.iter().zip(&positions).map(|((_, offset), p)| (*p, x + offset)).collect();
             let row = Row { stops: coords, y, next };
             if selection.start < next && selection.end > at {
                 let a = row.x(selection.start.max(at));
@@ -170,6 +164,7 @@ impl Notepad {
                     ui.canvas.fill(Rect::new(a, y, b - a, height), t.accent_soft);
                 }
             }
+            layout.draw(ui.canvas, &text, row_area, t.ink);
             if (at..=end).contains(&doc.caret) && !(overflowing && self.wrap && doc.caret == end && next == end) {
                 let caret = Rect::new(row.x(doc.caret), y + 2., 1.4, height - 4.);
                 if ui.focused.is_none_or(|id| id == EDIT) {
@@ -180,7 +175,6 @@ impl Notepad {
                 let col = positions.partition_point(|pos| *pos < doc.caret);
                 current = line.map(|line| (line + 1, col + 1));
             }
-            ui.canvas.text(&text, row_area, font, t.ink);
             accessible.push_str(&text);
             accessible.push('\n');
             self.rows.push(row);
@@ -216,16 +210,48 @@ fn read_row(doc: &Document, at: usize, limit: usize) -> (String, Vec<usize>, usi
             return (text, positions, doc.next(at + delta), true);
         }
         delta += n;
-        if ch == '\t' {
-            let width = 4 - (positions.len() - 1) % 4;
-            for i in 0..width {
-                text.push(' ');
-                positions.push(if i + 1 == width { at + delta } else { at + delta - n });
-            }
-        } else {
-            text.push(ch);
-            positions.push(at + delta);
-        }
+        text.push(ch);
+        positions.push(at + delta);
     }
     (text, positions, at + delta, false)
+}
+
+#[test]
+#[ignore = "uses the offscreen DirectWrite renderer"]
+fn mixed_text_keeps_file_boundaries_and_measured_advances() {
+    use crate::frame::Canvas;
+    use tsuta_ui::graphics::Device;
+    let mut pad = Notepad::default();
+    let korean = "식물의 잎과 줄기";
+    let line = format!("iiii  {korean}\t12.50\nWWWW  {korean}\t98.00\n");
+    pad.text(&line).unwrap();
+    pad.text(&"한글A".repeat(50)).unwrap();
+    pad.doc_mut().set(0, false);
+    let font = Style::new(pad.zoom as f32, Weight::Regular);
+    let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
+    let natural = canvas.width(korean, font);
+    let latin = canvas.width("iiii  ", font.fixed());
+    for (dark, scale) in [(false, 1.), (true, 1.5)] {
+        crate::frame::snapshot(&mut pad, (490. * scale) as u32, (640. * scale) as u32, scale, dark).unwrap();
+        let first = &pad.rows[0];
+        let second = &pad.rows[1];
+        let left = first.x(0);
+        let start = 6;
+        let end = start + korean.len();
+        let second_start = line.find("WWWW").unwrap();
+        assert!((first.x(start) - left - latin).abs() < 0.01);
+        assert!((first.x(end) - first.x(start) - natural).abs() < 0.01);
+        for offset in [start, end, end + 1] {
+            assert!((first.x(offset) - second.x(second_start + offset)).abs() < 0.01);
+        }
+        for row in &pad.rows {
+            for &(position, x) in &row.stops {
+                assert_eq!(pad.index_at(Point { x, y: row.y + 1. }), position);
+                assert_eq!(pad.doc().boundary(position), position);
+            }
+        }
+        assert!(pad.rows.len() > 3);
+        assert_eq!(pad.rows[2].bounds().1, pad.rows[3].bounds().0);
+        assert_eq!(pad.rows.last().unwrap().bounds().1, pad.doc().len());
+    }
 }
