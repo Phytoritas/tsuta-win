@@ -1,10 +1,15 @@
 //! Deliver a copy only to the window that asked for the panel.
 use crate::{WindowId, tidy::is_held, windows::process_of};
+use std::{thread::sleep, time::Duration};
 use windows::Win32::{
     Foundation::HWND,
-    System::DataExchange::GetClipboardOwner,
+    System::DataExchange::{GetClipboardOwner, GetOpenClipboardWindow},
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::GetForegroundWindow},
 };
+
+/// The window comes to the front in its own time, and others read a changed clipboard at once.
+const LOOKS: u32 = 15;
+const BETWEEN: Duration = Duration::from_millis(40);
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Destination {
@@ -28,7 +33,15 @@ impl Destination {
         .then_some(window)
     }
 
+    /// Waits a short while until the window can take the keys.
     pub(super) fn ready(self, owner: HWND) -> bool {
+        (0..LOOKS).take_while(|_| self.window().is_some()).any(|_| {
+            sleep(BETWEEN);
+            self.can_take(owner)
+        })
+    }
+
+    fn can_take(self, owner: HWND) -> bool {
         if is_held(self.window) {
             return false;
         }
@@ -38,6 +51,7 @@ impl Destination {
                 .into_iter()
                 .all(|key| GetAsyncKeyState(key.0.into()) >= 0)
                 && GetClipboardOwner().ok() == Some(owner)
+                && GetOpenClipboardWindow().is_err()
                 && self.window() == Some(GetForegroundWindow())
         }
     }

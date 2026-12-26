@@ -10,6 +10,7 @@
 ### Fixed
 
 - After Tsuta Win is removed, folders on the desktop return to the Windows picture right away.
+- Pasting from the clipboard list waits a moment until the window is ready, so a paste does not get lost.
 
 ## 0.2.1
 
