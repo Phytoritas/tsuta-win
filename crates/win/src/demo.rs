@@ -1015,13 +1015,13 @@ impl Demo {
             }
             Screen::SnapPlate => SnapChange::Drag { window, monitor, at: (0, 0), pane: false, target, over: None },
             _ if which == "keys" => SnapChange::Ask { window: WindowId(0), monitor },
-            _ if which == "lit" || which == "drag" => SnapChange::Drag {
+            _ if matches!(which, "top" | "lit" | "drag") => SnapChange::Drag {
                 window,
                 monitor,
                 at: (0, 0),
                 pane: true,
                 target: target.filter(|_| which == "drag"),
-                over: Some((plan, 0)),
+                over: (which != "top").then_some((plan, 0)),
             },
             _ => {
                 let button = Pixels::new(work.right - px(92.0), work.top + px(12.0), px(46.0), px(32.0));
