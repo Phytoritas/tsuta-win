@@ -45,7 +45,7 @@ struct Settings {
 }
 
 pub(crate) fn home() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|path| PathBuf::from(path).join("Tsuta").join("Tools"))
+    std::env::var_os("LOCALAPPDATA").map(|path| PathBuf::from(path).join("Tsuta Win").join("Tools"))
 }
 
 impl Settings {

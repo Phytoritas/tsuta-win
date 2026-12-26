@@ -70,8 +70,8 @@ en.Disks=Disk Management
 ko.Disks=디스크 관리
 en.Player=Media Player
 ko.Player=미디어 플레이어
-en.RemoveSettings=Also delete local data for both programs, including notes, saved drawer copies, clipboard history, favorites, tags and settings?
-ko.RemoveSettings=메모, 서랍에 저장한 사본, 클립보드 기록, 즐겨찾기, 태그와 설정 등 두 프로그램에 저장된 자료도 함께 지울까요?
+en.RemoveSettings=Also delete the local data of Tsuta Win, Trellis and the tools, including notes, unsaved Notepad tabs, saved drawer copies, clipboard history, favorites, tags and settings?
+ko.RemoveSettings=메모와 메모장의 저장하지 않은 탭, 서랍에 저장한 사본, 클립보드 기록, 즐겨찾기, 태그와 설정 등 Tsuta Win과 Trellis, 도구에 저장된 자료도 함께 지울까요?
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
