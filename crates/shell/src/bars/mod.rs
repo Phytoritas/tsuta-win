@@ -102,7 +102,7 @@ impl Bars {
 impl Drop for Bars {
     fn drop(&mut self) {
         // The listener may be waiting for Explorer. Reveal its windows now.
-        if lock(&self.mode).take() == Some(Mode::Instead) {
+        if lock(&self.mode).take() == Some(Mode::Instead) && !crate::desktop::active() {
             taskbar::show(&taskbar::windows_of_taskbar(), true);
         }
     }
@@ -141,7 +141,9 @@ impl Keeper {
         active: Arc<Mutex<Option<Mode>>>,
     ) -> Result<Keeper> {
         make_class()?;
-        taskbar::recover(&home);
+        if !crate::desktop::active() {
+            taskbar::recover(&home);
+        }
         let front = (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND);
         let mode = options.mode;
         let mut keeper = Keeper {
@@ -162,7 +164,7 @@ impl Keeper {
         };
         keeper.set_mode(mode);
         keeper.follow_monitors();
-        if keeper.replacing() {
+        if keeper.replacing() && !crate::desktop::active() {
             taskbar::stay_hidden(|| keeper.replacing());
         }
         keeper.tell(BarChange::Ready);
@@ -201,7 +203,9 @@ impl Keeper {
         }
         self.place_all();
         if self.replacing() {
-            taskbar::show(&taskbar::windows_of_taskbar(), false);
+            if !crate::desktop::active() {
+                taskbar::show(&taskbar::windows_of_taskbar(), false);
+            }
             self.start_host();
         }
     }
@@ -218,7 +222,8 @@ impl Keeper {
 
     fn kept(&self) -> Vec<Rect> {
         match self.options.mode {
-            Mode::Instead => taskbar::kept_places(),
+            Mode::Instead if !crate::desktop::active() => taskbar::kept_places(),
+            Mode::Instead => Vec::new(),
             Mode::Beside => Vec::new(),
         }
     }
@@ -273,6 +278,11 @@ impl Keeper {
     }
 
     fn set_mode(&mut self, mode: Mode) {
+        if crate::desktop::active() {
+            self.options.mode = Mode::Instead;
+            *lock(&self.mode) = Some(Mode::Instead);
+            return;
+        }
         if self.options.mode == mode {
             return;
         }
@@ -314,6 +324,10 @@ impl Keeper {
     }
 
     fn explorer_is_back(&mut self) {
+        if crate::desktop::active() {
+            self.tray.check_order();
+            return;
+        }
         self.tray.refresh();
         if self.options.mode == Mode::Beside {
             taskbar::restore(&self.home);
@@ -385,6 +399,11 @@ impl Listener for Keeper {
 
 impl Drop for Keeper {
     fn drop(&mut self) {
+        if crate::desktop::active() {
+            self.strips.clear();
+            self.host = None;
+            return;
+        }
         self.taskbar = None;
         if self.options.mode == Mode::Instead {
             taskbar::show(&taskbar::windows_of_taskbar(), true);

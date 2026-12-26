@@ -21,6 +21,7 @@ const CLASS: PCWSTR = w!("Shell_TrayWnd");
 const BAND: PCWSTR = w!("TaskbandHWND");
 
 mod appbar;
+mod edges;
 mod late;
 pub(crate) use appbar::appbar;
 
@@ -131,7 +132,7 @@ impl Drop for Window {
 }
 
 fn raise(window: HWND) {
-    let real = taskbar();
+    let real = (!crate::desktop::active()).then(taskbar).flatten();
     // Taskbar button progress and overlays still belong to Explorer's task band.
     let band = real.and_then(|bar| {
         let other = unsafe { GetPropW(bar, BAND) };
@@ -147,6 +148,7 @@ fn raise(window: HWND) {
     // Clients also use GetWindowRect on the first tray window.
     let area = real
         .and_then(|real| super::bounds(real.0 as isize))
+        .or_else(|| crate::desktop::active().then(edges::primary).flatten())
         .unwrap_or_default();
     let flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_HIDEWINDOW;
     let _ = unsafe {
@@ -171,6 +173,9 @@ struct Relay {
 
 impl Relay {
     fn explorer(&self) -> Option<HWND> {
+        if crate::desktop::active() {
+            return None;
+        }
         if let Some((window, process)) = self.explorer.get()
             && process_of(window) == process
         {

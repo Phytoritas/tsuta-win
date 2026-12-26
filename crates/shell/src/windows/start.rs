@@ -88,25 +88,31 @@ pub(crate) fn execute(start: &Start, admin: bool) -> Result<()> {
         Target::App(id) => std::ffi::OsStr::new(id),
         Target::File(path) => path.as_os_str(),
     };
-    if tsuta_takeover::redirect_command(program, &start.arguments, start.folder.as_deref(), admin)
-        .map_err(|error| windows::core::Error::from_hresult(windows::core::HRESULT::from_win32(error.raw_os_error().unwrap_or(1) as u32)))?
+    if tsuta_takeover::redirect_command(program, &start.arguments, start.folder.as_deref(), admin)?
     {
         return Ok(());
     }
     let arguments = wide(&start.arguments);
     let file = match &start.target {
         Target::App(id) if id.contains('!') => {
-            let make = &ApplicationActivationManager;
-            unsafe {
-                let manager: IApplicationActivationManager =
-                    CoCreateInstance(make, None, CLSCTX_LOCAL_SERVER)?;
-                manager.ActivateApplication(
-                    PCWSTR(wide(id).as_ptr()),
-                    PCWSTR(arguments.as_ptr()),
-                    AO_NONE,
-                )?;
+            let activated = unsafe {
+                let manager: Result<IApplicationActivationManager> =
+                    CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER);
+                manager.and_then(|manager| {
+                    manager.ActivateApplication(
+                        PCWSTR(wide(id).as_ptr()),
+                        PCWSTR(arguments.as_ptr()),
+                        AO_NONE,
+                    )
+                })
+            };
+            match activated {
+                Ok(_) => return Ok(()),
+                // Some shells provide the AppsFolder activation verb before
+                // the out-of-process activation manager becomes available.
+                Err(_) if crate::desktop::active() => wide(format!("shell:AppsFolder\\{id}")),
+                Err(error) => return Err(error),
             }
-            return Ok(());
         }
         Target::App(id) => wide(format!("shell:AppsFolder\\{id}")),
         Target::File(path) => wide_path(path),

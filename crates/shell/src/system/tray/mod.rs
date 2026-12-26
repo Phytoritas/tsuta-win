@@ -128,23 +128,89 @@ impl Next {
 
 type Check = Arc<Mutex<Next>>;
 
-pub struct Tray(Pump<Keeper>, Check, Link);
+pub struct Tray(Worker, Check, Link);
+
+enum Worker {
+    Explorer(Pump<Keeper>),
+    Desktop(Pump<Devices>),
+}
+
+/// Without Explorer there are no UI Automation buttons to sample. Programs
+/// speak directly to the tray host, the shell supplies only the eject menu.
+struct Devices(Link);
+
+impl Devices {
+    fn refresh(&self) {
+        let icons = if crate::system::drives::devices().is_empty() {
+            Vec::new()
+        } else {
+            vec![TrayIcon {
+                id: REMOVAL.into(),
+                key: Some(REMOVAL.into()),
+                promoted: true,
+                name: String::new(),
+                picture: None,
+                plain: false,
+                process: None,
+            }]
+        };
+        self.0.fallback(icons, false);
+    }
+}
+
+impl Listener for Devices {
+    fn message(&mut self, window: HWND, message: u32, w: WPARAM, _: LPARAM) -> Option<LRESULT> {
+        match message {
+            live::CHANGED => self.0.publish(),
+            live::REREAD => self.0.rereading(),
+            WM_DEVICECHANGE if matches!(w.0, 7 | 0x8000 | 0x8004) => unsafe {
+                SetTimer(Some(window), 1, 400, None);
+            },
+            WM_TIMER => {
+                let _ = unsafe { KillTimer(Some(window), 1) };
+                self.refresh();
+            }
+            _ => return None,
+        }
+        Some(LRESULT(0))
+    }
+}
+
+impl Drop for Devices {
+    fn drop(&mut self) {
+        self.0.listen(HWND::default(), None);
+    }
+}
 
 impl Tray {
     pub(crate) fn finish_in_background(self) {
-        self.0.finish_in_background();
+        match self.0 {
+            Worker::Desktop(pump) => pump.finish_in_background(),
+            Worker::Explorer(pump) => pump.finish_in_background(),
+        }
     }
 
     pub(crate) fn start(link: Link, sink: Sink, trouble: Trouble) -> std::io::Result<Tray> {
         let check = Check::default();
         let shared = check.clone();
         let clients = link.clone();
+        if crate::desktop::active() {
+            let make = move |window| {
+                clients.listen(window, Some(sink));
+                let devices = Devices(clients);
+                devices.refresh();
+                Ok(devices)
+            };
+            return Pump::start("removable devices", Ear::Broadcasts, make, trouble)
+                .map(|pump| Tray(Worker::Desktop(pump), check, link));
+        }
         let make = move |window| {
             trace(format_args!("starting"));
             Keeper::new(window, sink, shared, clients)
                 .inspect_err(|e| trace(format_args!("start failed {:?}", e.code())))
         };
-        Pump::start("tray", Ear::Broadcasts, make, trouble).map(|pump| Tray(pump, check, link))
+        Pump::start("tray", Ear::Broadcasts, make, trouble)
+            .map(|pump| Tray(Worker::Explorer(pump), check, link))
     }
 
     pub fn wish(&self, wish: TrayWish) {
@@ -157,7 +223,10 @@ impl Tray {
         if wish == TrayWish::Check && !lock(&self.1).changed(Instant::now(), bounds) {
             return;
         }
-        self.0.run(move |keeper| keeper.carry_out(&wish));
+        match &self.0 {
+            Worker::Explorer(pump) => pump.run(move |keeper| keeper.carry_out(&wish)),
+            Worker::Desktop(_) => self.2.publish(),
+        }
     }
 }
 

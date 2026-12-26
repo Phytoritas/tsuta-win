@@ -12,7 +12,7 @@ impl<F: Frames> Program<F> {
         let ready = !self.locked
             && !self.trouble
             && self.state.settings.instead
-            && self.state.settings.group_alt_tab
+            && (self.state.settings.group_alt_tab || tsuta_shell::desktop::active())
             && !self.sites.is_empty()
             && self.state.apps.iter().any(|app| !app.windows.is_empty());
         keys.enable(ready);
@@ -26,8 +26,7 @@ impl<F: Frames> Program<F> {
             && !self.trouble
             && self.state.settings.instead
             && self.state.settings.notification_shortcuts
-            && self.state.starts.is_some()
-            && std::env::var_os("TSUTA_HOME").is_none()
+            && (tsuta_shell::desktop::active() || (self.state.starts.is_some() && std::env::var_os("TSUTA_HOME").is_none()))
             && self.sites.iter().any(|site| !site.slim)
     }
 
@@ -123,6 +122,10 @@ impl<F: Frames> Program<F> {
         let state = &mut self.state;
         let mut visit =
             Visit::new(session, monitor, state.settings.switch_this_monitor, origin, &state.switches.recent, &state.apps);
+        // There is no Explorer switcher to delegate to when grouping is off.
+        if !state.settings.group_alt_tab && !windows {
+            visit.ungroup(&state.apps);
+        }
         if visit.selected().is_none() || (windows && (origin.is_none() || visit.selected().map(|open| open.id) != origin)) {
             self.failed_switch(session);
             return;
@@ -133,7 +136,10 @@ impl<F: Frames> Program<F> {
 
     pub(super) fn switch(&mut self, Switch { session, action }: Switch) {
         if let Action::Begin { windows, back, .. } = action {
-            if !self.locked && self.state.settings.instead && self.state.settings.group_alt_tab {
+            if !self.locked
+                && self.state.settings.instead
+                && (self.state.settings.group_alt_tab || tsuta_shell::desktop::active())
+            {
                 self.begin_switch(session, windows, back);
             } else {
                 self.state.switches.finish(session);

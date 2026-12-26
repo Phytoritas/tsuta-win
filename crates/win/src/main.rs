@@ -1,7 +1,9 @@
 #![windows_subsystem = "windows"]
 
+use std::os::windows::io::BorrowedHandle;
 use std::process::ExitCode;
 use tsuta_shell::bars::{BarOptions, Mode, watch_taskbar_if_asked};
+use tsuta_shell::desktop;
 use tsuta_shell::startup::Startup;
 use tsuta_shell::windows::serve_looks;
 use tsuta_ui::desk::BAR_HEIGHT;
@@ -11,6 +13,7 @@ use tsuta_win::settings;
 
 /// tsuta-win.exe [--trial [--edge top|bottom] | --appbar | --replace-bar] [--monitor number] [--no-keys]
 /// tsuta-win.exe --quit | --forget
+/// tsuta-win.exe --shell | --shell-live | --leave-shell
 ///
 /// A trial bar lies above the other windows and changes nothing of Windows. It is the usual way as long as
 /// TaskbarGlass runs or TSUTA_HOME is set. Monitors count from 1. The program ends with 2 when another one runs
@@ -27,6 +30,16 @@ fn main() -> ExitCode {
     trellis_files::keep_shell_apart();
     let value = |name: &str| given.iter().position(|word| word == name).and_then(|place| given.get(place + 1));
     let ended = |well: bool| if well { ExitCode::SUCCESS } else { ExitCode::from(1) };
+    if let [command, pid] = given.as_slice()
+        && command == "--watch-shell"
+    {
+        return ended(pid.parse().is_ok_and(|pid| desktop::watch(pid, &settings::home()).is_ok()));
+    }
+    if let [command, pid] = given.as_slice()
+        && command == "--immersive-shell"
+    {
+        return ended(pid.parse().is_ok_and(|pid| desktop::immersive(pid).is_ok()));
+    }
     if has(SET_UP_FOLDER_ICONS) {
         return ended(value(SET_UP_FOLDER_ICONS).is_some_and(|user| set_up_folder_icons(user)));
     }
@@ -46,9 +59,66 @@ fn main() -> ExitCode {
     if has("--quit") {
         return ended(Only::end_the_other(&home));
     }
-    let Ok(Some(only)) = Only::claim(&home) else { return ExitCode::from(2) };
+    if given == ["--leave-shell"] {
+        if desktop::running() && !Only::end_the_other(&home) || desktop::restore().is_err() {
+            return ExitCode::from(1);
+        }
+        return ended(match Only::claim(&home) {
+            Ok(Some(only)) => {
+                drop(only);
+                desktop::start_bar().is_ok()
+            }
+            Ok(None) => true,
+            Err(_) => false,
+        });
+    }
+    let at_logon = given == ["--shell"];
+    let sign_in = at_logon && desktop::unclaimed();
+    let recovery = match given.as_slice() {
+        [command, pid] if command == "--shell-recover" => pid.parse::<u32>().ok(),
+        _ => None,
+    };
+    let desktop_mode = at_logon || recovery.is_some() || given == ["--shell-live"];
+    if desktop_mode {
+        if desktop::running() {
+            return ExitCode::SUCCESS;
+        }
+        if at_logon && desktop::shift() {
+            return ended(desktop::restore().is_ok());
+        }
+        if !Only::end_the_other(&home) {
+            if sign_in {
+                let _ = desktop::restore();
+            }
+            return ExitCode::from(2);
+        }
+    }
+    let Ok(Some(only)) = Only::claim(&home) else {
+        if sign_in {
+            let _ = desktop::restore();
+        }
+        return ExitCode::from(2);
+    };
+    let mut session = if desktop_mode {
+        let quit = unsafe { BorrowedHandle::borrow_raw(only.quit.0) };
+        match desktop::Session::start(&home, recovery, quit) {
+            Ok(session) => Some(session),
+            Err(error) => {
+                eprintln!("Desktop startup failed ({:?})", error.raw_os_error());
+                // Exit Explorer may have been refused. Keep the switches
+                // accessible in the same bar that launched the handoff.
+                if given == ["--shell-live"] && desktop::explorer_owns_desktop() {
+                    drop(only);
+                    let _ = desktop::start_bar();
+                }
+                return ExitCode::from(3);
+            }
+        }
+    } else {
+        None
+    };
 
-    let real = has("--appbar") || has("--replace-bar");
+    let real = desktop_mode || has("--appbar") || has("--replace-bar");
     let trial = has("--trial") || !real && (is_running("TaskbarGlass") || std::env::var_os("TSUTA_HOME").is_some());
     if trial {
         // Trial has no Bars service to finish a previous run's recovery.
@@ -60,7 +130,7 @@ fn main() -> ExitCode {
         monitor: value("--monitor").and_then(|number| number.parse::<usize>().ok()).and_then(|number| number.checked_sub(1)),
         keys: !has("--no-keys"),
     };
-    let mode = if has("--replace-bar") { Mode::Instead } else { Mode::Beside };
+    let mode = if desktop_mode || has("--replace-bar") { Mode::Instead } else { Mode::Beside };
     let bars = BarOptions { height: BAR_HEIGHT as i32, mode };
     let shell = tsuta_shell::Options { bars, ..Default::default() };
     let started = Host::start(options, |window| {
@@ -70,8 +140,14 @@ fn main() -> ExitCode {
     });
     match started {
         Ok(mut host) => {
+            if let Some(session) = &mut session
+                && session.ready(sign_in).is_err()
+            {
+                return ExitCode::from(3);
+            }
             host.run(Some(only.quit));
-            ExitCode::SUCCESS
+            drop(host);
+            ended(session.is_none_or(|session| session.leave().is_ok()))
         }
         Err(_) => ExitCode::from(3),
     }

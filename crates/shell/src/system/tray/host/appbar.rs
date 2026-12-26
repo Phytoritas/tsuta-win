@@ -29,6 +29,9 @@ fn returns_area(request: u32) -> bool {
 /// In-process SHAppBarMessage can pass a raw pointer. Never accept one from
 /// WM_COPYDATA. Our own strips can ask Explorer directly in that case.
 pub(crate) fn appbar(request: u32, data: &mut APPBARDATA) -> usize {
+    if crate::desktop::active() {
+        return super::edges::request(request, data);
+    }
     if unsafe { FindWindowW(CLASS, None) }
         .ok()
         .is_none_or(|window| process_of(window) != std::process::id())
@@ -73,6 +76,9 @@ fn direct(request: u32, data: &mut APPBARDATA) -> usize {
 impl Packet {
     pub(super) fn reply(mut self, relay: &Relay, w: WPARAM) -> Option<LRESULT> {
         if !returns_area(self.request) {
+            if crate::desktop::active() && self.about[0] == 40 {
+                return Some(self.local());
+            }
             return None;
         }
         let source = HANDLE(self.block as usize as *mut _);
@@ -86,7 +92,11 @@ impl Packet {
         {
             return Some(LRESULT(0));
         }
-        let answer = self.ask(relay, w);
+        let answer = if crate::desktop::active() {
+            self.local()
+        } else {
+            self.ask(relay, w)
+        };
         if answer.0 != 0 {
             unsafe {
                 let write = SHLockShared(source, receiver);
@@ -120,6 +130,44 @@ impl Packet {
             }
         }
         Some(answer)
+    }
+
+    fn local(&mut self) -> LRESULT {
+        let [
+            _,
+            window,
+            callback,
+            edge,
+            left,
+            top,
+            right,
+            bottom,
+            low,
+            high,
+        ] = self.about;
+        let mut data = APPBARDATA {
+            cbSize: size_of::<APPBARDATA>() as u32,
+            hWnd: HWND(window as usize as _),
+            uCallbackMessage: callback,
+            uEdge: edge,
+            rc: RECT {
+                left: left as i32,
+                top: top as i32,
+                right: right as i32,
+                bottom: bottom as i32,
+            },
+            lParam: LPARAM((u64::from(low) | (u64::from(high) << 32)) as isize),
+        };
+        let answer = super::edges::request(self.request, &mut data);
+        let rect = data.rc;
+        self.about[3..8].copy_from_slice(&[
+            data.uEdge,
+            rect.left as u32,
+            rect.top as u32,
+            rect.right as u32,
+            rect.bottom as u32,
+        ]);
+        LRESULT(answer as isize)
     }
 
     fn send(&mut self, relay: &Relay, w: WPARAM) -> LRESULT {

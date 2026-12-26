@@ -28,6 +28,7 @@ const CHECK_BAR: u32 = WM_OWN + 11;
 const BAR: u32 = WM_OWN + 12;
 pub(super) const RETURN_KEY: u32 = WM_OWN + 13;
 const SNAP: u32 = WM_OWN + 14;
+const TASKS: u32 = WM_OWN + 15;
 const UNUSED: VIRTUAL_KEY = VIRTUAL_KEY(0xe8);
 /// Marks our own input. Keyboard tools, remote sessions and the screen keyboard send keys as well, and those count.
 pub(crate) const OWN: usize = 0x7473_7574;
@@ -49,14 +50,16 @@ thread_local! {
     static CHECKED: Cell<Option<HWND>> = const { Cell::new(None) };
     /// When the Win key was heard for the last time.
     static LAST: Cell<Option<Instant>> = const { Cell::new(None) };
+    static TASK_KEY: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Ask Windows between Win down and the letter, outside the low-level callback.
 fn check_front() {
     let front = unsafe { GetForegroundWindow() };
-    let allowed = unsafe { SHQueryUserNotificationState() }
-        .is_ok_and(|state| state != QUNS_RUNNING_D3D_FULL_SCREEN)
-        && !crate::tidy::is_held(front.into());
+    let allowed = unsafe { SHQueryUserNotificationState() }.map_or_else(
+        |_| crate::desktop::active(),
+        |state| state != QUNS_RUNNING_D3D_FULL_SCREEN,
+    ) && !crate::tidy::is_held(front.into());
     CHECKED.set(allowed.then_some(front));
 }
 
@@ -117,6 +120,25 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         // Other tools use the same unused key to keep Start closed.
         if event.dwExtraInfo != OWN && key != UNUSED {
             let down = !event.flags.contains(LLKHF_UP);
+            if key == VK_ESCAPE {
+                if TASK_KEY.get() {
+                    TASK_KEY.set(down);
+                    return LRESULT(1);
+                }
+                if down
+                    && super::TASKS.load(std::sync::atomic::Ordering::Acquire)
+                    && read(VK_CONTROL) < 0
+                    && read(VK_SHIFT) < 0
+                    && [VK_MENU, VK_LWIN, VK_RWIN]
+                        .into_iter()
+                        .all(|key| read(key) >= 0)
+                    && unsafe { PostMessageW(Some(state.window), TASKS, WPARAM(0), LPARAM(0)) }
+                        .is_ok()
+                {
+                    TASK_KEY.set(true);
+                    return LRESULT(1);
+                }
+            }
             if state.take.start && crate::desk_menu::key(key, down) {
                 return LRESULT(1);
             }
@@ -320,6 +342,7 @@ impl Hook {
     fn stop(&mut self) {
         self.alt.reset(self.window, &self.sink);
         STATE.set(None);
+        TASK_KEY.set(false);
         CHECKED.set(None);
         MASKED.set(false);
         self.cancel();
@@ -479,6 +502,7 @@ impl Hook {
 impl Listener for Hook {
     fn message(&mut self, _: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         match message {
+            TASKS => crate::desktop::open_tool("taskmgr.exe"),
             SNAP => {
                 self.stop_mouse();
                 self.deliver();

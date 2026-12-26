@@ -92,7 +92,7 @@ impl State {
                 return Some(What::Settings);
             }
             Command::Instead(on) => {
-                self.settings.instead = *on;
+                self.settings.instead = *on || tsuta_shell::desktop::active();
                 return Some(What::Settings);
             }
             Command::NotificationShortcuts(on) => {

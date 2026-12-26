@@ -128,3 +128,8 @@ pub(crate) fn power() -> impl Iterator<Item = Deed> {
         .filter(|(_, entry)| matches!(entry.action, Power(_)))
         .filter_map(|(i, _)| deed(FIRST + i as CommandId))
 }
+
+pub(crate) fn for_action(action: Action) -> Option<Deed> {
+    let index = ENTRIES.iter().position(|entry| entry.action == action)?;
+    deed(FIRST + index as CommandId)
+}

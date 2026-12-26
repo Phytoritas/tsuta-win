@@ -31,6 +31,7 @@ const OPEN: u32 = WM_OWN;
 const CHANGED: u32 = WM_OWN + 1;
 const LEAVE: u32 = WM_OWN + 2;
 const OPENED: u32 = WM_OWN + 3;
+static TASKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub(crate) struct Keys {
     pump: Pump<Keeper>,
@@ -123,6 +124,14 @@ struct Keeper {
 
 impl Keeper {
     fn begin(&mut self) {
+        if crate::desktop::active() {
+            use windows::Win32::UI::Input::KeyboardAndMouse::*;
+            for (id, key) in [(1, VK_TAB), (2, VK_X)] {
+                let _ = unsafe {
+                    RegisterHotKey(Some(self.window), id, MOD_WIN | MOD_NOREPEAT, key.0.into())
+                };
+            }
+        }
         unsafe {
             if self.changes != 0 {
                 let _ = SHChangeNotifyDeregister(self.changes);
@@ -144,10 +153,14 @@ impl Keeper {
     }
 
     fn read(&mut self) {
+        use tsuta_takeover::{Part, Tool};
+        let tasks =
+            tsuta_takeover::state().is_ok_and(|state| state.enabled(Part::Tool(Tool::Tasks)));
+        TASKS.store(tasks, Ordering::Release);
         let mut take = Take {
-            start: self.mode == Mode::Instead,
+            start: self.mode == Mode::Instead || crate::desktop::active(),
             snap: false,
-            panels: self.mode == Mode::Instead && self.panels,
+            panels: (self.mode == Mode::Instead || crate::desktop::active()) && self.panels,
             trellis: false,
             folders: false,
         };
@@ -156,6 +169,7 @@ impl Keeper {
             && let Some(name) = program.to_str()
         {
             (take.folders, take.trellis) = choices(name, value);
+            take.trellis |= crate::desktop::active();
             self.trellis = Some(Trellis::new(program, self.link.clone()));
         }
         if !take.folders {
@@ -166,7 +180,7 @@ impl Keeper {
                 .store(self.window.0 as isize, Ordering::Relaxed);
             self.explorer = Some(Explorer::new(self.window));
         }
-        if !take.start && !take.trellis && !take.folders {
+        if !take.start && !take.trellis && !take.folders && !tasks {
             self.hook = None;
         } else if let Some(hook) = &self.hook {
             hook.run(move |hook| hook.renew(take));
@@ -190,6 +204,8 @@ impl Keeper {
 impl Listener for Keeper {
     fn message(&mut self, _: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         match message {
+            WM_HOTKEY if w.0 == 1 && crate::desktop::active() => (self.sink)(Event::TaskView),
+            WM_HOTKEY if w.0 == 2 && crate::desktop::active() => (self.sink)(Event::SystemMenu),
             OPEN => {
                 self.trellis.as_ref()?.open(&Place::Home);
             }

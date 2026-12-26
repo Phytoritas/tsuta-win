@@ -101,6 +101,8 @@ fn kind(event: &Event) -> String {
         Event::Start => "Start",
         Event::Notifications => "Win+N",
         Event::QuickSettings => "Win+A",
+        Event::TaskView => "Win+Tab",
+        Event::SystemMenu => "Win+X",
         Event::Shortcut(_) => "Bar shortcut",
         Event::Desktop(_) => "Desktop shortcut",
         Event::Switch(_) => "Switcher",
