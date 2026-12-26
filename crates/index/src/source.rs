@@ -1,8 +1,10 @@
 //! Where entries come from.
 
+use crate::index::{Wide, same_path};
 use std::{
     ffi::OsString,
-    path::PathBuf,
+    os::windows::ffi::OsStrExt,
+    path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -166,6 +168,8 @@ fn wake_scanners() {
 /// Tells sources about the end of the finder and about wishes to look again.
 #[derive(Default)]
 pub(crate) struct Signals {
+    /// Saving the index must not become a change that asks for another save.
+    saving: Option<(Wide, [Wide; 2])>,
     closed: AtomicBool,
     quiet: Mutex<Option<Instant>>,
     resume: Condvar,
@@ -178,6 +182,32 @@ pub(crate) struct Signals {
 }
 
 impl Signals {
+    pub fn for_file(file: &Path) -> Self {
+        let path = |path: &Path| path.as_os_str().encode_wide().collect::<Wide>();
+        let saving = file.parent().map(|parent| {
+            (
+                path(parent),
+                [path(file), path(&file.with_extension("new"))],
+            )
+        });
+        Self {
+            saving,
+            ..Self::default()
+        }
+    }
+
+    pub fn writes_in(&self, folder: &[u16]) -> bool {
+        self.saving
+            .as_ref()
+            .is_some_and(|(parent, _)| same_path(parent, folder))
+    }
+
+    pub fn writes(&self, path: &[u16]) -> bool {
+        self.saving
+            .as_ref()
+            .is_some_and(|(_, files)| files.iter().any(|file| same_path(path, file)))
+    }
+
     pub fn close(&self) {
         self.closed.store(true, Ordering::Release);
         *self.quiet.lock().unwrap_or_else(PoisonError::into_inner) = None;

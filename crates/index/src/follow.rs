@@ -617,6 +617,10 @@ impl Follower {
             .all(|change| change.action == FILE_ACTION_MODIFIED);
         let few = changes.len() < 16;
         for change in changes {
+            if self.desk.signals.writes(&change.path) {
+                self.gathered.old_name = None;
+                continue;
+            }
             if self.plan.is_root(&change.path) || !self.plan.leaves_out(&path, &change.path) {
                 self.gathered.add(change);
             } else if change.action != FILE_ACTION_RENAMED_OLD_NAME {
