@@ -28,7 +28,7 @@ Tsuta Trellis opens folders in connected columns and shows PDF, Office and HWP d
 
 Direct2D and Windows Composition keep the interface light. Panels open in milliseconds, and drawing rests between changes. [See the measurements](https://phytoritas.github.io/tsuta-win/#speed)
 
-Install both programs for your account without administrator rights. Windows Explorer stays in place. On a new install, every switch that changes Windows is off. Your files and settings stay on your PC.
+Install everything for your account without administrator rights. On a new install, every switch that changes Windows is off. Your files and settings stay on your PC.
 
 ## A day with Tsuta Win
 
@@ -48,9 +48,11 @@ Install both programs for your account without administrator rights. Windows Exp
 | Switch windows | Hold <kbd>Alt</kbd> and press <kbd>Tab</kbd>. The windows stand together by app, with live previews and the monitor each one is on. |
 | Split the screen | While Tsuta Win replaces the taskbar, hover over the maximize button or drag a window to the top of the screen. Pick a space, then choose another window from the live previews. Drag a shared edge to resize both windows. Right-click the leaf to turn off **Split the screen with Tsuta Win**. |
 | Desktop menu | While Tsuta Win replaces the taskbar, right-click the desktop or an icon for a menu in the same theme. Sort icons, create files or change the wallpaper. Hold <kbd>Shift</kbd> as you right-click to open the Windows menu. Right-click the leaf to turn off **Use Tsuta Win for the desktop menu**. |
-| Find in one line | Press <kbd>Alt</kbd>+<kbd>Space</kbd> to search for a file, launch an app, open a page of Windows Settings, calculate a result or add an appointment. |
+| Find in one line | Press <kbd>Alt</kbd>+<kbd>Space</kbd> to search for a file, launch an app, open a page of Windows Settings, calculate a result or add an appointment. Type text: before a word to look inside documents. |
 | App icons | Right-click an app on the bar for its recent files and its tasks. Drop a file on the icon to open it in that app. |
 | Pick up work | Save the current desk with a note and reopen its folders and windows later. An optional record helps you retrace the day. |
+| In place of Windows | Right-click the leaf and open **In place of Windows**. Let Tsuta Win draw the desktop and taskbar instead of Explorer, turn off Windows Search, search the file tables of NTFS drives, or choose the tools that open for you. **Turn all off** brings everything back. |
+| Tools | Notepad, Task Manager, Registry Editor, Event Viewer, Device Manager, Disk Management, Calculator and Media Player in the look of Trellis. |
 | Tidy windows | Right-click the leaf to place windows in halves or columns, on one monitor or on all of them. Change the width of your main window or undo the layout. Switch virtual desktops in the same pane. |
 | Quick settings | Click the network or Bluetooth icon to join Wi-Fi and connect devices, a VPN or a hotspot. Set the brightness of each monitor and the volume. |
 | Notifications | Click the bell to read your notifications by app, with a calendar of the month below. Choose a day to see its appointments. |
@@ -228,7 +230,8 @@ To upgrade an installed Tsuta Trellis 0.1.x, finish file operations and run the 
 
 Start `tsuta-win.exe` with `tsuta-trellis.exe` beside it. The welcome screen lets you start Tsuta Win with Windows, replace the taskbar, use a scene as wallpaper, give Windows the same theme, or open folders and <kbd>Win</kbd>+<kbd>E</kbd> in Trellis. Leave them all off to try the bar alongside Windows. You can run Trellis on its own.
 
-- **Taskbar.** Right-click the leaf. Turn off **Replace the Windows taskbar** to bring it back, or choose **Quit Tsuta Win**. The taskbar returns when Tsuta Win exits. Windows Explorer continues to draw the desktop. **Start with Windows** is in the same menu. While the taskbar is replaced, the <kbd>Win</kbd> key opens At a glance, <kbd>Win</kbd>+<kbd>N</kbd> the notifications and <kbd>Win</kbd>+<kbd>A</kbd> the quick settings. <kbd>Alt</kbd>+<kbd>Tab</kbd> groups the windows by app. The same menu turns both off.
+- **Taskbar.** Right-click the leaf. Turn off **Replace the Windows taskbar** to bring it back, or choose **Quit Tsuta Win**. The taskbar returns when Tsuta Win exits. Windows Explorer draws the desktop until you choose otherwise. **Start with Windows** is in the same menu. While the taskbar is replaced, the <kbd>Win</kbd> key opens At a glance, <kbd>Win</kbd>+<kbd>N</kbd> the notifications and <kbd>Win</kbd>+<kbd>A</kbd> the quick settings. <kbd>Alt</kbd>+<kbd>Tab</kbd> groups the windows by app. The same menu turns both off.
+- **In place of Windows.** Each switch in this pane starts off, and Windows asks an administrator where one is needed. **Turn all off** or removing Tsuta Win restores the earlier settings. If you replace the Explorer desktop, hold <kbd>Shift</kbd> while you sign in to start Explorer for that session. When Tsuta Win ends unexpectedly twice within a minute, Explorer comes back by itself. The tools open from Tsuta Win and Trellis, and other programs keep opening those of Windows.
 - **Theme.** **Use this theme in Windows** in the same menu gives Explorer, Settings and title bars the colors of Tsuta Win. Apps that draw their own title bar keep their look. Your previous colors return when you turn it off or quit Tsuta Win.
 - **Folder icons.** Windows asks an administrator once when you choose a color. Each folder on the desktop gets a hidden `desktop.ini` file, and folders with a picture of their own keep it. The last choice in the wallpaper pane brings the original icons back. The color you chose stays after you quit Tsuta Win.
 - **Folders.** In Trellis, press <kbd>Ctrl</kbd>+<kbd>,</kbd> and go to **Startup and exit**. Turn off **Open folders in Trellis** and **Open Trellis with Win+E** separately. Trellis restores the previous settings for entries that still point to it.
@@ -365,7 +368,7 @@ Tsuta Win uses `%LOCALAPPDATA%\Tsuta Win` by default.
 | `clipboard\pinned.json`, `clipboard\*.png` | Pinned clips and their pictures |
 | `drawer.json`, `drawer\` | Items in Drawer and local copies of dropped content |
 | `desks\`, `days\` | Saved desks and the optional activity record |
-| `index.bin` | The local search index |
+| `index.bin`, `index-tables.bin` | The local search index, of your folders or of all NTFS drives |
 | `weather.json`, `download-folders.json` | Cached forecast and recent destinations |
 | `icons\`, `folder-icons.json`, `desktop-folders.json` | Pictures for the folder icons and the original values to restore |
 | `taskbar.json` | What to restore while the Windows taskbar is hidden |
@@ -399,9 +402,10 @@ git clone https://github.com/Phytoritas/tsuta-win
 cd tsuta-win
 cargo build --release --locked -p tsuta-win
 cargo build --release --locked -p tsuta-trellis
+cargo build --release --locked -p tsuta-tools
 ```
 
-The two executables are in `target\release`. Run `.\target\release\tsuta-win.exe --trial` for a floating bar alongside the Windows taskbar. To install both programs from source, `.\install.ps1` builds them and opens the installer for your account.
+The three executables are in `target\release`. Run `.\target\release\tsuta-win.exe --trial` for a floating bar alongside the Windows taskbar. To install them from source, `.\install.ps1` builds them and opens the installer for your account.
 
 | Folder | What is in it |
 | --- | --- |
@@ -409,6 +413,8 @@ The two executables are in `target\release`. Run `.\target\release\tsuta-win.exe
 | `crates/shell` | Windows, monitors, clipboard, saved desks and activity |
 | `crates/ui` | Shared drawing, glass, text and motion |
 | `crates/index`, `crates/audio` | Search and scenery sounds |
+| `crates/tools` | Notepad, Task Manager and the other tools |
+| `crates/takeover` | The switches that take the place of Windows, and the way back |
 | `crates/app` | The window with its drawing, keyboard, mouse, tags and settings |
 | `crates/files` | Listing, sorting, grouping, searching, sizes, watching, previews and thumbnails |
 | `crates/documents` | Reads documents into pages and tables |

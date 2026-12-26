@@ -14,7 +14,7 @@ $part
 | File | |
 | --- | --- |
 | **Tsuta-Win-Setup.exe** | Installs Tsuta Win and Tsuta Trellis for your account. Upgrades Trellis 0.1.x in place. |
-| **Tsuta-Win-Portable.zip** | Extract the folder and keep the two programs together. Start either one. |
+| **Tsuta-Win-Portable.zip** | Extract the whole folder and keep its files together. Open tsuta-win.exe. |
 
 For Windows 11 on x64. The files have no code signature yet. Windows may show a warning when you open them.
 

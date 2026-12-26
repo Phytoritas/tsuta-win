@@ -28,7 +28,7 @@ Tsuta Trellis에서는 폴더가 초록 가지로 이어진 컬럼으로 열리�
 
 Direct2D와 Windows Composition으로 직접 그려 메모리를 적게 씁니다. 창은 밀리초 단위로 열리고, 화면이 그대로면 아무것도 다시 그리지 않습니다. [측정 결과 보기](https://phytoritas.github.io/tsuta-win/ko/#speed)
 
-관리자 권한 없이 내 계정에만 설치합니다. Windows 탐색기는 그대로 두고, Windows 동작을 바꾸는 스위치는 모두 꺼진 채로 시작합니다. 파일과 설정은 내 PC에 남습니다.
+관리자 권한 없이 내 계정에만 설치합니다. Windows 동작을 바꾸는 스위치는 모두 꺼진 채로 시작합니다. 파일과 설정은 내 PC에 남습니다.
 
 ## Tsuta Win으로 보내는 하루
 
@@ -48,13 +48,15 @@ Direct2D와 Windows Composition으로 직접 그려 메모리를 적게 씁니�
 | 창 전환 | <kbd>Alt</kbd>를 누른 채 <kbd>Tab</kbd>을 누르세요. 창이 앱별로 묶이고, 창마다 실시간 미리보기와 놓인 모니터가 보입니다. |
 | 화면 분할 | Tsuta Win이 작업 표시줄을 대신할 때 최대화 버튼에 포인터를 올리거나 창을 화면 위쪽으로 끌어 보세요. 창을 놓을 칸을 고르면 빈칸에 다른 창의 실시간 미리보기가 뜹니다. 두 창 사이의 경계를 끌면 두 창의 크기가 함께 바뀝니다. 잎을 오른쪽 버튼으로 눌러 **화면 분할에 Tsuta Win 사용**을 끌 수 있습니다. |
 | 바탕 화면 메뉴 | Tsuta Win이 작업 표시줄을 대신할 때 바탕 화면의 빈 곳이나 아이콘을 오른쪽 버튼으로 누르면 같은 테마의 메뉴가 열립니다. 아이콘을 정렬하거나 파일을 만들고 배경을 바꿔 보세요. <kbd>Shift</kbd>를 누른 채 오른쪽 버튼을 누르면 Windows 메뉴가 열립니다. 잎을 오른쪽 버튼으로 눌러 **바탕 화면 메뉴에 Tsuta Win 사용**을 끌 수 있습니다. |
-| 한 줄 찾기 | <kbd>Alt</kbd>+<kbd>Space</kbd>로 파일을 찾고 앱을 엽니다. Windows 설정 화면도 이름으로 열립니다. 계산을 하거나 일정도 추가할 수 있습니다. |
+| 한 줄 찾기 | <kbd>Alt</kbd>+<kbd>Space</kbd>로 파일을 찾고 앱을 엽니다. Windows 설정 화면도 이름으로 열립니다. 계산을 하거나 일정도 추가할 수 있습니다. 낱말 앞에 내용:을 붙이면 문서 속까지 찾습니다. |
 | 앱 아이콘 | 표시줄의 앱을 오른쪽 버튼으로 눌러 최근에 연 파일과 그 앱의 작업을 봅니다. 파일을 아이콘 위에 끌어다 놓으면 그 앱에서 열립니다. |
 | 작업 이어하기 | 지금 쓰는 책상을 메모와 함께 저장했다가 폴더와 창을 다시 엽니다. 활동 기록을 켜면 오늘 한 일을 돌아볼 수도 있습니다. |
 | 창 정리 | 잎을 오른쪽 버튼으로 눌러 모니터 하나 또는 모든 모니터의 창을 반씩 나누거나 세 칸에 배치합니다. 주로 쓰는 창의 너비를 바꾸거나 배치를 되돌려 보세요. 가상 데스크톱도 여기에서 바꿉니다. |
 | 빠른 설정 | 네트워크나 Bluetooth 아이콘을 눌러 Wi-Fi와 기기, VPN, 핫스팟을 연결합니다. 모니터마다 밝기를 맞추고 음량도 바꿉니다. |
 | 알림 | 종을 누르면 앱별로 묶은 알림과 이달의 달력이 보입니다. 날짜를 누르면 그날 일정이 나옵니다. |
 | 음량 | 표시줄 위에서 마우스 휠을 굴려 PC 전체 소리를 키우거나 줄입니다. |
+| Windows 대신 | 잎을 오른쪽 버튼으로 눌러 **Windows 대신**을 여세요. 탐색기 대신 Tsuta Win이 바탕 화면과 작업 표시줄을 맡게 하거나, Windows 검색을 끄거나, NTFS 드라이브의 파일 테이블로 검색하거나, 대신 열 도구를 고를 수 있습니다. **모두 끄기**를 누르면 원래대로 돌아갑니다. |
+| 도구 | 메모장, 작업 관리자, 레지스트리 편집기, 이벤트 뷰어, 장치 관리자, 디스크 관리, 계산기, 미디어 플레이어를 Trellis와 같은 모습으로 씁니다. |
 | 실행 중인 프로그램 | CPU, RAM, GPU 고리를 눌러 어떤 프로그램이 많이 쓰는지 보고, 멈춘 프로그램을 끝냅니다. 옆 탭에서는 시작 프로그램을 켜고 끕니다. |
 | 캘린더 연결 | 직접 만든 앱 키로 Google 캘린더와 카카오톡 톡캘린더를 연결합니다. 이 PC에 적어 둔 일정과 한 목록에 보이고, 새 일정은 고른 캘린더에 저장합니다. |
 | 트레이 아이콘 | 화살표를 눌러 숨은 아이콘을 보고, 자주 쓰는 것은 표시줄에 고정합니다. USB 아이콘을 누르면 드라이브를 열거나 안전하게 꺼냅니다. |
@@ -228,7 +230,8 @@ gh attestation verify .\Tsuta-Win-Setup.exe --repo Phytoritas/tsuta-win
 
 `tsuta-win.exe`와 `tsuta-trellis.exe`를 같은 폴더에 두고 `tsuta-win.exe`를 실행하세요. 첫 화면에서 Windows와 함께 켜기, 작업 표시줄 대신 쓰기, 배경화면으로 쓰기, Windows 창에도 테마 적용, 폴더와 <kbd>Win</kbd>+<kbd>E</kbd>를 Trellis로 열기를 고릅니다. 모두 꺼 두면 Windows 작업 표시줄과 나란히 써 볼 수 있습니다. Trellis만 따로 실행해도 됩니다.
 
-- **작업 표시줄.** 잎을 오른쪽 버튼으로 누르고 **Windows 작업 표시줄 대신 쓰기**를 끄세요. **Tsuta Win 끝내기**로 종료해도 작업 표시줄이 돌아옵니다. 바탕화면은 계속 Windows 탐색기가 맡습니다. **Windows를 켤 때 함께 켜기**도 같은 메뉴에 있습니다. 작업 표시줄을 대신하는 동안에는 <kbd>Win</kbd> 키가 지금 한눈에를, <kbd>Win</kbd>+<kbd>N</kbd>이 알림을, <kbd>Win</kbd>+<kbd>A</kbd>가 빠른 설정을 엽니다. <kbd>Alt</kbd>+<kbd>Tab</kbd>은 창을 앱별로 묶어 보여 줍니다. 두 가지 모두 같은 메뉴에서 끌 수 있습니다.
+- **작업 표시줄.** 잎을 오른쪽 버튼으로 누르고 **Windows 작업 표시줄 대신 쓰기**를 끄세요. **Tsuta Win 끝내기**로 종료해도 작업 표시줄이 돌아옵니다. 따로 바꾸기 전까지 바탕화면은 Windows 탐색기가 맡습니다. **Windows를 켤 때 함께 켜기**도 같은 메뉴에 있습니다. 작업 표시줄을 대신하는 동안에는 <kbd>Win</kbd> 키가 지금 한눈에를, <kbd>Win</kbd>+<kbd>N</kbd>이 알림을, <kbd>Win</kbd>+<kbd>A</kbd>가 빠른 설정을 엽니다. <kbd>Alt</kbd>+<kbd>Tab</kbd>은 창을 앱별로 묶어 보여 줍니다. 두 가지 모두 같은 메뉴에서 끌 수 있습니다.
+- **Windows 대신.** 이 창의 스위치는 모두 꺼진 채로 시작하고, 필요한 항목에서만 Windows가 관리자 허용을 묻습니다. **모두 끄기**를 누르거나 Tsuta Win을 제거하면 이전 설정으로 돌아갑니다. 탐색기 바탕 화면을 바꿨다면 로그인할 때 <kbd>Shift</kbd>를 누르고 있으면 그때만 탐색기로 시작합니다. Tsuta Win이 1분 안에 두 번 갑자기 끝나면 탐색기가 저절로 돌아옵니다. 도구는 Tsuta Win과 Trellis에서 열 때만 바뀌고, 다른 프로그램은 Windows의 도구를 그대로 엽니다.
 - **테마.** 같은 메뉴의 **Windows 창에도 테마 적용**을 켜면 탐색기와 설정, 제목 표시줄이 Tsuta Win의 색을 씁니다. 제목 표시줄을 직접 그리는 앱은 원래 모습 그대로입니다. 끄거나 Tsuta Win을 끝내면 이전 색으로 돌아갑니다.
 - **폴더 아이콘.** 색을 고르면 Windows가 관리자 허용을 한 번 묻고, 바탕화면의 폴더에는 숨김 파일 `desktop.ini`를 만듭니다. 직접 정한 폴더 그림은 그대로 둡니다. 배경 바꾸는 창에서 마지막 칸을 고르면 원래 아이콘으로 돌아갑니다. Tsuta Win을 끝내도 고른 색은 남습니다.
 - **폴더 열기.** Trellis에서 <kbd>Ctrl</kbd>+<kbd>,</kbd>를 누르고 **켜기와 닫기**로 가세요. **폴더를 Trellis로 열기**와 **Win+E로 Trellis 열기**를 따로 끌 수 있습니다. 그동안 다른 프로그램에서 바꾸지 않은 연결은 이전 설정으로 돌아갑니다.
@@ -365,7 +368,7 @@ Tsuta Win은 기본으로 `%LOCALAPPDATA%\Tsuta Win`에 저장합니다.
 | `clipboard\pinned.json`, `clipboard\*.png` | 고정한 클립보드 항목과 그림 |
 | `drawer.json`, `drawer\` | 서랍 목록과 담은 자료의 사본 |
 | `desks\`, `days\` | 저장한 책상과 선택 사항인 활동 기록 |
-| `index.bin` | 내 PC의 검색 색인 |
+| `index.bin`, `index-tables.bin` | 내 폴더 또는 모든 NTFS 드라이브의 검색 색인 |
 | `weather.json`, `download-folders.json` | 받아 둔 일기예보와 최근 파일을 옮긴 폴더 |
 | `icons\`, `folder-icons.json`, `desktop-folders.json` | 폴더 아이콘 그림과 되돌릴 때 쓰는 원래 값 |
 | `taskbar.json` | Windows 작업 표시줄을 숨긴 동안 보관하는 복구 정보 |
@@ -399,9 +402,10 @@ git clone https://github.com/Phytoritas/tsuta-win
 cd tsuta-win
 cargo build --release --locked -p tsuta-win
 cargo build --release --locked -p tsuta-trellis
+cargo build --release --locked -p tsuta-tools
 ```
 
-실행 파일 두 개는 `target\release`에 생깁니다. `.\target\release\tsuta-win.exe --trial`로 Windows 작업 표시줄을 유지한 채 막대를 띄워 볼 수 있습니다. 소스에서 설치하려면 `.\install.ps1`을 실행하세요. 두 프로그램을 빌드하고 내 계정에 설치할 수 있는 창을 엽니다.
+실행 파일 세 개는 `target\release`에 생깁니다. `.\target\release\tsuta-win.exe --trial`로 Windows 작업 표시줄을 유지한 채 막대를 띄워 볼 수 있습니다. 소스에서 설치하려면 `.\install.ps1`을 실행하세요. 프로그램을 모두 빌드하고 내 계정에 설치할 수 있는 창을 엽니다.
 
 | 폴더 | 내용 |
 | --- | --- |
@@ -409,6 +413,8 @@ cargo build --release --locked -p tsuta-trellis
 | `crates/shell` | 창과 모니터, 클립보드, 저장한 책상과 활동 기록 |
 | `crates/ui` | 공통 그리기, 유리, 글자, 움직임 |
 | `crates/index`, `crates/audio` | 한 줄 찾기와 풍경 소리 |
+| `crates/tools` | 메모장, 작업 관리자와 나머지 도구 |
+| `crates/takeover` | Windows를 대신하는 스위치와 되돌리기 |
 | `crates/app` | 창과 그리기, 키보드와 마우스, 태그, 설정 |
 | `crates/files` | 목록, 정렬, 묶기, 찾기, 크기 계산, 변경 감시, 미리보기, 썸네일 |
 | `crates/documents` | 문서를 쪽과 표로 읽기 |
