@@ -72,7 +72,6 @@ struct Notepad {
     wrap: bool,
     numbers: bool,
     zoom: u16,
-    print: bool,
 }
 
 impl Default for Notepad {
@@ -96,7 +95,6 @@ impl Default for Notepad {
             wrap: true,
             numbers: true,
             zoom: 15,
-            print: false,
         }
     }
 }
@@ -105,26 +103,43 @@ pub fn open(args: &[OsString]) -> crate::Opening {
     let mut pad = Notepad::default();
     pad.tabs.clear();
     let mut force = None;
+    let mut print = None;
     let mut paths = Vec::new();
     for arg in args {
         match arg.to_string_lossy().to_lowercase().as_str() {
-            "/p" | "-p" | "/pt" | "-pt" => pad.print = true,
+            "/p" | "-p" => print = Some(false),
+            "/pt" | "-pt" => print = Some(true),
             "/a" | "-a" => force = Some(Encoding::Korean),
             "/w" | "-w" => force = Some(Encoding::Le),
-            _ if !pad.print || paths.is_empty() => paths.push(PathBuf::from(arg)),
-            _ => {}
+            _ => paths.push(PathBuf::from(arg)),
         }
     }
-    if !pad.print {
-        match Journal::new() {
-            Ok(mut journal) => {
-                if let Err(e) = journal.reopen(&mut pad.tabs, &mut pad.active) {
-                    pad.message = e.to_string();
-                }
-                pad.journal = Some(journal);
+    if let Some(named) = print {
+        // A print command must never restore and print a different tab when
+        // its file is missing. The spooler resolves the installed driver.
+        let Some(path) = paths.first() else {
+            return Err(tr("인쇄할 파일이 필요해요.", "Specify a file to print.").into());
+        };
+        let printer = if named {
+            let Some(name) = paths.get(1).filter(|p| !p.as_os_str().is_empty()) else {
+                return Err(tr("프린터 이름이 필요해요.", "Specify a printer name.").into());
+            };
+            Some(name.as_os_str())
+        } else {
+            None
+        };
+        let doc = Document::open(path, force).map_err(|e| e.to_string())?;
+        printing::send(&doc, printer).map_err(|e| e.to_string())?;
+        return Ok(None);
+    }
+    match Journal::new() {
+        Ok(mut journal) => {
+            if let Err(e) = journal.reopen(&mut pad.tabs, &mut pad.active) {
+                pad.message = e.to_string();
             }
-            Err(e) => pad.message = e.to_string(),
+            pad.journal = Some(journal);
         }
+        Err(e) => pad.message = e.to_string(),
     }
     for path in paths {
         if let Err(e) = pad.add(&path, force) {
@@ -189,9 +204,6 @@ impl Notepad {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        if self.print {
-            return Ok(());
-        }
         if self.journal.is_none() {
             self.journal = Some(Journal::new()?);
         }
@@ -589,11 +601,6 @@ impl Tool for Notepad {
         let tick = matches!(event, Event::Tick);
         let result = (|| -> io::Result<()> {
             match event {
-                Event::Start if self.print => {
-                    let result = self.command(cx, PRINT);
-                    cx.close();
-                    result?;
-                }
                 Event::Tick if self.changed => self.flush()?,
                 Event::Key(key) => self.key(cx, key)?,
                 Event::Text(text) => self.text(&text)?,

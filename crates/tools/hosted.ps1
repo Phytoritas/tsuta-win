@@ -15,7 +15,7 @@ $env:TSUTA_TOOL_PREVIEWS = $folder
 $testsFound = @(& $Tests --list --format terse)
 foreach ($test in @(
     'notepad::tests::multi_gib_open', 'notepad::tests::preview', 'calculator::preview',
-    'player::preview', 'player::engine::silent_playback'
+    'player::preview', 'player::engine::silent_playback', 'notepad::printing::virtual_pdf'
 )) {
     if (($test + ': test') -notin $testsFound) { throw "Missing test $test" }
 }
@@ -117,6 +117,12 @@ Test-ToolFrame 'notepad' $note -Edit
 Test-ToolFrame 'notepad' -Recover
 if ([IO.File]::ReadAllText($note) -cne 'Moon') { throw 'Recovery changed the source file.' }
 Test-ToolFrame 'player'
+if ((Get-Command Get-Printer -ErrorAction Ignore) -and (Get-Printer -Name 'Microsoft Print to PDF' -ErrorAction Ignore)) {
+    & $Tests --ignored --exact notepad::printing::virtual_pdf --nocapture
+    if ($LASTEXITCODE) { throw 'Local PDF printing failed.' }
+} else {
+    Write-Host 'Printing not tested. The hosted image lacks Microsoft Print to PDF.'
+}
 & $Tests --ignored --exact player::engine::silent_playback --nocapture
 if ($LASTEXITCODE) { throw 'Check Media Foundation and audio endpoint availability on the runner.' }
 Write-Host 'All frame, recovery and silent playback checks passed.'

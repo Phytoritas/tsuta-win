@@ -1,5 +1,12 @@
 use super::*;
 
+#[test]
+fn incomplete_print_commands_never_restore_or_print_an_unrelated_tab() {
+    assert!(open(&[OsString::from("/P")]).is_err());
+    assert!(open(&[OsString::from("/PT"), OsString::from("input.txt")]).is_err());
+    assert!(open(&[OsString::from("/P"), OsString::from("invalid\0name")]).is_err());
+}
+
 struct Temp(PathBuf);
 impl Temp {
     fn file(label: &str) -> Self {

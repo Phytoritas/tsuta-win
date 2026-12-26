@@ -1,21 +1,49 @@
 use super::document::Document;
-use windows::Win32::Foundation::{GlobalFree, HWND};
+use std::ffi::OsStr;
+use windows::Win32::Foundation::{E_FAIL, GlobalFree, HWND};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::Xps::*;
 use windows::Win32::UI::Controls::Dialogs::*;
 use windows::core::{Error, HSTRING, PCWSTR, Result, w};
 
 pub fn print(hwnd: HWND, document: &Document) -> Result<()> {
+    choose(hwnd, document, PD_NOPAGENUMS | PD_NOSELECTION | PD_USEDEVMODECOPIESANDCOLLATE)
+}
+
+pub fn send(document: &Document, printer: Option<&OsStr>) -> Result<()> {
+    let Some(name) = printer else { return choose(HWND::default(), document, PD_RETURNDEFAULT) };
+    named(document, name, PCWSTR::null())
+}
+
+fn named(document: &Document, name: &OsStr, output: PCWSTR) -> Result<()> {
+    unsafe {
+        let dc = CreateDCW(w!("WINSPOOL"), &HSTRING::from(name), PCWSTR::null(), None);
+        if dc.is_invalid() {
+            return Err(Error::from_thread());
+        }
+        let result = pages(dc, document, output);
+        let _ = DeleteDC(dc);
+        result
+    }
+}
+
+fn choose(hwnd: HWND, document: &Document, options: PRINTDLGEX_FLAGS) -> Result<()> {
     let mut choose = PRINTDLGW {
         lStructSize: size_of::<PRINTDLGW>() as u32,
         hwndOwner: hwnd,
-        Flags: PD_RETURNDC | PD_NOPAGENUMS | PD_NOSELECTION | PD_USEDEVMODECOPIESANDCOLLATE,
+        Flags: PD_RETURNDC | options,
         nCopies: 1,
         ..Default::default()
     };
     unsafe {
         let approved = PrintDlgW(&mut choose).as_bool();
-        let result = if approved { pages(choose.hDC, document) } else { Ok(()) };
+        let result = if approved {
+            pages(choose.hDC, document, PCWSTR::null())
+        } else if options == PD_RETURNDEFAULT || CommDlgExtendedError().0 != 0 {
+            Err(Error::new(E_FAIL, crate::frame::tr("프린터를 열 수 없어요.", "Unable to open the printer.")))
+        } else {
+            Ok(())
+        };
         if !choose.hDC.is_invalid() {
             let _ = DeleteDC(choose.hDC);
         }
@@ -28,9 +56,14 @@ pub fn print(hwnd: HWND, document: &Document) -> Result<()> {
     }
 }
 
-fn pages(dc: HDC, doc: &Document) -> Result<()> {
+fn pages(dc: HDC, doc: &Document, output: PCWSTR) -> Result<()> {
     let title = HSTRING::from(doc.name());
-    let job = DOCINFOW { cbSize: size_of::<DOCINFOW>() as i32, lpszDocName: PCWSTR(title.as_ptr()), ..Default::default() };
+    let job = DOCINFOW {
+        cbSize: size_of::<DOCINFOW>() as i32,
+        lpszDocName: PCWSTR(title.as_ptr()),
+        lpszOutput: output,
+        ..Default::default()
+    };
     unsafe {
         if StartDocW(dc, &job) <= 0 {
             return Err(Error::from_thread());
@@ -109,4 +142,28 @@ fn pages(dc: HDC, doc: &Document) -> Result<()> {
         let _ = DeleteObject(HGDIOBJ(font.0));
         result
     }
+}
+
+#[test]
+#[ignore = "only the local PDF driver on a disposable hosted Windows desktop"]
+fn virtual_pdf() {
+    assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
+    let dir = std::path::PathBuf::from(std::env::var_os("TSUTA_TOOL_PREVIEWS").unwrap());
+    let path = dir.join("print.pdf");
+    assert!(!path.exists());
+    let output = HSTRING::from(path.as_path());
+    let mut doc = Document::default();
+    doc.replace(0..0, &"줄기와 잎\tStem and leaf\r\n".repeat(150)).unwrap();
+    named(&doc, OsStr::new("Microsoft Print to PDF"), PCWSTR(output.as_ptr())).unwrap();
+    let wait = std::time::Instant::now();
+    while wait.elapsed() < std::time::Duration::from_secs(15) {
+        if let Ok(bytes) = std::fs::read(&path)
+            && bytes.starts_with(b"%PDF-")
+            && bytes.windows(5).any(|w| w == b"%%EOF")
+        {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!("The PDF printer did not finish the synthetic document");
 }
