@@ -32,10 +32,11 @@ fn select(m: &Monitor, at: (i32, i32), open: bool, pane: Option<Rect>, hits: &[H
     let px = |n| pixels(n, m.dpi);
     let center = (m.work.left + m.work.right) / 2;
     let middle = (x - center).abs() <= px(180).min(m.work.width() / 3);
-    let top = y <= m.area.top + px(9);
-    let left = x <= m.area.left + px(10);
-    let right = x >= m.area.right - px(11);
-    let bottom = y >= m.area.bottom - px(10);
+    // With a single monitor Windows keeps the pointer of a drag off the bars at its edges.
+    let top = y <= m.work.top.max(m.area.top + px(9));
+    let left = x <= m.work.left.max(m.area.left + px(10));
+    let right = x >= (m.work.right - 1).min(m.area.right - px(11));
+    let bottom = y >= (m.work.bottom - 1).min(m.area.bottom - px(10));
     let at_pane = open && pane.is_some_and(|rect| inside(rect.inset(-px(10)), at));
     // Keep a path open from the bar to the cells while the pane slides out.
     let show = at_pane || (middle && y <= m.work.top + px(if open { 232 } else { 20 }));
@@ -391,6 +392,8 @@ mod tests {
         assert_eq!(one(-1, 1079).target, Some(Zone(Quarters, 3)));
         assert_eq!(one(-1, 540).target, Some(Zone(Halves, 1)));
         assert_eq!(one(-1500, 0).target, Some(Maximize));
+        assert_eq!(one(-1500, 40).target, Some(Maximize));
+        assert_eq!(one(-1500, 41).target, None);
         assert!(one(-960, 0).pane);
         let hit = Hit {
             plan: Thirds,
