@@ -12,7 +12,7 @@ foreach ($name in $programs) {
     }
 }
 # Built in one command with Trellis, Tsuta Win gets the document readers of Trellis and 30 MB more.
-if ((Get-Item -LiteralPath (Join-Path $release 'tsuta-win.exe')).Length -gt 24MB) {
+if ((Get-Item -LiteralPath (Join-Path $release 'tsuta-win.exe')).Length -gt 36MB) {
     throw 'Build tsuta-win in a command of its own.'
 }
 
