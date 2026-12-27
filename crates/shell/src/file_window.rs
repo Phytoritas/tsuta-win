@@ -60,6 +60,14 @@ fn empty(w: HWND) -> bool {
     region(w) == Some(NULLREGION)
 }
 
+/// A maximized file picker keeps WS_VISIBLE while Trellis is in front.
+/// It must not make a monitor look like it is running a full-screen app.
+pub(crate) fn covered(w: HWND) -> bool {
+    OWNER
+        .get()
+        .is_some_and(|&tag| marked(w, tag) && (empty(w) || transparent(w, tag)))
+}
+
 // Across input queues SetWindowRgn can return before the receiving
 // thread has applied the change. Wait only on the handoff worker.
 fn settled(w: HWND, tag: usize, clipped: bool) -> bool {
@@ -76,9 +84,9 @@ fn settled(w: HWND, tag: usize, clipped: bool) -> bool {
     false
 }
 
-// Explorer can paint a solid frame even while the empty region excludes all
-// input. Use opacity as a second guard on new Explorer windows only. Record
-// ownership before the change so the independent watcher can undo it too.
+// DWM can paint the original window frame even when the empty region excludes
+// all input. Use opacity as a second guard on newly identified file windows.
+// Record ownership before the change so the independent watcher can undo it too.
 fn soften(w: HWND, tag: usize) {
     unsafe {
         let style = GetWindowLongW(w, GWL_EXSTYLE) as u32;
@@ -97,6 +105,20 @@ fn soften(w: HWND, tag: usize) {
         {
             restore_layer(w, tag);
         }
+    }
+}
+
+// A reset of a layered window may replace the empty region with a complex
+// one. Do not overwrite that shape. Only our own, still fully transparent
+// layer also covers the window, independently of its region.
+fn transparent(w: HWND, tag: usize) -> bool {
+    let (mut alpha, mut flags) = (255, LWA_ALPHA);
+    unsafe {
+        GetPropW(w, LAYER).0 as usize == tag
+            && GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_LAYERED.0 != 0
+            && GetLayeredWindowAttributes(w, None, Some(&mut alpha), Some(&mut flags)).is_ok()
+            && flags == LWA_ALPHA
+            && alpha == 0
     }
 }
 
@@ -163,17 +185,13 @@ pub(crate) struct Clip {
 }
 
 impl Clip {
-    pub fn folder(id: WindowId) -> Option<Self> {
-        let clip = Self::new(id)?;
-        soften(id.handle(), clip.tag);
-        Some(clip)
-    }
-
     pub fn new(id: WindowId) -> Option<Self> {
         if !crate::desktop::active() && !crate::bars::taskbar::watcher_alive() {
             return None;
         }
-        Self::claim(id, *OWNER.get()?)
+        let clip = Self::claim(id, *OWNER.get()?)?;
+        soften(id.handle(), clip.tag);
+        Some(clip)
     }
 
     fn claim(id: WindowId, tag: usize) -> Option<Self> {
@@ -192,7 +210,7 @@ impl Clip {
         }
     }
 
-    /// Explorer can reset its frame to the default region during its
+    /// Windows can reset its frame to the default region during its
     /// initial layout. Repair only a default frame on our marked HWND,
     /// never another app's shape or a reused window.
     pub fn ensure(&self) -> bool {
@@ -203,6 +221,7 @@ impl Clip {
         }
         match region(w) {
             Some(NULLREGION) => return true,
+            _ if transparent(w, tag) => return true,
             Some(RGN_ERROR) => {}
             _ => return false,
         }
@@ -227,7 +246,8 @@ impl Clip {
     }
 
     pub fn active(&self) -> bool {
-        marked(self.id.handle(), self.tag) && empty(self.id.handle())
+        let w = self.id.handle();
+        marked(w, self.tag) && (empty(w) || transparent(w, self.tag))
     }
 }
 
@@ -242,18 +262,9 @@ mod tests {
     use super::*;
     use crate::windows::tests::TestWindow;
 
-    fn ready(title: &str) -> TestWindow {
-        let window = TestWindow::new(title);
-        // The fixture signals creation just before its message loop starts.
-        unsafe {
-            SendMessageW(window.id.handle(), WM_NULL, None, None);
-        }
-        window
-    }
-
     #[test]
-    fn explorer_opacity_follows_the_same_recovery_token_as_the_region() {
-        let window = ready("temporary frame");
+    fn file_window_opacity_follows_the_same_recovery_token_as_the_region() {
+        let window = TestWindow::tool("temporary frame");
         let w = window.id.handle();
         let initial = unsafe { GetWindowLongW(w, GWL_EXSTYLE) };
         let clip = Clip::claim(window.id, 70).unwrap();
@@ -262,6 +273,15 @@ mod tests {
         let mut alpha = 255;
         unsafe { GetLayeredWindowAttributes(w, None, Some(&mut alpha), None) }.unwrap();
         assert_eq!(alpha, 0);
+        // A frame reset must not show a native file dialog behind Trellis.
+        window.reset_frame();
+        assert_eq!(region(w), Some(RGN_ERROR));
+        alpha = 255;
+        unsafe { GetLayeredWindowAttributes(w, None, Some(&mut alpha), None) }.unwrap();
+        assert_eq!(alpha, 0);
+        assert!(clip.ensure());
+        assert!(clip.active());
+        assert!(!transparent(w, 69));
         restore(w, 70);
         assert_eq!(unsafe { GetWindowLongW(w, GWL_EXSTYLE) }, initial);
         assert!(unsafe { GetPropW(w, LAYER) }.is_invalid());
@@ -269,8 +289,24 @@ mod tests {
     }
 
     #[test]
+    fn a_layer_changed_by_the_owner_no_longer_covers_the_window() {
+        let window = TestWindow::tool("owner took the layer");
+        let w = window.id.handle();
+        let clip = Clip::claim(window.id, 74).unwrap();
+        soften(w, 74);
+        window.reset_frame();
+        unsafe { SetLayeredWindowAttributes(w, Default::default(), 178, LWA_ALPHA) }.unwrap();
+        assert!(!transparent(w, 74));
+        assert!(!clip.active());
+        drop(clip);
+        let mut alpha = 0;
+        unsafe { GetLayeredWindowAttributes(w, None, Some(&mut alpha), None) }.unwrap();
+        assert_eq!(alpha, 178);
+    }
+
+    #[test]
     fn preexisting_opacity_is_preserved() {
-        let window = ready("owner opacity");
+        let window = TestWindow::tool("owner opacity");
         let w = window.id.handle();
         unsafe {
             let style = GetWindowLongW(w, GWL_EXSTYLE);
@@ -287,7 +323,7 @@ mod tests {
 
     #[test]
     fn clip_keeps_the_owner_visible_and_is_reversible_only_by_its_owner() {
-        let window = ready("clip lifetime");
+        let window = TestWindow::unframed("clip lifetime");
         let w = window.id.handle();
         let clip = Clip::claim(window.id, 71).unwrap();
         assert!(unsafe { IsWindowVisible(w) }.as_bool());
@@ -301,12 +337,12 @@ mod tests {
 
     #[test]
     fn initial_frame_reset_is_repaired_only_while_marked() {
-        let window = ready("clip frame reset");
+        let window = TestWindow::unframed("clip frame reset");
         let w = window.id.handle();
         let tag = token(72, 17);
         let clip = Clip::claim(window.id, tag).unwrap();
-        assert_ne!(unsafe { SetWindowRgn(w, None, true) }, 0);
-        assert!(settled(w, tag, false));
+        window.reset_frame();
+        assert_eq!(region(w), Some(RGN_ERROR));
         assert!(clip.ensure());
         assert!(clip.active());
         restore(w, tag);
@@ -316,7 +352,7 @@ mod tests {
 
     #[test]
     fn an_app_custom_region_is_not_overwritten_even_on_recovery() {
-        let window = ready("clip custom");
+        let window = TestWindow::unframed("clip custom");
         let w = window.id.handle();
         let tag = token(72, 16);
         let clip = Clip::claim(window.id, tag).unwrap();

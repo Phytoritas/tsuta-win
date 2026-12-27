@@ -17,6 +17,7 @@ use crate::windows::process_of;
 use crate::{Event, Monitor, Rect, Sink, Trouble, WindowId, monitors};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Once};
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::*;
@@ -29,6 +30,8 @@ const CLASS: PCWSTR = w!("Tsuta Shell Strip");
 /// Several messages come for one change of the monitors.
 const MONITORS: usize = 1;
 const MONITORS_AFTER: u32 = 250;
+const COVER: usize = 2;
+const COVER_WAIT: Duration = Duration::from_millis(96);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -115,6 +118,30 @@ struct Strip {
     /// The part of it that Explorer keeps free for us. A hidden taskbar can hold the rest.
     reserved: Rect,
     covered_by: Option<HWND>,
+    cover: Cover,
+}
+
+/// Focus can pass through a maximized dialog for just one frame. Settle
+/// each display separately, without delaying a change on another monitor.
+#[derive(Default)]
+struct Cover {
+    announced: bool,
+    due: Option<Instant>,
+}
+
+impl Cover {
+    fn changed(&mut self, covered: bool, now: Instant) -> bool {
+        if self.announced == covered {
+            self.due = None;
+            return false;
+        }
+        if now < *self.due.get_or_insert(now + COVER_WAIT) {
+            return false;
+        }
+        self.announced = covered;
+        self.due = None;
+        true
+    }
 }
 
 struct Keeper {
@@ -244,17 +271,16 @@ impl Keeper {
     /// A program that fills one monitor stays there while the user works on another one.
     fn look_for_cover(&mut self) {
         let front = unsafe { GetForegroundWindow() };
-        if front.is_invalid() {
-            return;
-        }
+        let monitor = (!front.is_invalid()).then(|| monitor_of(front));
+        let now = Instant::now();
         let mut changes = Vec::new();
         for strip in &mut self.strips {
-            let candidate = match monitor_of(front) == strip.monitor.handle {
+            let candidate = match monitor == Some(strip.monitor.handle) {
                 true => Some(front),
                 false => strip.covered_by,
             };
             let covered = candidate.filter(|window| covers(*window, strip.monitor.area));
-            if covered.is_some() != strip.covered_by.is_some() {
+            if strip.cover.changed(covered.is_some(), now) {
                 let monitor = strip.monitor.name.clone();
                 changes.push(BarChange::Covered {
                     monitor,
@@ -262,6 +288,10 @@ impl Keeper {
                 });
             }
             strip.covered_by = covered;
+        }
+        if let Some(due) = self.strips.iter().filter_map(|strip| strip.cover.due).min() {
+            let ms = (due - now).as_millis() as u32;
+            unsafe { SetTimer(Some(self.window), COVER, ms.max(1), None) };
         }
         changes.into_iter().for_each(|change| self.tell(change));
     }
@@ -385,6 +415,10 @@ impl Listener for Keeper {
                 unsafe { SetTimer(Some(window), MONITORS, MONITORS_AFTER, None) };
                 return None;
             }
+            WM_TIMER if wparam.0 == COVER => {
+                let _ = unsafe { KillTimer(Some(window), COVER) };
+                self.look_for_cover();
+            }
             WM_TIMER => {
                 let _ = unsafe { KillTimer(Some(window), wparam.0) };
                 self.follow_monitors();
@@ -433,6 +467,7 @@ impl Strip {
             area: Rect::default(),
             reserved: Rect::default(),
             covered_by: None,
+            cover: Cover::default(),
         };
         strip.announce();
         Some(strip)
@@ -488,6 +523,7 @@ pub(crate) fn covers(window: HWND, monitor: Rect) -> bool {
     shown
         && whole_window(WindowId::from(window))
             .is_some_and(|area| space::covers(area, &class, monitor))
+        && !crate::file_window::covered(window)
 }
 
 fn make_class() -> Result<()> {
@@ -527,7 +563,24 @@ mod tests {
     use crate::store::TestFolder;
     use std::sync::Arc;
     use std::sync::mpsc::channel;
-    use std::time::Duration;
+
+    #[test]
+    fn short_focus_changes_do_not_hide_or_reshow_the_bar() {
+        let mut first = Cover::default();
+        let mut second = Cover::default();
+        let now = Instant::now();
+        assert!(!first.changed(true, now));
+        assert!(!second.changed(true, now));
+        assert!(!first.changed(false, now + COVER_WAIT / 2));
+        assert!(first.due.is_none());
+        assert!(!second.changed(true, now + COVER_WAIT / 2));
+        assert!(second.changed(true, now + COVER_WAIT));
+        assert!(!second.changed(false, now + COVER_WAIT * 2));
+        assert!(!second.changed(true, now + COVER_WAIT * 2 + COVER_WAIT / 2));
+        assert!(!second.changed(false, now + COVER_WAIT * 3));
+        assert!(second.changed(false, now + COVER_WAIT * 4));
+        assert!(!first.announced && !second.announced);
+    }
 
     #[test]
     #[ignore = "reserves 46 pixels at the upper edge of every monitor for a second, which moves maximized windows"]

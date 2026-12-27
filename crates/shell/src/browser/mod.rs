@@ -97,7 +97,7 @@ impl Dialogs {
         {
             return;
         }
-        if event == EVENT_OBJECT_CREATE && !dialog::in_front(id) {
+        if event == EVENT_OBJECT_CREATE && !dialog::starting_in_front(id) {
             return;
         }
         self.open.retain(|window, visit| visit.still_here(*window));

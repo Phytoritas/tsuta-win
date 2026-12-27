@@ -423,16 +423,19 @@ mod tests {
 
     #[test]
     fn a_window_is_hidden_and_shown_without_waiting() {
-        let window = TestWindow::new("Tsuta taskbar stand-in");
+        let window = TestWindow::tool("Tsuta taskbar stand-in");
         let handle = window.id.handle();
-        let visible = || {
-            std::thread::sleep(Duration::from_millis(80));
-            unsafe { IsWindowVisible(handle) }.as_bool()
-        };
-        show(&[handle], false);
-        assert!(!visible());
-        show(&[handle], true);
-        assert!(visible());
+        for on in [false, true] {
+            assert_ne!(unsafe { IsWindowVisible(handle) }.as_bool(), on);
+            show(&[handle], on);
+            // ShowWindowAsync posts to the fixture's thread. Observe the
+            // transition rather than assuming that thread ran in 80 ms.
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while unsafe { IsWindowVisible(handle) }.as_bool() != on {
+                assert!(Instant::now() < deadline, "visibility did not reach {on}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
     }
 
     #[test]

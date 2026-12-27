@@ -9,6 +9,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 const SOON: Duration = Duration::from_secs(5);
+const RESET_FRAME: u32 = WM_APP + 41;
 
 /// A window outside of every monitor that never takes the keyboard.
 pub(crate) struct TestWindow {
@@ -22,8 +23,48 @@ impl TestWindow {
         TestWindow::made(title, false)
     }
 
+    /// Reproduce a window resetting its own frame, not a change queued
+    /// from the thread that is trying to keep the window covered.
+    pub(crate) fn reset_frame(&self) {
+        assert_ne!(
+            unsafe { SendMessageW(self.id.handle(), RESET_FRAME, None, None) }.0,
+            0
+        );
+    }
+
     /// The thread of a hanging window does not answer until the window is dropped.
     pub fn made(title: &str, hangs: bool) -> TestWindow {
+        Self::with_style(
+            title,
+            hangs,
+            WS_OVERLAPPEDWINDOW,
+            WINDOW_EX_STYLE::default(),
+        )
+    }
+
+    /// This fixture is not testing taskbar discovery. Keep it out of the
+    /// user's running applications, including on secondary displays.
+    pub(crate) fn tool(title: &str) -> TestWindow {
+        Self::with_style(
+            title,
+            false,
+            WS_OVERLAPPEDWINDOW,
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        )
+    }
+
+    /// No rounded non-client frame. Its region can be reset to default
+    /// without Windows immediately installing a new shape of its own.
+    pub(crate) fn unframed(title: &str) -> TestWindow {
+        Self::with_style(title, false, WS_POPUP, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
+    }
+
+    fn with_style(
+        title: &str,
+        hangs: bool,
+        style: WINDOW_STYLE,
+        extended: WINDOW_EX_STYLE,
+    ) -> TestWindow {
         let (tell, told) = channel();
         let (release, released): (Sender<()>, Receiver<()>) = channel();
         let title = HSTRING::from(title);
@@ -38,21 +79,10 @@ impl TestWindow {
                 ..Default::default()
             };
             RegisterClassW(&about);
-            let (name, style, far) = (PCWSTR(title.as_ptr()), WS_OVERLAPPEDWINDOW, -30_000);
+            let (name, far) = (PCWSTR(title.as_ptr()), -30_000);
             let own = Some(program);
             let made = CreateWindowExW(
-                Default::default(),
-                class,
-                name,
-                style,
-                far,
-                far,
-                420,
-                300,
-                None,
-                None,
-                own,
-                None,
+                extended, class, name, style, far, far, 420, 300, None, None, own, None,
             );
             let window = made.unwrap();
             let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
@@ -68,6 +98,12 @@ impl TestWindow {
             let _ = DestroyWindow(window);
         });
         let (id, thread) = told.recv_timeout(SOON).unwrap();
+        // Wait until a responsive fixture is actually pumping messages.
+        if !hangs {
+            unsafe {
+                SendMessageW(id.handle(), WM_NULL, None, None);
+            }
+        }
         TestWindow {
             id,
             thread,
@@ -89,6 +125,11 @@ unsafe extern "system" fn plain(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if message == RESET_FRAME {
+        return LRESULT(
+            unsafe { ::windows::Win32::Graphics::Gdi::SetWindowRgn(window, None, true) } as isize,
+        );
+    }
     let result = unsafe { DefWindowProcW(window, message, wparam, lparam) };
     if message == WM_GETMINMAXINFO {
         // Windows keeps a window within the size of the desktop, which may be smaller than the places of a test.

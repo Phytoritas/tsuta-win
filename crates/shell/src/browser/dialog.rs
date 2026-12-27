@@ -50,6 +50,14 @@ pub(super) fn announced(id: WindowId) -> bool {
     unsafe { class(w, "#32770") && GetAncestor(w, GA_ROOT) == w }
 }
 
+/// Creation can be announced before the owner is attached. Start the
+/// observer then, but require the actual foreground owner before covering.
+pub(super) fn starting_in_front(id: WindowId) -> bool {
+    let front = unsafe { GetForegroundWindow() };
+    !front.is_invalid()
+        && crate::windows::process_of(front) == crate::windows::process_of(id.handle())
+}
+
 /// Save As can be built while its browser still has focus. Only a hidden
 /// direct child of the foreground owner in the same process qualifies.
 /// Reading a selection and showing Trellis still require focus on the dialog.
@@ -113,7 +121,10 @@ unsafe extern "system" fn inspect(window: HWND, param: LPARAM) -> BOOL {
     } else {
         unsafe { IsWindowVisible(window) }.as_bool()
     };
-    if visible {
+    // Edge may construct its view or breadcrumb before setting WS_VISIBLE.
+    // Only the structural hint can use these. The edit must already be
+    // visible by style, and final inspection still requires a visible view.
+    if visible || parts.preparing {
         let id = unsafe { GetDlgCtrlID(window) };
         if id == 1121 && class(window, "SHELLDLL_DefView") {
             parts.ambiguous |= parts.view.replace(window).is_some();
@@ -122,7 +133,8 @@ unsafe extern "system" fn inspect(window: HWND, param: LPARAM) -> BOOL {
             && class(parent(window), "Breadcrumb Parent")
         {
             parts.address = Some(window);
-        } else if matches!(id, 1148 | 1001 | 1152)
+        } else if visible
+            && matches!(id, 1148 | 1001 | 1152)
             && class(window, "Edit")
             && let Some(kind) = field(window, id)
         {
