@@ -445,11 +445,7 @@ mod tests {
     fn defaults_are_distinct_from_apply_and_never_overwrite_a_confirmation() {
         let _language = words::speak(trellis_words::Language::English);
         let state = crate::demo::state_of(Some(Screen::Takeover), Page::Usual, false);
-        let mut pane = Pane {
-            before: state.takeover,
-            pane: Rect::new(0., 0., 418., 590.),
-            ..Default::default()
-        };
+        let mut pane = Pane { before: state.takeover, pane: Rect::new(0., 0., 418., 590.), ..Default::default() };
         assert!(pane.details(&state).contains("Turn on Notepad"));
         assert!(!pane.show_defaults());
         pane.defaults = format!("Notepad defaults\n{}", NOTEPAD_EXTENSIONS.join(" "));

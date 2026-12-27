@@ -36,27 +36,40 @@ impl Worker {
         let inbox = pending.clone();
         let (wake, jobs) = mpsc::sync_channel(1);
         let (answers, replies) = mpsc::channel();
-        std::thread::Builder::new().name("markdown".into()).spawn(move || {
-            let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-            let mut cache = None;
-            'worker: while let Ok(()) = jobs.recv() {
-                let Some(mut job) = inbox.lock().unwrap().take() else { continue };
-                // A burst of keystrokes costs just one layout. Scrolling doesn't wait.
-                while job.typing {
-                    match jobs.recv_timeout(Duration::from_millis(80)) {
-                        Ok(()) => if let Some(next) = inbox.lock().unwrap().take() { job = next; },
-                        Err(RecvTimeoutError::Disconnected) => break 'worker,
-                        Err(RecvTimeoutError::Timeout) => break,
+        std::thread::Builder::new()
+            .name("markdown".into())
+            .spawn(move || {
+                let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+                let mut cache = None;
+                'worker: while let Ok(()) = jobs.recv() {
+                    let Some(mut job) = inbox.lock().unwrap().take() else { continue };
+                    // A burst of keystrokes costs just one layout. Scrolling doesn't wait.
+                    while job.typing {
+                        match jobs.recv_timeout(Duration::from_millis(80)) {
+                            Ok(()) => {
+                                if let Some(next) = inbox.lock().unwrap().take() {
+                                    job = next;
+                                }
+                            }
+                            Err(RecvTimeoutError::Disconnected) => break 'worker,
+                            Err(RecvTimeoutError::Timeout) => break,
+                        }
                     }
+                    let result = initialized.then(|| render(&mut cache, &job)).flatten();
+                    if inbox.lock().unwrap().is_some() {
+                        continue;
+                    }
+                    if answers.send((job.request, result)).is_err() {
+                        break;
+                    }
+                    crate::frame::wake(job.hwnd);
                 }
-                let result = initialized.then(|| render(&mut cache, &job)).flatten();
-                if inbox.lock().unwrap().is_some() { continue; }
-                if answers.send((job.request, result)).is_err() { break; }
-                crate::frame::wake(job.hwnd);
-            }
-            drop(cache);
-            if initialized { unsafe { CoUninitialize() }; }
-        }).ok()?;
+                drop(cache);
+                if initialized {
+                    unsafe { CoUninitialize() };
+                }
+            })
+            .ok()?;
         Some(Self { pending, wake, replies })
     }
 
@@ -98,6 +111,7 @@ struct PageMap {
 
 struct Cache {
     request: Request,
+    slice: Range<usize>,
     source: String,
     offsets: Vec<usize>,
     cursor: usize,
@@ -124,17 +138,36 @@ impl Cache {
             at += n;
             offsets.push(start + at);
         }
-        let document = Markdown::open(&source, doc.path()?, request.ink, request.height as f32).ok()?;
+        let mut plain = String::new();
+        let mut mapped = Vec::new();
+        let mut trace = |text: &str, span: Range<usize>| {
+            plain.push_str(text);
+            if let Some(pos) = source[span.clone()].find(text) {
+                let i = span.start + pos;
+                mapped.extend_from_slice(&offsets[i..i + text.len()]);
+            } else {
+                // Entities, task marks and escaped punctuation are single source tokens.
+                mapped.resize(plain.len(), offsets[span.start]);
+            }
+        };
+        let document = Markdown::tracked(&source, doc.path()?, request.ink, request.height as f32, &mut trace).ok()?;
+        mapped.push(end);
         Some(Self {
-            request: *request, source, offsets, cursor: 0, document,
-            pages: Vec::new(), recent: VecDeque::new(), finished: false,
+            request: *request,
+            slice: start..end,
+            source: plain,
+            offsets: mapped,
+            cursor: 0,
+            document,
+            pages: Vec::new(),
+            recent: VecDeque::new(),
+            finished: false,
         })
     }
 
     fn covers(&self, request: Request, len: usize) -> bool {
-        let start = self.offsets[0];
-        let end = *self.offsets.last().unwrap();
-        Request {top: request.top, ..self.request} == request
+        let Range { start, end } = self.slice;
+        Request { top: request.top, ..self.request } == request
             && (start == 0 || start + 512 < request.top)
             && (end == len || request.top + 8192 < end)
     }
@@ -160,19 +193,26 @@ impl Cache {
         let (text, _) = self.document.page(index)?;
         let text = text.to_owned();
         let span = info.offsets[0]..*info.offsets.last()?;
-        let glyphs = self.document.hits(index).into_iter().map(|hit| {
-            let r = hit.area;
-            Glyph {
-                area: Rect::new(r.x, info.top + r.y, r.w, r.h),
-                file: info.offsets[hit.bytes.start]..info.offsets[hit.bytes.end],
-                bytes: hit.bytes,
-                link: hit.link,
-            }
-        }).collect();
+        let glyphs = self
+            .document
+            .hits(index)
+            .into_iter()
+            .map(|hit| {
+                let r = hit.area;
+                Glyph {
+                    area: Rect::new(r.x, info.top + r.y, r.w, r.h),
+                    file: info.offsets[hit.bytes.start]..info.offsets[hit.bytes.end],
+                    bytes: hit.bytes,
+                    link: hit.link,
+                }
+            })
+            .collect();
         let picture = Arc::new(self.document.draw(index, self.request.pixels)?);
         let page = Arc::new(Sheet { index, top: info.top, height: info.height, picture, text, glyphs, span });
         self.recent.push_back(page.clone());
-        while self.recent.len() > 4 || (self.recent.len() > 1 && self.recent.iter().map(|p| p.picture.pixels.len()).sum::<usize>() > 48 << 20) {
+        while self.recent.len() > 4
+            || (self.recent.len() > 1 && self.recent.iter().map(|p| p.picture.pixels.len()).sum::<usize>() > 48 << 20)
+        {
             self.recent.pop_front();
         }
         Some(page)
@@ -186,11 +226,18 @@ fn anchors(source: &str, file: &[usize], cursor: &mut usize, text: &str) -> Vec<
     for (i, ch) in text.char_indices() {
         let tail = &source[*cursor..];
         let n = tail.floor_char_boundary(256.min(tail.len()));
-        let matched = if tail.starts_with(ch) { Some(0) }
-            else if ch.is_whitespace() { tail[..n].find(char::is_whitespace) }
-            else if matches!(ch, '☐' | '☑' | '•') { None }
-            else { tail[..n].find(ch) };
-        if let Some(skip) = matched { *cursor += skip; }
+        let matched = if tail.starts_with(ch) {
+            Some(0)
+        } else if ch.is_whitespace() {
+            tail.starts_with(char::is_whitespace).then_some(0)
+        } else if matches!(ch, '☐' | '☑' | '•' | '.') || ch.is_ascii_digit() && !tail.starts_with(char::is_whitespace) {
+            None
+        } else {
+            tail[..n].find(ch)
+        };
+        if let Some(skip) = matched {
+            *cursor += skip;
+        }
         result.resize(i + ch.len_utf8(), file[*cursor]);
         if matched.is_some() {
             *cursor += source[*cursor..].chars().next().map_or(0, char::len_utf8);
@@ -208,18 +255,21 @@ fn render(cache: &mut Option<Cache>, job: &Job) -> Option<Frame> {
     let cache = cache.as_mut()?;
     let mut index = 0;
     while cache.ensure(index) && *cache.pages[index].offsets.last()? <= request.top && request.top != 0 {
-        if !cache.ensure(index + 1) { break; }
+        if !cache.ensure(index + 1) {
+            break;
+        }
         index += 1;
     }
     let current = cache.sheet(index)?;
     let mut offset = if request.top == 0 {
         0.
     } else {
-        current.glyphs.iter().find(|g| g.file.end > request.top)
-            .map_or(current.top, |g| (g.area.y - 5.).max(current.top))
+        current.glyphs.iter().find(|g| g.file.end > request.top).map_or(current.top, |g| (g.area.y - 5.).max(current.top))
     };
     let mut pages = Vec::new();
-    if index > 0 { pages.push(cache.sheet(index - 1)?); }
+    if index > 0 {
+        pages.push(cache.sheet(index - 1)?);
+    }
     pages.push(current);
     while pages.last()?.top + pages.last()?.height < offset + request.height as f32 * 1.25 && cache.ensure(index + 1) {
         index += 1;

@@ -141,7 +141,9 @@ impl Default for Document {
 
 impl Document {
     pub fn is_markdown(&self) -> bool {
-        self.path().and_then(Path::extension).is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
+        self.path()
+            .and_then(Path::extension)
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
     }
 
     pub fn mode(&self) -> super::Mode {

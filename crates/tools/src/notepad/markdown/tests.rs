@@ -24,7 +24,9 @@ fn paths_and_tab_modes_survive_view_changes_and_recovery() {
         assert_eq!(start.args, &paths);
         let mut pad = Notepad::default();
         pad.tabs.clear();
-        for path in start.args { pad.add(Path::new(path), None).unwrap(); }
+        for path in start.args {
+            pad.add(Path::new(path), None).unwrap();
+        }
         assert_eq!(pad.tabs.len(), 3);
         assert_eq!(pad.doc().mode(), Mode::Source);
         pad.switch(TOGGLE);
@@ -50,14 +52,29 @@ fn paths_and_tab_modes_survive_view_changes_and_recovery() {
 
 #[test]
 fn inactive_urls_and_markup_never_launch_or_fetch() {
-    for blocked in ["file:///C:/test.txt", "shell:appsFolder", "ms-settings:", "javascript:alert(1)", "data:image/png,",
-        "//network/test", r"\\network\test", r"https:\\server\path", "https://", "https://a@b/", "https://a\nb",
-        "https://a/\" --switch", r"file.md", "#note"] {
+    for blocked in [
+        "file:///C:/test.txt",
+        "shell:appsFolder",
+        "ms-settings:",
+        "javascript:alert(1)",
+        "data:image/png,",
+        "//network/test",
+        r"\\network\test",
+        r"https:\\server\path",
+        "https://",
+        "https://a@b/",
+        "https://a\nb",
+        "https://a/\" --switch",
+        r"file.md",
+        "#note",
+    ] {
         assert!(!web_link(blocked), "{blocked}");
     }
     assert!(web_link("https://example.org/한글?q=a%20b"));
     assert!(web_link("HTTP://example.org/"));
-    let text = Markdown::plain("# Title\n\n<script>bad()</script>\n\n![fallback](https://example.invalid/a.png)\n\n[x](javascript:alert)\n\n~~old~~");
+    let text = Markdown::plain(
+        "# Title\n\n<script>bad()</script>\n\n![fallback](https://example.invalid/a.png)\n\n[x](javascript:alert)\n\n~~old~~",
+    );
     assert!(text.contains("Title") && text.contains("fallback") && text.contains('x') && text.contains("old"));
     assert!(!text.contains("bad()") && !text.contains("javascript:") && !text.contains("~~"));
 }
@@ -101,7 +118,9 @@ fn ready(pad: &mut Notepad, scale: f32, dark: bool, w: u32, h: u32) -> Vec<u8> {
     loop {
         let frame = snapshot(pad, w, h, scale, dark).unwrap();
         assert!(!pad.preview.failed);
-        if pad.preview.frame.is_some() && pad.preview.presented == pad.preview.requested { return frame; }
+        if pad.preview.frame.is_some() && pad.preview.presented == pad.preview.requested {
+            return frame;
+        }
         assert!(Instant::now() < deadline, "preview timed out");
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -114,11 +133,35 @@ fn pictures() {
     for language in [Language::Korean, Language::English] {
         language.select();
         let (name, title, intro, first, second, task, quote, item, count, link) = if language == Language::Korean {
-            ("온실 기록", "온실 기록", "오늘은 **바질**과 *민트*를 살펴봤어요.", "바질", "민트", "잎 길이 기록", "같은 잎을 매주 관찰해요.", "작물", "길이", "자료 보기")
+            (
+                "온실 기록",
+                "온실 기록",
+                "오늘은 **바질**과 *민트*를 살펴봤어요.",
+                "바질",
+                "민트",
+                "잎 길이 기록",
+                "같은 잎을 매주 관찰해요.",
+                "작물",
+                "길이",
+                "자료 보기",
+            )
         } else {
-            ("Greenhouse notes", "Greenhouse notes", "A closer look at **basil** and *mint*.", "Basil", "Mint", "Measure leaf length", "Follow the same leaf each week.", "Plant", "Length", "Field guide")
+            (
+                "Greenhouse notes",
+                "Greenhouse notes",
+                "A closer look at **basil** and *mint*.",
+                "Basil",
+                "Mint",
+                "Measure leaf length",
+                "Follow the same leaf each week.",
+                "Plant",
+                "Length",
+                "Field guide",
+            )
         };
-        let source = format!("# {title}\n\n{intro} [{link}](https://example.org/)\n\n- [x] {task}\n- [ ] {first} · {second}\n\n| {item} | {count} |\n|---|---:|\n|{first}|35 mm|\n|{second}|22 mm|\n\n> {quote}\n\n~~~text\nlength_mm = [35, 22]\n~~~\n");
+        let source = format!(
+            "# {title}\n\n{intro} [{link}](https://example.org/)\n\n- [x] {task}\n- [ ] {first} · {second}\n\n| {item} | {count} |\n|---|---:|\n|{first}|35 mm|\n|{second}|22 mm|\n\n> {quote}\n\n~~~text\nlength_mm = [35, 22]\n~~~\n"
+        );
         let scratch = Temp::file("offscreen");
         std::fs::create_dir_all(&scratch.0).unwrap();
         let file = Temp(scratch.0.join(format!("{name}.md")));
@@ -135,7 +178,9 @@ fn pictures() {
                     let preview = &pad.preview;
                     let frame = preview.frame.as_ref().unwrap();
                     let text = &frame.pages[0].text;
-                    for word in [title, link, task, "☑", "☐", "35 mm", "length_mm"] { assert!(text.contains(word), "{text}"); }
+                    for word in [title, link, task, "☑", "☐", "35 mm", "length_mm"] {
+                        assert!(text.contains(word), "{text}");
+                    }
                     let glyph = frame.pages[0].glyphs.iter().find(|g| g.link.is_some() && g.area.w > 0.).unwrap();
                     let origin = preview.origin(frame);
                     let center = glyph.area.center();
@@ -154,6 +199,47 @@ fn pictures() {
         std::fs::remove_dir(&scratch.0).unwrap();
     }
     old.select();
+}
+
+#[test]
+#[ignore = "offscreen search, copy and live navigation"]
+fn source_selection_follows_long_links_edits_and_scroll() {
+    let long_url = "hidden".repeat(170);
+    let mut source = format!("# 제목\r\n[링크](https://example.org/{long_url}) **새싹**\r\n\r\n");
+    for i in 0..240 {
+        source.push_str(&format!("{}. Weekly note {i}, 잎 길이와 색상.\r\n", i + 1));
+    }
+    let file = fixture("스크롤", "md", &source);
+    let mut pad = Notepad::default();
+    pad.add(&file.0, None).unwrap();
+    let _ = ready(&mut pad, 1., false, 840, 510);
+    pad.query = "새싹".into();
+    pad.search(NEXT).unwrap();
+    let _ = ready(&mut pad, 1., false, 840, 510);
+    assert_eq!(pad.preview.selection(pad.doc().selected()).as_deref(), Some("새싹"));
+    assert_eq!(pad.selection(), "새싹");
+    pad.scroll_preview(310.);
+    let _ = ready(&mut pad, 1., false, 840, 510);
+    let down = pad.doc().top;
+    assert!(down > long_url.len());
+    pad.scroll_preview(-180.);
+    let _ = ready(&mut pad, 1., false, 840, 510);
+    assert!(pad.doc().top < down);
+    pad.switch(SPLIT);
+    pad.query = "note 187".into();
+    pad.search(NEXT).unwrap();
+    let _ = ready(&mut pad, 1.25, true, 1120, 740);
+    assert_eq!(pad.preview.selection(pad.doc().selected()).as_deref(), Some("note 187"));
+    for ch in "관찰 기록".chars() {
+        pad.text(&ch.to_string()).unwrap();
+        let _ = snapshot(&mut pad, 1120, 740, 1.25, true).unwrap();
+    }
+    pad.zoom += 3;
+    let _ = ready(&mut pad, 1.25, true, 1120, 740);
+    let frame = pad.preview.frame.as_ref().unwrap();
+    assert!(frame.pages.iter().any(|p| p.text.contains("관찰 기록")));
+    assert!(pad.doc().dirty());
+    assert_eq!(std::fs::read_to_string(&file.0).unwrap(), source);
 }
 
 #[test]

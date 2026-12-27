@@ -18,7 +18,19 @@ pub struct Hit {
 
 impl Markdown {
     pub fn open(source: &str, path: &Path, ink: Ink, height: f32) -> Result<Self, Trouble> {
-        let mut blocks = markdown(source, ink, Images::Local(path));
+        Self::tracked(source, path, ink, height, &mut |_, _| {})
+    }
+
+    /// The same parser pass feeds the editor's source map. In particular, text
+    /// immediately following a long link is never looked up in its destination.
+    pub fn tracked(
+        source: &str,
+        path: &Path,
+        ink: Ink,
+        height: f32,
+        trace: &mut dyn FnMut(&str, Range<usize>),
+    ) -> Result<Self, Trouble> {
+        let mut blocks = markdown_with(source, ink, Images::Local(path), trace);
         if blocks.is_empty() {
             blocks.push(paragraph(ink).into());
         }
