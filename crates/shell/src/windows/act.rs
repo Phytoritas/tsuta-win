@@ -27,7 +27,13 @@ fn bring(window: HWND) -> Result<()> {
         } else {
             window
         };
-        match SetForegroundWindow(front).as_bool() {
+        let brought = SetForegroundWindow(front).as_bool();
+        crate::desktop::trace(windows::core::w!("Tsuta.Win.BringWindow"), front.0 as u32);
+        crate::desktop::trace(
+            windows::core::w!("Tsuta.Win.BringResult"),
+            if brought { 1 } else { 2 },
+        );
+        match brought {
             true => Ok(()),
             false => Err(E_FAIL.into()),
         }

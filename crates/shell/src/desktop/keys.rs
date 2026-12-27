@@ -3,10 +3,15 @@
 use crate::windows::{Cloak, Facts, Start, Target, process_of, start_now, top_windows};
 use std::path::PathBuf;
 use windows::Win32::Foundation::*;
+use windows::Win32::System::Com::*;
 use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::{
+    AO_NOERRORUI, ApplicationActivationManager, IApplicationActivationManager,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{PCWSTR, Result, w};
 
 const CHORDS: &[(HOT_KEY_MODIFIERS, VIRTUAL_KEY)] = &[
     (MOD_WIN, VK_D),
@@ -32,9 +37,14 @@ impl Keys {
         let mut registered = Vec::new();
         for (index, &(modifiers, key)) in CHORDS.iter().enumerate() {
             let id = index as i32 + 1;
-            if unsafe { RegisterHotKey(Some(owner), id, modifiers | MOD_NOREPEAT, key.0.into()) }
-                .is_ok()
-            {
+            let result =
+                unsafe { RegisterHotKey(Some(owner), id, modifiers | MOD_NOREPEAT, key.0.into()) };
+            let result = if key == VK_I {
+                super::immersive::record(w!("Tsuta.Win.SettingsKey"), result)
+            } else {
+                result
+            };
+            if result.is_ok() {
                 registered.push(id);
             }
         }
@@ -109,6 +119,10 @@ pub(crate) fn open(name: &'static str) {
         .name("shell shortcut".into())
         .spawn(move || {
             let _apartment = crate::pump::Apartment::single();
+            if name == "ms-settings:" {
+                let _ = open_settings();
+                return;
+            }
             let path = if name.contains(':') {
                 PathBuf::from(name)
             } else {
@@ -121,4 +135,29 @@ pub(crate) fn open(name: &'static str) {
             };
             let _ = start_now(&Start::from(Target::File(path)));
         });
+}
+
+/// The shell's own menu and Win+I share this worker path. Activating the
+/// app gives a real HRESULT and PID. Dispatching a URI alone gives neither.
+pub fn open_settings() -> Result<()> {
+    let id =
+        w!("windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel");
+    let activated = unsafe {
+        CoCreateInstance::<_, IApplicationActivationManager>(
+            &ApplicationActivationManager,
+            None,
+            CLSCTX_LOCAL_SERVER | CLSCTX_INPROC_SERVER,
+        )
+        .and_then(|manager| manager.ActivateApplication(id, PCWSTR::null(), AO_NOERRORUI))
+    };
+    if let Ok(pid) = super::immersive::record(w!("Tsuta.Win.SettingsActivation"), activated)
+        && pid != 0
+    {
+        super::trace(w!("Tsuta.Win.SettingsPid"), pid);
+        return Ok(());
+    }
+    super::immersive::record(
+        w!("Tsuta.Win.SettingsUri"),
+        start_now(&Start::from(Target::File("ms-settings:".into()))),
+    )
 }

@@ -37,7 +37,7 @@ const CALM_AFTER: u32 = 1_500;
 const HSHELL_MONITORCHANGED: u32 = 16;
 const HIGH: u32 = 0x8000;
 
-type Frames = (Watch, Box<dyn Fn(WindowId) + Send>);
+type Frames = (Option<Watch>, Box<dyn Fn(WindowId) + Send>);
 
 pub(crate) type Tell = Box<dyn Fn(WindowChange) + Send>;
 
@@ -56,6 +56,7 @@ pub(crate) struct Tracker {
     frames: Option<Frames>,
     pub(super) opened: Option<Box<dyn Fn(WindowId) + Send>>,
     _watch: Watch,
+    visibility: Option<Watch>,
 }
 
 impl Tracker {
@@ -95,6 +96,10 @@ impl Tracker {
             frames: None,
             opened: None,
             _watch: watch,
+            // A shell notification can precede WS_VISIBLE or never arrive.
+            // As the shell, we cannot delegate a missed Alt+Tab to Explorer.
+            visibility: crate::desktop::active()
+                .then(|| Watch::new(window, 0, &[(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE)])),
         };
         for window in top_windows() {
             tracker.refresh(window, false);
@@ -169,7 +174,10 @@ impl Tracker {
     }
 
     fn follow_active(&mut self) {
-        let front = unsafe { GetForegroundWindow() };
+        self.foreground(unsafe { GetForegroundWindow() });
+    }
+
+    fn foreground(&mut self, front: HWND) {
         let main = unsafe { GetAncestor(front, GA_ROOTOWNER) };
         let list = &self.list;
         let shown = [front, main]
@@ -298,19 +306,52 @@ impl Tracker {
     pub fn watch_frames(&mut self, tell: Option<Box<dyn Fn(WindowId) + Send>>) {
         self.frames = tell.map(|tell| {
             let shown = (EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW);
-            (Watch::new(self.window, 0, &[shown]), tell)
+            (
+                self.visibility
+                    .is_none()
+                    .then(|| Watch::new(self.window, 0, &[shown])),
+                tell,
+            )
         });
     }
 
     fn seen(&mut self, event: u32, window: HWND) {
         if let Some((_, tell)) = &self.frames
-            && !matches!(event, EVENT_OBJECT_CLOAKED | EVENT_SYSTEM_MINIMIZESTART)
+            && !matches!(
+                event,
+                EVENT_OBJECT_CLOAKED
+                    | EVENT_SYSTEM_MINIMIZESTART
+                    | EVENT_OBJECT_DESTROY
+                    | EVENT_OBJECT_HIDE
+            )
             && unsafe { GetAncestor(window, GA_ROOT) } == window
         {
             tell(window.into());
         }
         match event {
+            EVENT_OBJECT_SHOW if self.visibility.is_some() => {
+                if unsafe { GetAncestor(window, GA_ROOT) } == window {
+                    self.refresh(window, false);
+                    if unsafe { GetForegroundWindow() } == window {
+                        self.foreground(window);
+                    }
+                }
+            }
+            EVENT_OBJECT_DESTROY => {
+                if lock(&self.list).get(window.into()).is_some() {
+                    self.forget(window.into());
+                }
+            }
             EVENT_OBJECT_SHOW => {}
+            EVENT_SYSTEM_FOREGROUND if self.visibility.is_some() => {
+                // Preserve A then B even if B is already in front by the
+                // time the two out-of-context WinEvents reach this thread.
+                if lock(&self.list).get(window.into()).is_none() {
+                    self.refresh(window, false);
+                }
+                self.foreground(window);
+                crate::desktop::trace(w!("Tsuta.Win.TrackerFront"), window.0 as u32);
+            }
             EVENT_SYSTEM_FOREGROUND => self.follow_active(),
             EVENT_OBJECT_CLOAKED | EVENT_OBJECT_UNCLOAKED => self.refresh(window, false),
             _ if lock(&self.list).get(window.into()).is_some() => self.refresh(window, false),

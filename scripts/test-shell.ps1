@@ -26,6 +26,8 @@ public static class ShellProbe {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr GetProp(IntPtr hwnd, string name);
     [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr tag);
     [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, EnumWindow visit, IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindow visit, IntPtr data);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, System.Text.StringBuilder name, int size);
     delegate bool EnumWindow(IntPtr hwnd, IntPtr data);
     [DllImport("imm32.dll")] static extern IntPtr ImmGetContext(IntPtr hwnd);
     [DllImport("imm32.dll")] static extern bool ImmReleaseContext(IntPtr hwnd, IntPtr himc);
@@ -87,9 +89,15 @@ public static class ShellProbe {
     }
     // These calls can wait on a service in the very shell being tested.
     // Pump the UI and let the supervisor continue if a provider stalls.
-    public static Task<bool> Settings() => Task.Run(() => {
-        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:") { UseShellExecute = true });
-        return true;
+    public static Task<string> Settings() => Task.Run(() => {
+        try {
+            using (var process = System.Diagnostics.Process.Start(
+                new System.Diagnostics.ProcessStartInfo("ms-settings:") { UseShellExecute = true })) {
+                return "dispatched";
+            }
+        } catch (Exception e) {
+            return "0x" + e.HResult.ToString("X8") + " " + e.Message;
+        }
     });
     public static Task<int> Activate(string id) => Task.Run(() => {
         int pid;
@@ -104,8 +112,48 @@ public static class ShellProbe {
     public static IntPtr Child(IntPtr root, string cls) {return FindWindowEx(root,IntPtr.Zero,cls,null);}
     public static int Shell() {return Owner(GetShellWindow());}
     public static int Tray() {return Owner(Child(IntPtr.Zero,"Shell_TrayWnd"));}
-    public static uint Immersive() {return unchecked((uint)GetProp(GetShellWindow(),"Tsuta.Win.Immersive").ToInt64());}
+    public static uint Value(string name) {return unchecked((uint)GetProp(GetShellWindow(),"Tsuta.Win."+name).ToInt64());}
+    public static uint Immersive() {return Value("Immersive");}
     public static int Front() {return Owner(GetForegroundWindow());}
+    // Only the disposable runner uses this probe. Titles can contain paths,
+    // clipboard contents and other input, so never include them in a report.
+    public class Window {
+        public long hwnd;
+        public int pid, cloaked;
+        public string process, cls;
+        public bool visible, iconic;
+        public int[] hosted;
+    }
+    public static Window Describe(IntPtr hwnd) {
+        var w = new Window { hwnd=hwnd.ToInt64(), pid=Owner(hwnd), visible=IsWindowVisible(hwnd), iconic=IsIconic(hwnd) };
+        if (hwnd==IntPtr.Zero) return w;
+        try { using(var p=System.Diagnostics.Process.GetProcessById(w.pid)) w.process=p.ProcessName; }
+        catch (Exception) { w.process="<exited>"; }
+        var name=new System.Text.StringBuilder(256);
+        GetClassName(hwnd,name,name.Capacity);
+        w.cls=name.ToString();
+        if(DwmGetWindowAttribute(hwnd,14,out w.cloaked,4)<0) w.cloaked=-1;
+        if(w.process=="ApplicationFrameHost" || w.cls=="ApplicationFrameWindow") {
+            var owners=new System.Collections.Generic.HashSet<int>();
+            EnumChildWindows(hwnd,delegate(IntPtr child, IntPtr unused){
+                int childPid=Owner(child);
+                if(childPid>0 && childPid!=w.pid) owners.Add(childPid);
+                return true;
+            },IntPtr.Zero);
+            w.hosted=new int[owners.Count];
+            owners.CopyTo(w.hosted);
+        }
+        return w;
+    }
+    public static Window[] Windows() {
+        var items=new System.Collections.Generic.List<Window>();
+        EnumWindows(delegate(IntPtr hwnd, IntPtr unused) {
+            var w=Describe(hwnd);
+            if (w.visible || w.process=="SystemSettings" || w.process=="ApplicationFrameHost") items.Add(w);
+            return true;
+        },IntPtr.Zero);
+        return items.ToArray();
+    }
     public static Task<int> Notifications() => Task.Run(() => {
         int value;
         int hr=SHQueryUserNotificationState(out value);
@@ -122,6 +170,16 @@ public static class ShellProbe {
         keybd_event(key,0,2,UIntPtr.Zero);
         System.Threading.Thread.Sleep(120);
         keybd_event(modifier,0,2,UIntPtr.Zero);
+    }
+    public static Task<bool> Switch() => Task.Run(() => { Chord(0x12,0x09); return true; });
+    public static void DesktopKey(byte key) {
+        uint ext = key==0x25 || key==0x27 ? 1u : 0u;
+        keybd_event(0x5b,0,1,UIntPtr.Zero);
+        keybd_event(0xa2,0,0,UIntPtr.Zero);
+        keybd_event(key,0,ext,UIntPtr.Zero);
+        keybd_event(key,0,ext|2,UIntPtr.Zero);
+        keybd_event(0xa2,0,2,UIntPtr.Zero);
+        keybd_event(0x5b,0,3,UIntPtr.Zero);
     }
     public static bool Icons() {
         var view = Child(GetShellWindow(), "SHELLDLL_DefView");
@@ -186,10 +244,30 @@ public static class ShellProbe {
             return Shell_NotifyIconW(1,ref icon);
         } finally { Shell_NotifyIconW(2,ref icon); }
     });
-    public static Task<bool> Virtual(IntPtr window) => Task.Run(() => {
-        int current; Guid id;
-        var manager = (IVirtualDesktopManager)new DesktopManager();
-        return manager.IsWindowOnCurrentVirtualDesktop(window,out current)>=0 && current!=0 && manager.GetWindowDesktopId(window,out id)>=0 && id!=Guid.Empty;
+    public class Membership {
+        public string activationHr, currentHr, idHr;
+        public int current;
+        public Guid id;
+        public bool success;
+    }
+    public static Task<Membership> Virtual(IntPtr window) => Task.Run(() => {
+        var result = new Membership();
+        IVirtualDesktopManager manager;
+        try {
+            manager = (IVirtualDesktopManager)new DesktopManager();
+            result.activationHr="0x00000000";
+        } catch(Exception e) {
+            result.activationHr="0x" + e.HResult.ToString("X8");
+            return result;
+        }
+        try {
+            int current = manager.IsWindowOnCurrentVirtualDesktop(window,out result.current);
+            int desktop = manager.GetWindowDesktopId(window,out result.id);
+            result.currentHr="0x"+current.ToString("X8");
+            result.idHr="0x"+desktop.ToString("X8");
+            result.success=current>=0 && result.current!=0 && desktop>=0 && result.id!=Guid.Empty;
+            return result;
+        } finally { Marshal.ReleaseComObject(manager); }
     });
     public static int Layouts() {return GetKeyboardLayoutList(0,IntPtr.Zero);}
     public static bool Ime(IntPtr hwnd) {
@@ -223,6 +301,30 @@ function Invoke-Check([string]$Label, [scriptblock]$Check) {
 function Receive-Probe($Work) {
     if (!(Wait-Probe { $Work.IsCompleted } 15)) { throw 'Shell API timed out.' }
     return $Work.GetAwaiter().GetResult()
+}
+function Show-Probe([string]$Stage, [switch]$List) {
+    Invoke-Check "$Stage diagnostics" {
+        $values = [ordered]@{}
+        foreach ($name in 'Builder','Controller','Immersive','Taskman','Provider','Hooks','SettingsKey','SettingsActivation',
+                          'SettingsUri','DesktopManager','DesktopAction') {
+            $values[$name] = '0x{0:X8}' -f [ShellProbe]::Value($name)
+        }
+        foreach ($name in 'SettingsPid','DesktopKeys','DesktopCount','DesktopKey','AltReady','TrackerFront',
+                          'AltSession','AltOrigin','AltChoice','BringWindow','BringResult') {
+            $values[$name] = [ShellProbe]::Value($name)
+        }
+        $row = [ordered]@{
+            stage=$Stage; shell=[ShellProbe]::Shell(); tray=[ShellProbe]::Tray()
+            front=[ShellProbe]::Describe([ShellProbe]::GetForegroundWindow())
+            status=$values
+        }
+        if ($List) {
+            $row.windows = [ShellProbe]::Windows()
+            $row.settingsProcesses = @(Get-Process -Name SystemSettings -ErrorAction Ignore |
+                Where-Object SessionId -eq $session | Select-Object -ExpandProperty Id)
+        }
+        Write-Host ($row | ConvertTo-Json -Depth 6 -Compress)
+    }
 }
 function Test-Feature($Data, [string]$Feature, [scriptblock]$Measure) {
     $Data[$Feature] = $false
@@ -282,25 +384,37 @@ function Wait-Settings($Data) {
     } 8
 }
 function Test-Settings($Data) {
-    $Data.settings = $false
-    if (Get-SettingsWindow) { throw 'Settings already visible. Cannot credit a fresh launch.' }
-    if ($Data.phase -eq 'live') {
-        Test-Feature $Data 'settingsShortcut' {
-            [ShellProbe]::Chord(0x5b,0x49)
-            Wait-Settings $Data
+    # A successful shortcut must never stand in for another program using
+    # the protocol. Require a cold launch and close between the two attempts.
+    $routes = if ($Data.phase -eq 'live') { 'settingsShortcut','settings' } else { 'settings' }
+    foreach ($route in $routes) {
+        $attempt = @{}
+        $label = "$($Data.phase) $route"
+        Test-Feature $Data $route {
+            if (Get-SettingsWindow) { throw 'Settings already visible. Cannot credit a fresh launch.' }
+            try {
+                if ($route -eq 'settingsShortcut') {
+                    [ShellProbe]::Chord(0x5b,0x49)
+                } else {
+                    $Data.settingsDispatch = Receive-Probe ([ShellProbe]::Settings())
+                    if ($Data.settingsDispatch -ne 'dispatched') { throw $Data.settingsDispatch }
+                }
+                Wait-Settings $attempt
+            } finally { Show-Probe $label -List }
         }
-        $Data.settings = $Data.settingsShortcut
-    }
-    if (!$Data.settings) {
-        Test-Feature $Data 'settings' {
-            [void](Receive-Probe ([ShellProbe]::Settings()))
-            Wait-Settings $Data
+        Invoke-Check "$label close" {
+            if ($attempt.settingsPid) {
+                $Data["$($route)Pid"] = $attempt.settingsPid
+                $app = Get-Process -Id $attempt.settingsPid -ErrorAction Ignore
+                try { Close-TestApp $app 'settings' $attempt }
+                finally {
+                    $Data["$($route)Close"] = $attempt.settingsClose
+                    if ($app) { $app.Dispose() }
+                }
+            }
+            if (Get-SettingsWindow) { throw 'Settings remained visible.' }
         }
     }
-    if ($Data.settingsPid) {
-        Close-TestApp (Get-Process -Id $Data.settingsPid -ErrorAction Ignore) 'settings' $Data
-    }
-    if (Get-SettingsWindow) { throw 'Settings remained visible.' }
 }
 function Test-Store($Data) {
     $Data.store = $false
@@ -342,6 +456,120 @@ function Set-ProbeFocus($Window) {
     $Window.Activate()
     return Wait-Probe { [ShellProbe]::GetForegroundWindow() -eq $Window.Handle } 3
 }
+function Test-Switch($Data, [string]$Name, $From, $To) {
+    $stage = "$($Data.phase) $Name"
+    Test-Feature $Data $Name {
+        $move = [ordered]@{ from=$From.Handle.ToInt64(); to=$To.Handle.ToInt64() }
+        $Data["$($Name)Move"] = $move
+        try {
+            if (!(Set-ProbeFocus $From)) { throw "No focus on $($From.Text)." }
+            $move.before = [ShellProbe]::GetForegroundWindow().ToInt64()
+            $move.session = [ShellProbe]::Value('AltSession')
+            # Both target windows live on this STA. Keep it handling foreground
+            # notifications while the keyboard chord is held on another thread.
+            [void](Receive-Probe ([ShellProbe]::Switch()))
+            Wait-Probe { [ShellProbe]::GetForegroundWindow() -eq $To.Handle } 3
+        } finally {
+            $move.after = [ShellProbe]::GetForegroundWindow().ToInt64()
+            Show-Probe $stage -List
+        }
+    }
+}
+function Get-DesktopOrder {
+    # These are the same two locations used by the bar's desktop strip.
+    $root = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer'
+    $key = Join-Path $root 'VirtualDesktops'
+    $ids = Get-ItemPropertyValue -LiteralPath $key -Name VirtualDesktopIDs -ErrorAction Ignore
+    $here = Get-ItemPropertyValue -LiteralPath $key -Name CurrentVirtualDesktop -ErrorAction Ignore
+    if (!$here) {
+        $sessionKey = Join-Path $root "SessionInfo\$session\VirtualDesktops"
+        $here = Get-ItemPropertyValue -LiteralPath $sessionKey -Name CurrentVirtualDesktop -ErrorAction Ignore
+    }
+    $order = @(
+        for ($i=0; $i+16 -le $ids.Length; $i+=16) {
+            [guid]::new([byte[]]$ids[$i..($i+15)])
+        }
+    )
+    $current = if ($here.Length -eq 16) { [guid]::new([byte[]]$here) } elseif ($order.Count -eq 1) { $order[0] }
+    [pscustomobject]@{ order=$order; current=$current }
+}
+function Test-DesktopCycle($Data, $Window) {
+    $start = Get-DesktopOrder
+    if (!$start.order.Count -and $Data.membership.success) {
+        # A first sign-in may not write the array until a second desktop exists.
+        $start = [pscustomobject]@{ order=@($Data.membership.id); current=$Data.membership.id }
+    }
+    $cycle = [ordered]@{ start=$start }
+    $Data.desktops = $cycle
+    $phase = $Data.phase
+    $owner = $Data.shell
+    try {
+        Test-Feature $Data 'virtualAdd' {
+            if (!$start.current -or $start.current -notin $start.order) { throw 'Cannot identify the original desktop.' }
+            if ($owner -ne [ShellProbe]::Shell() -or !(Set-ProbeFocus $Window)) { throw 'Test window is not in front.' }
+            [ShellProbe]::DesktopKey(0x44)
+            $changed = Wait-Probe {
+                $cycle.add = Get-DesktopOrder
+                $new = @($cycle.add.order | Where-Object { $_ -notin $start.order })
+                if ($new.Count -ne 1 -or $cycle.add.order.Count -ne $start.order.Count+1) { return $false }
+                $cycle.created = $new[0]
+                return $cycle.add.current -eq $cycle.created
+            } 5
+            if (!$changed) { throw 'Win+Ctrl+D did not select a new desktop.' }
+            $cycle.away = Receive-Probe ([ShellProbe]::Virtual($Window.Handle))
+            $cycle.away.currentHr -eq '0x00000000' -and !$cycle.away.current -and $cycle.away.id -eq $start.current
+        }
+        Show-Probe "$phase new desktop"
+        if (!$cycle.created) { return }
+        $index = [array]::IndexOf($cycle.add.order, $cycle.created)
+        Test-Feature $Data 'virtualLeft' {
+            if ($index -lt 1 -or $cycle.add.current -ne $cycle.created) { throw 'No new desktop to switch from.' }
+            [ShellProbe]::DesktopKey(0x25)
+            Wait-Probe {
+                $cycle.left = Get-DesktopOrder
+                $cycle.left.current -eq $cycle.add.order[$index-1]
+            } 5
+        }
+        Show-Probe "$phase left desktop"
+        Test-Feature $Data 'virtualRight' {
+            if (!$Data.virtualLeft) { throw 'Left-hand desktop was not selected.' }
+            [ShellProbe]::DesktopKey(0x27)
+            Wait-Probe {
+                $cycle.right = Get-DesktopOrder
+                $cycle.right.current -eq $cycle.created
+            } 5
+        }
+        Show-Probe "$phase right desktop"
+    } finally {
+        if ($cycle.created) {
+            Test-Feature $Data 'virtualClose' {
+                $now = Get-DesktopOrder
+                if ($owner -ne [ShellProbe]::Shell() -or $cycle.created -in $start.order -or
+                    $now.current -ne $cycle.created -or $cycle.created -notin $now.order) {
+                    throw 'Refusing to close any desktop other than the new test desktop.'
+                }
+                [ShellProbe]::DesktopKey(0x73)
+                $closed = Wait-Probe {
+                    $cycle.end = Get-DesktopOrder
+                    ($cycle.end.order -join ',') -eq ($start.order -join ',') -and $cycle.end.current -in $start.order
+                } 5
+                if (!$closed) { throw 'The original desktops did not return.' }
+                $from = [array]::IndexOf($start.order, $cycle.end.current)
+                $to = [array]::IndexOf($start.order, $start.current)
+                while ($from -ne $to) {
+                    $next = $from + [math]::Sign($to-$from)
+                    $key = if ($next -lt $from) { 0x25 } else { 0x27 }
+                    [ShellProbe]::DesktopKey($key)
+                    if (!(Wait-Probe { (Get-DesktopOrder).current -eq $start.order[$next] } 5)) { throw 'Cannot return to original desktop.' }
+                    $from = $next
+                }
+                $cycle.returned = Receive-Probe ([ShellProbe]::Virtual($Window.Handle))
+                $cycle.returned.success -and $cycle.returned.id -eq $start.current
+            }
+            Show-Probe "$phase closed desktop"
+        }
+    }
+}
 function Test-Input($Data) {
     $first = [System.Windows.Forms.Form]::new()
     $second = [System.Windows.Forms.Form]::new()
@@ -364,19 +592,21 @@ function Test-Input($Data) {
         $focused = Set-ProbeFocus $first
         $second.Show()
         Test-Feature $Data 'focus' { (Set-ProbeFocus $second) -and $entry.Focus() -and $focused }
-        Test-Feature $Data 'virtual' { Receive-Probe ([ShellProbe]::Virtual($second.Handle)) }
+        Test-Feature $Data 'virtual' {
+            try {
+                $Data.firstMembership = Receive-Probe ([ShellProbe]::Virtual($second.Handle))
+                $Data.membership = $Data.firstMembership
+                if ($Data.membership.success) { return $true }
+                Wait-Probe {
+                    $Data.membership = Receive-Probe ([ShellProbe]::Virtual($second.Handle))
+                    $Data.membership.success
+                } 3
+            } finally { Show-Probe "$($Data.phase) virtual" -List }
+        }
         Test-Feature $Data 'ime' { [ShellProbe]::Ime($entry.Handle) }
         # Re-establish focus after each failure, never type into another app.
-        Test-Feature $Data 'altTab' {
-            if (!(Set-ProbeFocus $second)) { throw 'No focus on window B.' }
-            [ShellProbe]::Chord(0x12,0x09)
-            Wait-Probe { [ShellProbe]::GetForegroundWindow() -eq $first.Handle } 3
-        }
-        Test-Feature $Data 'altTabBack' {
-            if (!(Set-ProbeFocus $first)) { throw 'No focus on window A.' }
-            [ShellProbe]::Chord(0x12,0x09)
-            Wait-Probe { [ShellProbe]::GetForegroundWindow() -eq $second.Handle } 3
-        }
+        Test-Switch $Data 'altTab' $second $first
+        Test-Switch $Data 'altTabBack' $first $second
         if ($Data.phase -eq 'live') {
             Test-Feature $Data 'clipboardPanel' {
                 if (!(Set-ProbeFocus $second) -or !$entry.Focus()) { throw 'No focus on the test field.' }
@@ -399,6 +629,7 @@ function Test-Input($Data) {
                 [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
             }
         }
+        Invoke-Check "$($Data.phase) desktop cycle" { Test-DesktopCycle $Data $second }
     } finally {
         foreach ($form in $first,$second) {
             if ($form.IsHandleCreated) {
@@ -425,6 +656,8 @@ function Test-Session($Data) {
         Invoke-Check 'immersive result' {
             [void](Wait-Probe { [ShellProbe]::Immersive() -ne 0 } 8)
             $Data.immersive = '0x{0:X8}' -f [ShellProbe]::Immersive()
+            Show-Probe 'controller startup'
+            if ([ShellProbe]::Immersive() -ne 1) { throw "Start returned $($Data.immersive)" }
         }
         foreach ($name in 'ShellReadyEvent','ShellStartupEvent') {
             Test-Feature $Data $name {
@@ -442,13 +675,17 @@ function Test-Session($Data) {
         }
     }
     Invoke-Check "$phase input" { Test-Input $Data }
-    Write-Host ($Data | ConvertTo-Json -Depth 5 -Compress)
+    Write-Host ($Data | ConvertTo-Json -Depth 7 -Compress)
 }
 function Show-Shell([string]$Stage) {
     Write-Host "[$Stage] shell=$([ShellProbe]::Shell()) tray=$([ShellProbe]::Tray()) icons=$([ShellProbe]::Icons()) snap=$([ShellProbe]::WindowsSnap())"
 }
 function Enter-Shell([string]$Stage) {
-    $child = Start-Process -FilePath $exe -ArgumentList '--shell-live' -PassThru
+    $start = [Diagnostics.ProcessStartInfo]::new($exe)
+    $start.UseShellExecute = $false
+    $start.Environment['TSUTA_SHELL_PROBE'] = '1'
+    $start.ArgumentList.Add('--shell-live')
+    $child = [Diagnostics.Process]::Start($start)
     try {
         $ready = Wait-Probe { (Test-Owner 'tsuta-win') -and [ShellProbe]::Icons() } 45
         Show-Shell $Stage

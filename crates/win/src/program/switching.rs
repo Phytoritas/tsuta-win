@@ -131,6 +131,7 @@ impl<F: Frames> Program<F> {
             return;
         }
         visit.start(windows, back);
+        tsuta_shell::desktop::switch_probe(session, origin, visit.selected().map(|open| open.id));
         state.switches.visit = Some(visit);
     }
 

@@ -50,7 +50,12 @@ impl SwitchKeys {
     }
 
     pub fn enable(&self, on: bool) {
-        self.0.ready.store(on, Relaxed);
+        if self.0.ready.swap(on, Relaxed) != on {
+            crate::desktop::trace(
+                windows::core::w!("Tsuta.Win.AltReady"),
+                if on { 1 } else { 2 },
+            );
+        }
     }
 
     /// Zero leaves all chords to Windows. One means the bar can open but has no programs.
