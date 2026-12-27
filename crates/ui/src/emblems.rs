@@ -4,6 +4,9 @@
 use crate::geometry::Color;
 use serde::{Deserialize, Serialize};
 
+mod places;
+pub use places::Location;
+
 /// Side of the square all paths are written for.
 pub const SIDE: f32 = 128.0;
 
@@ -56,6 +59,7 @@ struct Shades {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Emblem {
     Folder(Tone),
+    Location(Location, Tone),
     /// The ivy leaf around its berries, for light glass.
     Mark,
     /// The same for dark glass.
@@ -122,6 +126,7 @@ impl Emblem {
     pub fn layers(self) -> Vec<Layer> {
         match self {
             Emblem::Folder(tone) => folder(tone.shades()),
+            Emblem::Location(place, tone) => places::layers(place, tone.shades()),
             Emblem::Mark => mark(&IVY),
             Emblem::MarkDusk => mark(&IVY_DUSK),
         }

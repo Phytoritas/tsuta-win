@@ -4,6 +4,7 @@
 mod common;
 mod desktop;
 mod known;
+mod places;
 
 use super::personal::{self, Result};
 use super::{Engines, News};
@@ -32,10 +33,26 @@ pub fn remove_folder_icons() -> bool {
 
 /// None gives the pictures of Windows back. The answer is false when Windows was not allowed to change them.
 fn sync(home: &Path, wanted: Option<Tone>) -> Result<bool> {
+    // Removal must still restore the user's icons if the shared installation is damaged.
+    let restored = if wanted.is_none() { places::sync(home, None) } else { Ok(false) };
+    let common = sync_folders(home, wanted);
+    let places = if wanted.is_some() && matches!(common, Ok(Some(_))) { places::sync(home, wanted) } else { restored };
+    if let Ok(Some((painted, folders))) = &common {
+        if *painted || !folders.is_empty() || !matches!(places, Ok(false)) {
+            renew(folders);
+        }
+    } else if !matches!(places, Ok(false)) {
+        renew(&[]);
+    }
+    places?;
+    Ok(common?.is_some())
+}
+
+fn sync_folders(home: &Path, wanted: Option<Tone>) -> Result<Option<(bool, Vec<PathBuf>)>> {
     let common = Common::here()?;
     if wanted.is_some() && !common.ready() {
         if !common::ask(common::SET_UP)? {
-            return Ok(false);
+            return Ok(None);
         }
         if !common.ready() {
             return Err("the folder icons are not ready".into());
@@ -52,10 +69,7 @@ fn sync(home: &Path, wanted: Option<Tone>) -> Result<bool> {
     } else {
         [known::restore(home)?, desktop::restore(home, &icon)?].concat()
     };
-    if painted || !folders.is_empty() {
-        renew(&folders);
-    }
-    Ok(true)
+    Ok(Some((painted, folders)))
 }
 
 fn tell(folders: &[PathBuf]) {
@@ -133,6 +147,26 @@ pub fn forget_folder_icons(home: &Path, trial: bool) -> bool {
 }
 
 impl Engines {
+    /// Existing colour choices predate the shell pictures. Catch up without asking for elevation at sign-in.
+    pub(super) fn resume_places(&self, tone: Option<Tone>) {
+        if tone.is_none() && !places::pending(&self.home) {
+            return;
+        }
+        let (home, latest) = (self.home.clone(), self.folder_icons.clone());
+        let number = latest.load(Ordering::Relaxed);
+        let work = move || {
+            let _turn = turn();
+            if latest.load(Ordering::Relaxed) != number {
+                return;
+            }
+            let _com = Com::enter();
+            if !matches!(places::sync(&home, tone), Ok(false)) {
+                renew(&[]);
+            }
+        };
+        let _ = std::thread::Builder::new().name("shell icons".to_owned()).spawn(work);
+    }
+
     /// Windows may ask the user in between, so this has a thread of its own.
     pub(super) fn dress_folders(&mut self, wanted: Option<Tone>) {
         self.desktop_folders = None;

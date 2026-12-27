@@ -175,7 +175,15 @@ fn undress_classes(home: &Path, classes: &[&str]) -> Result<Vec<&'static str>> {
             {
                 continue;
             }
-            unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, &HSTRING::from(icon)) }.ok()?;
+            let Some(key) = Key::open(HKEY_CURRENT_USER, &icon, KEY_READ | KEY_SET_VALUE)? else { continue };
+            if key.read("")? != Some(ours.clone()) {
+                continue;
+            }
+            key.remove("")?;
+            if key.is_empty() {
+                drop(key);
+                unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, &HSTRING::from(icon)) }.ok()?;
+            }
             if Key::open(HKEY_CURRENT_USER, &path, KEY_READ)?.is_some_and(|key| key.is_empty()) {
                 unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, &HSTRING::from(path)) }.ok()?;
             }
@@ -277,7 +285,7 @@ mod tests {
 
     #[test]
     fn a_class_gets_our_picture_and_what_others_wrote_stays() {
-        let top = format!(r"Software\Tsuta Win test classes {}", std::process::id());
+        let top = format!(r"Software\Tsuta Test\Win classes {}", std::process::id());
         let classes = [format!(r"{top}\CLSID"), format!(r"{top}\Wow6432Node\CLSID")];
         let classes = [classes[0].as_str(), classes[1].as_str()];
         let home = Path::new(r"C:\잎");

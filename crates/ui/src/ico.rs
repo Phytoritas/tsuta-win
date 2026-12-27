@@ -25,8 +25,9 @@ pub fn folder(emblem: Emblem, sign: Option<Icon>) -> Result<Vec<u8>> {
 }
 
 fn frame(canvas: &mut Canvas, emblem: Emblem, sign: Option<Icon>, side: u32) -> Result<Vec<u8>> {
-    let width = side * SAMPLES;
-    let area = place(side, SAMPLES);
+    let samples = if side >= 64 && matches!(emblem, Emblem::Location(..)) { 3 } else { SAMPLES };
+    let width = side * samples;
+    let area = place(side, samples);
     let picture = canvas.picture_of((width, width), 1.0, |canvas| {
         canvas.emblem(emblem, area, 1.0);
         if let Some(sign) = sign.filter(|_| side >= SIGN_FROM) {
@@ -36,7 +37,7 @@ fn frame(canvas: &mut Canvas, emblem: Emblem, sign: Option<Icon>, side: u32) -> 
             canvas.icon(sign, middle, length * if side < 64 { 0.1 } else { 0.085 }, Color::rgb(0xFFFFFF).alpha(0.96));
         }
     })?;
-    Ok(reduce(&picture.pixels, side as usize, SAMPLES as usize))
+    Ok(reduce(&picture.pixels, side as usize, samples as usize))
 }
 
 /// Where the emblem stands in a picture of this side, in samples. A pixel stays clear on each side from 20 to 40.

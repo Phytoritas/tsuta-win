@@ -13,7 +13,7 @@ impl Trial {
     fn new() -> Self {
         static TURN: Mutex<()> = Mutex::new(());
         let turn = TURN.lock().unwrap_or_else(|error| error.into_inner());
-        let path = HSTRING::from(format!(r"Software\Tsuta Trellis test {}", std::process::id()));
+        let path = HSTRING::from(format!(r"Software\Tsuta Test\Trellis {}", std::process::id()));
         let mut root = HKEY::default();
         let mut disposition = REG_CREATE_KEY_DISPOSITION::default();
         unsafe {

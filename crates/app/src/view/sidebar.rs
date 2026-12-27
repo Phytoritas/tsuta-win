@@ -9,7 +9,7 @@ use crate::settings::{Beginning, RECYCLE_BIN};
 use std::path::Path;
 use trellis_files::api::DriveKind;
 use trellis_words::words;
-use tsuta_ui::emblems::{Emblem, Tone};
+use tsuta_ui::emblems::{Emblem, Location};
 
 const FOOT: f32 = 46.0;
 const ROW: f32 = 31.0;
@@ -19,7 +19,7 @@ const LABEL: Style = Style::new(12.0, Weight::Medium);
 #[derive(Clone, Copy)]
 enum Sign {
     Icon(Icon),
-    Colour(Tone),
+    Picture(Emblem),
     Dot(Color),
 }
 
@@ -97,7 +97,9 @@ impl App {
                         .integrations
                         .folder(item)
                         .is_some_and(|p| self.pane().root().is_some_and(|root| same_path(root, &p)));
-                    self.paint_place(canvas, area, list, Sign::Icon(item.sign()), &name, target, active, false);
+                    let icon = if matches!(item, Place::Linux(_)) { self.location_icon(Location::Linux) } else { None };
+                    let sign = icon.map_or(Sign::Icon(item.sign()), Sign::Picture);
+                    self.paint_place(canvas, area, list, sign, &name, target, active, false);
                     if let Some(folder) = self.integrations.folder(item) {
                         self.hint(area.overlap(list), &folder.display().to_string());
                     }
@@ -199,7 +201,7 @@ impl App {
                     canvas.icon(icon, place, 1.5, if chosen && !dim { theme.accent.mix(theme.ink, 0.35) } else { color });
                 }
             }
-            Sign::Colour(tone) => canvas.emblem(Emblem::Folder(tone), place, 1.0),
+            Sign::Picture(icon) => canvas.emblem(icon, place, 1.0),
             Sign::Dot(shade) => canvas.circle(place.center(), 5.5, shade),
         }
         let text = Rect::new(area.x + 37.0, area.y, area.w - 42.0, area.h);
@@ -220,7 +222,9 @@ impl App {
         let favorite = self.settings.favorites[index].clone();
         let icon = self
             .folder_tone(Path::new(&favorite.path), None)
-            .map(Sign::Colour)
+            .map(Emblem::Folder)
+            .or_else(|| self.place_icon(Path::new(&favorite.path)))
+            .map(Sign::Picture)
             .unwrap_or_else(|| Sign::Icon(place_icon(&favorite.path)));
         let carried = self.carried.is_some_and(|(from, _)| from == index);
         self.paint_place(canvas, area, clip, icon, &favorite.name, Target::Favorite(index), chosen, carried);
@@ -243,7 +247,8 @@ impl App {
             DriveKind::Linked => Icon::Link,
         };
         let name = format!("{} {}:", drive.label, drive.letter);
-        self.paint_place(canvas, area, clip, Sign::Icon(icon), &name, Target::Drive(index), chosen, !drive.ready);
+        let sign = self.place_icon(&drive.root).map_or(Sign::Icon(icon), Sign::Picture);
+        self.paint_place(canvas, area, clip, sign, &name, Target::Drive(index), chosen, !drive.ready);
         let mut lines = Vec::new();
         if let Some(target) = &drive.target {
             lines.push(target.display().to_string());
@@ -262,7 +267,8 @@ impl App {
             return;
         };
         let name = self.folder_name(&folder);
-        let sign = self.folder_tone(&folder, None).map(Sign::Colour).unwrap_or(Sign::Icon(Icon::Clock));
+        let picture = self.folder_tone(&folder, None).map(Emblem::Folder).or_else(|| self.place_icon(&folder));
+        let sign = picture.map_or(Sign::Icon(Icon::Clock), Sign::Picture);
         self.paint_place(canvas, area, clip, sign, &name, Target::Recent(index), chosen, false);
         let parent = folder.parent().map(|parent| self.folder_name(parent)).unwrap_or_default();
         let start = area.x + 37.0 + canvas.width(&name, self.body()) + 10.0;

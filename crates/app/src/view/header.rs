@@ -234,8 +234,16 @@ impl App {
         let style = |index: usize| {
             if index + 1 == count { CRUMB_LAST } else { CRUMB }
         };
-        let widths: Vec<f32> =
-            labels.iter().enumerate().map(|(index, label)| canvas.width(label, style(index)) + PAD * 2.0 + 1.0).collect();
+        const SIGN: f32 = 24.0;
+        let icons: Vec<_> = shown.columns.iter().map(|column| self.place_icon(&column.path)).collect();
+        let widths: Vec<f32> = labels
+            .iter()
+            .enumerate()
+            .map(|(index, label)| {
+                let extra = if icons[index].is_some() { SIGN } else { 0.0 };
+                canvas.width(label, style(index)) + PAD * 2.0 + 1.0 + extra
+            })
+            .collect();
         // Folders in the middle give way first, then the start, never the open folder.
         let mut left_out = 0..0;
         let total = |out: &std::ops::Range<usize>| {
@@ -279,7 +287,12 @@ impl App {
             } else if self.hot(area) {
                 canvas.round(area, 8.0, if self.pressed(area) { theme.press } else { theme.hover });
             }
-            let text = Rect::new(area.x + PAD, area.y, area.w - PAD * 2.0 + 1.0, area.h);
+            let mut text = Rect::new(area.x + PAD, area.y, area.w - PAD * 2.0 + 1.0, area.h);
+            if let Some(icon) = icons[index].filter(|_| text.w >= SIGN + 24.0) {
+                canvas.emblem(icon, Rect::new(text.x, area.center().y - 10.0, 20.0, 20.0), 1.0);
+                text.x += SIGN;
+                text.w -= SIGN;
+            }
             let color = if last { theme.ink } else { theme.ink_soft };
             let cut = canvas.text(label, text, style(index).keeping(Keep::Ends), color);
             if cut {

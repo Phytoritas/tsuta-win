@@ -1,6 +1,7 @@
 //! Registrations only. Listing a distribution here must never start it.
 use crate::model::{is_within, same_path};
 use std::path::{Component, Path, PathBuf, Prefix};
+use tsuta_ui::emblems::Location;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Shell::*;
@@ -13,6 +14,8 @@ const ONEDRIVE: &str = r"Software\Microsoft\OneDrive\Accounts";
 
 #[derive(Default, Debug)]
 pub struct Places {
+    pub pictures: Vec<(PathBuf, Location)>,
+    pub bin_full: bool,
     pub distributions: Vec<String>,
     pub clouds: Vec<PathBuf>,
     pub code: Option<PathBuf>,
@@ -57,7 +60,12 @@ fn registrations() -> Places {
     let (protected, mut clouds) = protected();
     // A provider can leave an old registration after signing out.
     clouds.retain(|folder| folder.parent().is_some() && trellis_files::named(folder).is_some_and(|e| e.folder));
-    Places { distributions, clouds, code: editor(), protected }
+    let pictures = [(FOLDERID_Profile, Location::Profile), (FOLDERID_Libraries, Location::Libraries)]
+        .into_iter()
+        .filter_map(|(id, place)| Some((known(id)?, place)))
+        .collect();
+    let bin_full = tsuta_shell::session::Bin::read().is_ok_and(|bin| bin.items > 0);
+    Places { distributions, clouds, code: editor(), protected, pictures, bin_full }
 }
 
 fn installed(name: &str, state: u32) -> bool {

@@ -348,8 +348,11 @@ impl Engines {
         if real {
             engines.system(crate::session::Action::ReadPower, &state);
         }
-        if real && state.settings.folder_icons.is_some() {
-            engines.follow_desktop();
+        if real {
+            engines.resume_places(state.settings.folder_icons);
+            if state.settings.folder_icons.is_some() {
+                engines.follow_desktop();
+            }
         }
         if home.join("agenda.dat").is_file() {
             engines.start_agenda();
