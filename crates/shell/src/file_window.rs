@@ -264,7 +264,7 @@ mod tests {
 
     #[test]
     fn file_window_opacity_follows_the_same_recovery_token_as_the_region() {
-        let window = TestWindow::tool("temporary frame");
+        let window = TestWindow::unframed("temporary frame");
         let w = window.id.handle();
         let initial = unsafe { GetWindowLongW(w, GWL_EXSTYLE) };
         let clip = Clip::claim(window.id, 70).unwrap();
@@ -290,7 +290,7 @@ mod tests {
 
     #[test]
     fn a_layer_changed_by_the_owner_no_longer_covers_the_window() {
-        let window = TestWindow::tool("owner took the layer");
+        let window = TestWindow::unframed("owner took the layer");
         let w = window.id.handle();
         let clip = Clip::claim(window.id, 74).unwrap();
         soften(w, 74);
@@ -306,7 +306,7 @@ mod tests {
 
     #[test]
     fn preexisting_opacity_is_preserved() {
-        let window = TestWindow::tool("owner opacity");
+        let window = TestWindow::unframed("owner opacity");
         let w = window.id.handle();
         unsafe {
             let style = GetWindowLongW(w, GWL_EXSTYLE);
@@ -348,6 +348,30 @@ mod tests {
         restore(w, tag);
         assert!(!clip.ensure());
         assert_eq!(region(w), Some(RGN_ERROR));
+    }
+
+    #[test]
+    fn a_new_frame_shape_survives_our_opacity_guard_and_recovery() {
+        let window = TestWindow::unframed("changing frame");
+        let w = window.id.handle();
+        let tag = token(73, 12);
+        let clip = Clip::claim(window.id, tag).unwrap();
+        soften(w, tag);
+        // Simulate a non-rectangular frame installed after the first paint.
+        unsafe {
+            assert_ne!(
+                SetWindowRgn(w, Some(CreateRoundRectRgn(0, 0, 80, 80, 16, 16)), true),
+                0
+            );
+        }
+        assert!(settled(w, tag, false));
+        assert_eq!(region(w), Some(COMPLEXREGION));
+        assert!(clip.ensure() && clip.active());
+        assert_eq!(region(w), Some(COMPLEXREGION));
+        drop(clip);
+        assert_eq!(region(w), Some(COMPLEXREGION));
+        assert!(!transparent(w, tag));
+        assert!(!marked(w, tag));
     }
 
     #[test]
