@@ -23,6 +23,16 @@ use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{GUID, HSTRING};
 
+// A cold common dialog can spend seconds initializing offscreen. Time
+// spent there must not consume the whole visible handoff interval.
+const STARTUP: Duration = Duration::from_secs(6);
+const VISIBLE: Duration = Duration::from_secs(2);
+
+fn handoff_deadline(began: Instant, first_visible: Option<Instant>) -> Instant {
+    let end = began + STARTUP;
+    first_visible.map_or(end, |shown| end.min(shown + VISIBLE))
+}
+
 /// Dialogs are owned windows, so most of them never appear on the taskbar.
 /// Follow foreground changes on the same pump that owns the folder setting.
 pub(crate) struct Dialogs {
@@ -140,8 +150,7 @@ impl Visit {
         let thread = unsafe { GetWindowThreadProcessId(id.handle(), Some(&mut process)) };
         thread == self.thread
             && process == self.process
-            && (self.began.elapsed() < Duration::from_secs(2)
-                || unsafe { IsWindowVisible(id.handle()) }.as_bool())
+            && (self.began.elapsed() < STARTUP || unsafe { IsWindowVisible(id.handle()) }.as_bool())
     }
 }
 
@@ -188,6 +197,9 @@ fn offer(
     registered: &OnceLock<Browsers>,
 ) -> Option<()> {
     let began = Instant::now();
+    let mut shown = unsafe { IsWindowVisible(id.handle()) }
+        .as_bool()
+        .then_some(began);
     let process = browser(id, pid, registered)?;
     let born = process.started()?;
     let mut cover = None;
@@ -195,9 +207,13 @@ fn offer(
         // A browser can change focus or finish decorating the window
         // during creation. Allow the original window to settle, but never
         // restart a chooser after it was actually offered.
+        let now = Instant::now();
+        if shown.is_none() && unsafe { IsWindowVisible(id.handle()) }.as_bool() {
+            shown = Some(now);
+        }
         if key.strong_count() == 0
             || process_of(id.handle()) != pid
-            || began.elapsed() > Duration::from_secs(2)
+            || now >= handoff_deadline(began, shown)
         {
             return None;
         }
@@ -228,7 +244,7 @@ fn offer(
     };
     let clip = cover?;
     let signal = key.upgrade()?.as_ref().clone();
-    if !dialog.present() || !clip.ensure() || began.elapsed() > Duration::from_secs(2) {
+    if !dialog.present() || !clip.ensure() || Instant::now() >= handoff_deadline(began, shown) {
         return None;
     }
     let decision = choose(program, &dialog, &signal)?;
@@ -339,6 +355,19 @@ fn answer(kind: Kind, paths: &[PathBuf]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cold_creation_does_not_extend_an_already_visible_dialog() {
+        let start = Instant::now();
+        let cold = start + Duration::from_millis(3800);
+        assert_eq!(handoff_deadline(start, None), start + STARTUP);
+        assert_eq!(handoff_deadline(start, Some(start)), start + VISIBLE);
+        assert_eq!(handoff_deadline(start, Some(cold)), cold + VISIBLE);
+        assert_eq!(
+            handoff_deadline(start, Some(start + STARTUP)),
+            start + STARTUP
+        );
+    }
 
     #[test]
     fn only_a_matching_final_answer_can_submit_or_cancel() {
