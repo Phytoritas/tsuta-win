@@ -8,9 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use tsuta_ui::emblems::{Emblem, Tone};
+use tsuta_ui::emblems::{Emblem, KNOWN};
 use tsuta_ui::ico;
-use tsuta_ui::icons::Icon;
 use windows::Win32::Storage::FileSystem::GetDriveTypeW;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Registry::*;
@@ -20,14 +19,6 @@ use windows::core::{GUID, HSTRING, PCWSTR, w};
 
 const RECORD: &str = "folder-icons.json";
 const PICTURES: &str = "icons";
-const KNOWN: [(&str, GUID, Tone, Icon); 6] = [
-    ("desktop", FOLDERID_Desktop, Tone::Moss, Icon::Desktop),
-    ("downloads", FOLDERID_Downloads, Tone::Jade, Icon::Download),
-    ("documents", FOLDERID_Documents, Tone::Mist, Icon::TextLines),
-    ("pictures", FOLDERID_Pictures, Tone::Rain, Icon::Photo),
-    ("music", FOLDERID_Music, Tone::Sunset, Icon::Note),
-    ("videos", FOLDERID_Videos, Tone::Plum, Icon::PlayFull),
-];
 /// Their classes, for the folder itself and for the entries below This PC and in libraries.
 const CLASSES: [(&str, &str); 11] = [
     ("desktop", "{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}"),

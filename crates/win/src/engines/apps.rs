@@ -8,7 +8,7 @@ impl Engines {
             .iter()
             .find(|pin| pin.key() == key)
             .map(Pin::start)
-            .or_else(|| self.programs.get(key).and_then(|program| Target::of(program)).map(Start::from))
+            .or_else(|| self.programs.get(key).and_then(|program| Start::of(program)))
     }
 
     pub(super) fn app_action(&self, state: &State, wish: Wish, reply: &mut Reply) {

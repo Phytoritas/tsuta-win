@@ -2,7 +2,7 @@
 
 use crate::canvas::Canvas;
 use crate::emblems::{Emblem, SIDE};
-use crate::geometry::{Color, Rect};
+use crate::geometry::Rect;
 use crate::graphics::Device;
 use crate::icons::Icon;
 use windows::core::Result;
@@ -25,16 +25,13 @@ pub fn folder(emblem: Emblem, sign: Option<Icon>) -> Result<Vec<u8>> {
 }
 
 fn frame(canvas: &mut Canvas, emblem: Emblem, sign: Option<Icon>, side: u32) -> Result<Vec<u8>> {
-    let samples = if side >= 64 && matches!(emblem, Emblem::Location(..)) { 3 } else { SAMPLES };
+    let samples = if side >= 64 && matches!(emblem, Emblem::Location(..) | Emblem::Badge(..)) { 3 } else { SAMPLES };
     let width = side * samples;
     let area = place(side, samples);
     let picture = canvas.picture_of((width, width), 1.0, |canvas| {
         canvas.emblem(emblem, area, 1.0);
         if let Some(sign) = sign.filter(|_| side >= SIGN_FROM) {
-            let unit = area.w / SIDE;
-            let length = unit * if side < 64 { 44.0 } else { 38.0 };
-            let middle = Rect::new(area.x, area.y + 68.0 * unit, area.w, 36.0 * unit).centered(length, length);
-            canvas.icon(sign, middle, length * if side < 64 { 0.1 } else { 0.085 }, Color::rgb(0xFFFFFF).alpha(0.96));
+            canvas.folder_sign(sign, area, 1., side as f32);
         }
     })?;
     Ok(reduce(&picture.pixels, side as usize, samples as usize))

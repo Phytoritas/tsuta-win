@@ -33,9 +33,21 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=../win/icon/tsuta-win.ico");
     let mut resource = winresource::WindowsResource::new();
-    resource.set_icon_with_id("../win/icon/tsuta-win.ico", "1");
+    for (id, name) in [
+        ("101", "notepad"),
+        ("102", "registry"),
+        ("103", "tasks"),
+        ("104", "calculator"),
+        ("105", "events"),
+        ("106", "devices"),
+        ("107", "disks"),
+        ("108", "player"),
+    ] {
+        let path = format!("icon/{name}.ico");
+        println!("cargo:rerun-if-changed={path}");
+        resource.set_icon_with_id(&path, id);
+    }
     resource.set_manifest(MANIFEST);
     resource.set("ProductName", "Tsuta Win");
     resource.set("FileDescription", "Tsuta Tools");

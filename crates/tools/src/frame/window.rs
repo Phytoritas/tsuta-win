@@ -8,6 +8,7 @@ use std::sync::Arc;
 use trellis_words::Language;
 use tsuta_shell::WindowId;
 use tsuta_ui::canvas::{Canvas, Style, Weight};
+use tsuta_ui::emblems::{Badge, Emblem};
 use tsuta_ui::geometry::{Point, Rect};
 use tsuta_ui::graphics::{Device, Surface, graphics_card};
 use tsuta_ui::icons::Icon;
@@ -17,12 +18,15 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::Ime::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
@@ -108,6 +112,7 @@ struct Window {
 
 struct State {
     cx: Context,
+    badge: Badge,
     tool: Box<dyn Tool>,
     canvas: Canvas,
     card: Option<std::sync::mpsc::Receiver<ID3D11Device>>,
@@ -128,7 +133,21 @@ struct State {
     first_picture: bool,
 }
 
-pub(crate) fn run(mut tool: Box<dyn Tool>, startup: Startup) -> Result<()> {
+fn badge(tool: tsuta_takeover::Tool) -> Badge {
+    use tsuta_takeover::Tool::*;
+    match tool {
+        Notepad => Badge::Notepad,
+        Tasks => Badge::Tasks,
+        Registry => Badge::Registry,
+        Events => Badge::Events,
+        Disks => Badge::Disks,
+        Devices => Badge::Devices,
+        Calculator => Badge::Calculator,
+        Player => Badge::Player,
+    }
+}
+
+pub(crate) fn run(mut tool: Box<dyn Tool>, startup: Startup, identity: tsuta_takeover::Tool) -> Result<()> {
     let settings = startup.settings;
     let device = startup.device.or_else(graphics);
     let title = tool.title();
@@ -136,6 +155,12 @@ pub(crate) fn run(mut tool: Box<dyn Tool>, startup: Startup) -> Result<()> {
     unsafe {
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
         let class = w!("TsutaTools");
+        let resource = PCWSTR(std::ptr::without_provenance(usize::from(identity.icon_id())));
+        let icon = |metric| {
+            let side = GetSystemMetrics(metric);
+            let image = LoadImageW(Some(instance), resource, IMAGE_ICON, side, side, LR_SHARED);
+            image.map(|image| HICON(image.0)).unwrap_or_default()
+        };
         RegisterClassExW(&WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             style: CS_DBLCLKS,
@@ -143,7 +168,8 @@ pub(crate) fn run(mut tool: Box<dyn Tool>, startup: Startup) -> Result<()> {
             hInstance: instance,
             lpszClassName: class,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
-            hIcon: LoadIconW(Some(instance), PCWSTR(std::ptr::without_provenance(1))).unwrap_or_default(),
+            hIcon: icon(SM_CXICON),
+            hIconSm: icon(SM_CXSMICON),
             ..Default::default()
         });
         let scale = GetDpiForSystem() as f32 / 96.0;
@@ -165,6 +191,9 @@ pub(crate) fn run(mut tool: Box<dyn Tool>, startup: Startup) -> Result<()> {
             Some(instance),
             None,
         )?;
+        if let Ok(store) = SHGetPropertyStoreForWindow::<IPropertyStore>(hwnd) {
+            let _ = store.SetValue(&PKEY_AppUserModel_ID, &PROPVARIANT::from(identity.app_id()));
+        }
         let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
         DragAcceptFiles(hwnd, true);
         SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)?;
@@ -188,6 +217,7 @@ pub(crate) fn run(mut tool: Box<dyn Tool>, startup: Startup) -> Result<()> {
         let window = Window {
             state: RefCell::new(State {
                 cx,
+                badge: badge(identity),
                 tool,
                 canvas,
                 card: None,
@@ -369,7 +399,7 @@ impl State {
                 editing: &mut self.editing,
                 caret: &mut self.caret,
             };
-            decorate(&mut ui, &self.title, self.glass);
+            decorate(&mut ui, &self.title, self.glass, Some(self.badge));
             ui.area = self.cx.area;
             self.tool.draw(&mut ui);
         })?;
@@ -871,6 +901,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wp: WPARAM, lp: LP
             }
             WM_ERASEBKGND => return LRESULT(1),
             WM_DESTROY => {
+                if let Ok(store) = SHGetPropertyStoreForWindow::<IPropertyStore>(hwnd) {
+                    let _ = store.SetValue(&PKEY_AppUserModel_ID, &PROPVARIANT::default());
+                }
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 PostQuitMessage(0);
                 return LRESULT(0);
@@ -899,15 +932,25 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wp: WPARAM, lp: LP
     }
 }
 
-pub(super) fn decorate(ui: &mut Ui<'_>, title: &str, glass: bool) {
+fn decorate(ui: &mut Ui<'_>, title: &str, glass: bool, badge: Option<Badge>) {
     let area = ui.area;
     let t = ui.theme;
     ui.canvas.fill(area, if glass { t.ground.alpha(0.74) } else { t.ground });
     ui.canvas.glow(area, Point { x: area.w * 0.15, y: 0. }, Point { x: area.w * 0.6, y: 210. }, t.sky.alpha(0.27));
     ui.canvas.glow(area, Point { x: area.w * 0.85, y: 0. }, Point { x: area.w * 0.42, y: 190. }, t.sun.alpha(0.23));
     ui.canvas.round(Rect::new(5., BAR - 3., area.w - 10., area.h - BAR - 2.), 9., t.sheet);
-    let (title, dot) = title.strip_prefix("● ").map_or((title, t.accent), |label| (label, t.danger));
-    ui.canvas.circle(Point { x: 18., y: BAR / 2. }, 5., dot);
+    let changed = title.strip_prefix("● ");
+    if let Some(badge) = badge {
+        ui.canvas.emblem(Emblem::Badge(badge, badge.tone()), Rect::new(8., BAR / 2. - 10., 20., 20.), 1.);
+    } else {
+        ui.canvas.circle(Point { x: 18., y: BAR / 2. }, 5., t.accent);
+    }
+    if changed.is_some() {
+        let point = Point { x: 25., y: BAR / 2. + 6. };
+        ui.canvas.circle(point, 5., t.sheet);
+        ui.canvas.circle(point, 3.8, t.danger);
+    }
+    let title = changed.unwrap_or(title);
     ui.canvas.text(title, Rect::new(31., 0., area.w - 4. * BUTTON - 40., BAR), Style::new(13., Weight::Semibold), t.ink);
     let maximized = !ui.hwnd.0.is_null() && unsafe { IsZoomed(ui.hwnd) }.as_bool();
     let middle = if maximized { Icon::Restore } else { Icon::Maximize };
@@ -949,7 +992,7 @@ pub fn snapshot(tool: &mut dyn Tool, width: u32, height: u32, scale: f32, dark: 
             caret: &mut None,
             layers: None,
         };
-        decorate(&mut ui, &tool.title(), false);
+        decorate(&mut ui, &tool.title(), false, tool.identity().map(badge));
         ui.area = Rect::new(8., BAR, (frame.w - 16.).max(0.), (frame.h - BAR - 8.).max(0.));
         tool.draw(&mut ui);
     })?;
