@@ -12,6 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
 const MARK: PCWSTR = w!("Tsuta.Win.FileWindow");
+const LAYER: PCWSTR = w!("Tsuta.Win.FileWindow.Layer");
 static OWNER: OnceLock<usize> = OnceLock::new();
 
 // Window properties disappear with the HWND. Include the shell's lifetime
@@ -75,11 +76,60 @@ fn settled(w: HWND, tag: usize, clipped: bool) -> bool {
     false
 }
 
+// Explorer can paint a solid frame even while the empty region excludes all
+// input. Use opacity as a second guard on new Explorer windows only. Record
+// ownership before the change so the independent watcher can undo it too.
+fn soften(w: HWND, tag: usize) {
+    unsafe {
+        let style = GetWindowLongW(w, GWL_EXSTYLE) as u32;
+        if style & WS_EX_LAYERED.0 != 0
+            || GetClassLongW(w, GCL_STYLE) & (CS_OWNDC | CS_CLASSDC).0 != 0
+            || !marked(w, tag)
+            || !GetPropW(w, LAYER).is_invalid()
+            || SetPropW(w, LAYER, Some(HANDLE(tag as *mut _))).is_err()
+        {
+            return;
+        }
+        SetWindowLongW(w, GWL_EXSTYLE, (style | WS_EX_LAYERED.0) as i32);
+        if marked(w, tag)
+            && GetPropW(w, LAYER).0 as usize == tag
+            && SetLayeredWindowAttributes(w, Default::default(), 0, LWA_ALPHA).is_err()
+        {
+            restore_layer(w, tag);
+        }
+    }
+}
+
+fn restore_layer(w: HWND, tag: usize) {
+    unsafe {
+        if !marked(w, tag) || GetPropW(w, LAYER).0 as usize != tag {
+            return;
+        }
+        // Keep unrelated style changes and never clear opacity set by the owner.
+        let style = GetWindowLongW(w, GWL_EXSTYLE) as u32;
+        let (mut alpha, mut flags) = (0, LWA_ALPHA);
+        if style & WS_EX_LAYERED.0 != 0
+            && (GetLayeredWindowAttributes(w, None, Some(&mut alpha), Some(&mut flags)).is_err()
+                || (flags == LWA_ALPHA && alpha == 0))
+            && marked(w, tag)
+        {
+            SetWindowLongW(w, GWL_EXSTYLE, (style & !WS_EX_LAYERED.0) as i32);
+            if GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_LAYERED.0 != 0 && marked(w, tag) {
+                let _ = SetLayeredWindowAttributes(w, Default::default(), 255, LWA_ALPHA);
+            }
+        }
+        if marked(w, tag) {
+            let _ = RemovePropW(w, LAYER);
+        }
+    }
+}
+
 fn restore(w: HWND, tag: usize) {
     unsafe {
         if !marked(w, tag) {
             return;
         }
+        restore_layer(w, tag);
         // A decoration change on first show can race the first reset. Retry
         // only while both the marker and our exact empty region survive.
         for _ in 0..3 {
@@ -113,6 +163,12 @@ pub(crate) struct Clip {
 }
 
 impl Clip {
+    pub fn folder(id: WindowId) -> Option<Self> {
+        let clip = Self::new(id)?;
+        soften(id.handle(), clip.tag);
+        Some(clip)
+    }
+
     pub fn new(id: WindowId) -> Option<Self> {
         if !crate::desktop::active() && !crate::bars::taskbar::watcher_alive() {
             return None;
@@ -193,6 +249,40 @@ mod tests {
             SendMessageW(window.id.handle(), WM_NULL, None, None);
         }
         window
+    }
+
+    #[test]
+    fn explorer_opacity_follows_the_same_recovery_token_as_the_region() {
+        let window = ready("temporary frame");
+        let w = window.id.handle();
+        let initial = unsafe { GetWindowLongW(w, GWL_EXSTYLE) };
+        let clip = Clip::claim(window.id, 70).unwrap();
+        soften(w, 70);
+        restore(w, 69);
+        let mut alpha = 255;
+        unsafe { GetLayeredWindowAttributes(w, None, Some(&mut alpha), None) }.unwrap();
+        assert_eq!(alpha, 0);
+        restore(w, 70);
+        assert_eq!(unsafe { GetWindowLongW(w, GWL_EXSTYLE) }, initial);
+        assert!(unsafe { GetPropW(w, LAYER) }.is_invalid());
+        assert!(!clip.active());
+    }
+
+    #[test]
+    fn preexisting_opacity_is_preserved() {
+        let window = ready("owner opacity");
+        let w = window.id.handle();
+        unsafe {
+            let style = GetWindowLongW(w, GWL_EXSTYLE);
+            SetWindowLongW(w, GWL_EXSTYLE, style | WS_EX_LAYERED.0 as i32);
+            SetLayeredWindowAttributes(w, Default::default(), 178, LWA_ALPHA).unwrap();
+        }
+        let clip = Clip::claim(window.id, 73).unwrap();
+        soften(w, 73);
+        drop(clip);
+        let mut alpha = 0;
+        unsafe { GetLayeredWindowAttributes(w, None, Some(&mut alpha), None) }.unwrap();
+        assert_eq!(alpha, 178);
     }
 
     #[test]

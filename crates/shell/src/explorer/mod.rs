@@ -167,7 +167,7 @@ fn cover(id: WindowId, owner: Owner, began: Instant) -> Option<Sender<Cover>> {
             if Instant::now() >= until || !owner.still_owns(w) {
                 return;
             }
-            let mut clip = Clip::new(id);
+            let mut clip = Clip::folder(id);
             let mut deadline = until;
             let mut closing = false;
             while Instant::now() < deadline {
@@ -199,7 +199,7 @@ fn cover(id: WindowId, owner: Owner, began: Instant) -> Option<Sender<Cover>> {
                     Ok(Cover::Shown(end)) => {
                         deadline = end;
                         if clip.is_none() && owner.still_owns(w) && Instant::now() < end {
-                            clip = Clip::new(id);
+                            clip = Clip::folder(id);
                         }
                     }
                     Ok(Cover::Close) => {

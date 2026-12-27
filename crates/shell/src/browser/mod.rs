@@ -38,6 +38,7 @@ fn handoff_deadline(began: Instant, first_visible: Option<Instant>) -> Instant {
 pub(crate) struct Dialogs {
     pub program: PathBuf,
     _watch: Watch,
+    _early: Watch,
     open: HashMap<WindowId, Visit>,
     registered: Arc<OnceLock<Browsers>>,
 }
@@ -72,6 +73,7 @@ impl Dialogs {
         watch.is_complete(events.len()).then(|| Self {
             program,
             _watch: watch,
+            _early: Watch::created_dialogs(window),
             open: HashMap::new(),
             registered: registrations(),
         })
@@ -88,9 +90,14 @@ impl Dialogs {
             self.open.remove(&id);
             return;
         }
-        if !matches!(event, EVENT_SYSTEM_FOREGROUND | EVENT_SYSTEM_DIALOGSTART)
-            || !dialog::announced(id)
+        if !matches!(
+            event,
+            EVENT_SYSTEM_FOREGROUND | EVENT_SYSTEM_DIALOGSTART | EVENT_OBJECT_CREATE
+        ) || !dialog::announced(id)
         {
+            return;
+        }
+        if event == EVENT_OBJECT_CREATE && !dialog::in_front(id) {
             return;
         }
         self.open.retain(|window, visit| visit.still_here(*window));

@@ -293,6 +293,45 @@ thread_local! {
 pub(crate) struct Watch(Vec<HWINEVENTHOOK>);
 
 impl Watch {
+    /// File dialogs can be shown before the foreground notification arrives.
+    /// Discard ordinary controls here rather than waking the pump for each one.
+    pub fn created_dialogs(window: HWND) -> Watch {
+        unsafe extern "system" fn created(
+            hook: HWINEVENTHOOK,
+            event: u32,
+            w: HWND,
+            object: i32,
+            child: i32,
+            thread: u32,
+            time: u32,
+        ) {
+            if object == OBJID_WINDOW.0
+                && child == 0
+                && !w.is_invalid()
+                && unsafe { GetClassLongW(w, GCW_ATOM) } == 32770
+            {
+                unsafe { seen(hook, event, w, object, child, thread, time) };
+            }
+        }
+        WATCHER.set(window.0 as isize);
+        let hook = unsafe {
+            SetWinEventHook(
+                EVENT_OBJECT_CREATE,
+                EVENT_OBJECT_CREATE,
+                None,
+                Some(created),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            )
+        };
+        Watch(if hook.is_invalid() {
+            Vec::new()
+        } else {
+            vec![hook]
+        })
+    }
+
     /// Each pair is the first and the last event of a range. A process of 0 means all of them.
     pub fn new(window: HWND, process: u32, ranges: &[(u32, u32)]) -> Watch {
         WATCHER.set(window.0 as isize);
