@@ -84,6 +84,7 @@ fn main() -> ExitCode {
         return ended(Only::end_the_other(&home));
     }
     if given == ["--leave-shell"] || has("--quit") {
+        let Ok(_returning) = Only::returning(&home) else { return ExitCode::FAILURE };
         if desktop::return_to_explorer(|| Only::end_the_other(&home)).is_err() {
             return ExitCode::from(1);
         }
@@ -109,6 +110,11 @@ fn main() -> ExitCode {
     if desktop_mode {
         if desktop::running() {
             return ExitCode::SUCCESS;
+        }
+        if at_logon && Only::returning_now(&home) {
+            // A new sign-in command from Windows while Settings or Setup
+            // is returning to Explorer must not immediately take it back.
+            return ended(desktop::restore().is_ok());
         }
         if at_logon && desktop::shift() {
             return ended(desktop::restore().is_ok());

@@ -784,14 +784,36 @@ pub struct Only {
     pub quit: HANDLE,
 }
 
-fn names(home: &Path) -> (HSTRING, HSTRING) {
+fn instance_name(home: &Path) -> String {
     let mut hasher = DefaultHasher::new();
     home.to_string_lossy().to_lowercase().hash(&mut hasher);
     let number = hasher.finish();
-    (format!("Local\\TsutaWin-{number:x}").into(), format!("Local\\TsutaWin-{number:x}-quit").into())
+    format!("Local\\TsutaWin-{number:x}")
+}
+
+fn names(home: &Path) -> (HSTRING, HSTRING) {
+    let name = instance_name(home);
+    (name.as_str().into(), format!("{name}-quit").into())
 }
 
 impl Only {
+    /// Windows can issue a new --shell as soon as the outgoing shell
+    /// closes. Keep the caller's choice alive across that process boundary
+    /// without changing what starts at the next sign-in.
+    pub fn returning(home: &Path) -> Result<windows::core::Owned<HANDLE>> {
+        let name = Self::handoff_name(home);
+        unsafe { Ok(windows::core::Owned::new(CreateEventW(None, true, false, &name)?)) }
+    }
+
+    fn handoff_name(home: &Path) -> HSTRING {
+        HSTRING::from(format!("{}-Explorer", instance_name(home)))
+    }
+
+    pub fn returning_now(home: &Path) -> bool {
+        let name = Self::handoff_name(home);
+        unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, &name).map(|handle| windows::core::Owned::new(handle)).is_ok() }
+    }
+
     /// None when another one runs already.
     pub fn claim(home: &Path) -> Result<Option<Only>> {
         let (mutex, quit) = names(home);

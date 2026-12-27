@@ -83,7 +83,7 @@ Type: files; Name: "{app}\{#Trellis}-*.old"
 Type: files; Name: "{app}\{#Tools}-*.old"
 
 [Files]
-Source: "..\target\release\{#Program}"; DestDir: "{app}"; BeforeInstall: SetAside('{#Program}'); Flags: ignoreversion
+Source: "..\target\release\{#Program}"; DestDir: "{app}"; BeforeInstall: SetAside('{#Program}'); AfterInstall: ClosePreviousDesktop; Flags: ignoreversion
 Source: "..\target\release\{#Trellis}"; DestDir: "{app}"; BeforeInstall: SetAside('{#Trellis}'); Flags: ignoreversion
 Source: "..\target\release\{#Tools}"; DestDir: "{app}"; BeforeInstall: SetAside('{#Tools}'); Flags: ignoreversion
 Source: "..\target\release\{#Components}"; DestDir: "{app}"; Flags: ignoreversion
@@ -126,7 +126,7 @@ const
   Classes = 'Software\Classes\';
 
 var
-  HadTrellis, HadWin, RefreshFailed: Boolean;
+  HadTrellis, HadWin, RefreshFailed, StageDesktop: Boolean;
   Options: String;
   OldWin, OldTrellis, OldTools: String;
 
@@ -228,8 +228,30 @@ function CloseBoth: Boolean;
 begin
   { Trellis waits for up to five seconds. Leave the bar up if a copy is busy. }
   Result := Ask('{#Trellis}', '--quit');
-  if Result then
+  if Result and not StageDesktop then
     Result := Ask('{#Program}', '--quit');
+end;
+
+{ Windows can immediately relaunch the sign-in program when 0.3.0 gives
+  up the desktop. Put the handoff-aware program in place before asking
+  that running version to leave. Never modify the user's sign-in choice. }
+function PreviousDesktop: Boolean;
+var
+  VersionMS, VersionLS: Cardinal;
+begin
+  Result := HadWin and (Options = '--shell-live') and
+    GetVersionNumbers(Installed('{#Program}'), VersionMS, VersionLS) and
+    (VersionMS = 3) and (VersionLS = 0);
+end;
+
+procedure ClosePreviousDesktop;
+begin
+  if not StageDesktop then
+    Exit;
+  Log('Returning the 0.3.0 desktop through the updated program');
+  if not Ask('{#Program}', '--quit') then
+    RaiseException(CustomMessage('Busy'));
+  StageDesktop := False;
 end;
 
 function InTrial: Boolean;
@@ -257,6 +279,7 @@ begin
       Exit;
     end;
   end;
+  StageDesktop := PreviousDesktop;
   if not CloseBoth then
     Result := CustomMessage('Busy');
 end;
@@ -293,7 +316,9 @@ begin
       OldTools := Backup
     else
       OldTrellis := Backup;
-  end;
+  end
+  else if StageDesktop and (ProgramName = '{#Program}') then
+    RaiseException(CustomMessage('Busy'));
 end;
 
 procedure ResumeProgram(ProgramName, Argument: String);

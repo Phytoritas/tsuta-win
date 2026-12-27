@@ -124,6 +124,7 @@ fn visit(uri: &str) -> io::Result<()> {
         VISIT if desktop::running() => {}
         _ => return Ok(()),
     }
+    let _returning = Only::returning(&home)?;
     desktop::return_to_explorer(|| Only::end_the_other(&home))?;
     if !desktop::explorer_owns_desktop() {
         return Err(io::ErrorKind::Interrupted.into());
@@ -176,6 +177,20 @@ pub fn open(uri: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_return_is_local_to_one_home_and_ends_with_its_last_caller() {
+        let root = std::env::temp_dir().join(format!("Tsuta-handoff-test-{}", std::process::id()));
+        assert!(!Only::returning_now(&root));
+        let one = Only::returning(&root).unwrap();
+        let two = Only::returning(&root).unwrap();
+        assert!(Only::returning_now(&root));
+        assert!(!Only::returning_now(&root.join("other")));
+        drop(one);
+        assert!(Only::returning_now(&root));
+        drop(two);
+        assert!(!Only::returning_now(&root));
+    }
 
     #[test]
     fn only_fixed_applet_names_are_offered() {

@@ -915,6 +915,13 @@ function Test-SettingsVisit {
                 finally { Show-Probe 'Settings visit' -List }
             }
         } finally { Close-Settings $record }
+        Test-Feature $record 'signInRestart' {
+            # userinit can immediately start the configured sign-in command
+            # again after the desktop exits. Only Resume may reclaim it.
+            if ($helper.HasExited -or !(Test-Owner 'explorer')) { throw 'Settings visit ended too soon.' }
+            Invoke-ShellCommand '--shell'
+            (Test-Owner 'explorer') -and [ShellProbe]::Shell() -eq $record.explorerPid -and !$helper.HasExited
+        }
         Test-Feature $record 'returned' {
             if (!(Wait-Probe { [ShellProbe]::SettingsDialog(103,$helper.Id) -ne [IntPtr]::Zero } 20)) {
                 throw 'Missing button to return to Tsuta.'
