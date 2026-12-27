@@ -1,5 +1,6 @@
 //! The controller must run in the process which owns GetShellWindow. A
 //! private STA keeps its COM work and shell hooks off the desktop thread.
+use super::probe::note;
 use super::virtual_keys::VirtualKeys;
 use crate::pump::{Ear, Listener, Pump};
 use crate::windows::process_of;
@@ -41,7 +42,12 @@ pub(super) fn report(name: PCWSTR, status: u32) {
 }
 
 pub(super) fn record<T>(name: PCWSTR, result: Result<T>) -> Result<T> {
-    report(name, result.as_ref().err().map_or(1, |e| e.code().0 as u32));
+    let status = result.as_ref().err().map_or(1, |e| e.code().0 as u32);
+    report(name, status);
+    if std::env::var_os("TSUTA_SHELL_PROBE").is_some() {
+        // All names here are static, null-terminated property names.
+        note(format_args!("{} 0x{status:08X}", unsafe { name.display() }));
+    }
     result
 }
 
@@ -61,7 +67,8 @@ fn connect() -> Result<IImmersiveShellController> {
             builder.controller(&mut controller).ok(),
         )?;
         let controller = controller.ok_or(E_POINTER)?;
-        controller.start().ok()?;
+        note("calling controller Start");
+        record(w!("Tsuta.Win.Start"), controller.start().ok())?;
         Ok(controller)
     }
 }
@@ -119,11 +126,16 @@ pub(super) struct Services {
 impl Services {
     pub fn start() -> io::Result<Pump<Self>> {
         Pump::start("immersive shell", Ear::Broadcasts, Self::open, |e| {
+            note(format_args!(
+                "controller failed 0x{:08X}",
+                e.code().0 as u32
+            ));
             report(w!("Tsuta.Win.Immersive"), e.code().0 as u32)
         })
     }
 
     fn open(window: HWND) -> Result<Self> {
+        note("starting shell hook window");
         let taskman = record(w!("Tsuta.Win.Taskman"), Taskman::claim(window)).ok();
         let message = unsafe { RegisterWindowMessageW(w!("SHELLHOOK")) };
         let controller = connect()?;
@@ -139,6 +151,7 @@ impl Services {
             )
             .ok();
         }
+        note("controller ready");
         report(w!("Tsuta.Win.Immersive"), 1);
         Ok(Self {
             window,
@@ -189,7 +202,8 @@ impl Drop for Services {
             let _ = DeregisterShellHookWindow(self.window);
             self.keys.take();
             self.sink.take();
-            let _ = self.controller.stop();
+            note("calling controller Stop");
+            let _ = record(w!("Tsuta.Win.Stop"), self.controller.stop().ok());
         }
     }
 }

@@ -4,6 +4,7 @@ mod icons;
 mod immersive;
 mod keys;
 mod monitor;
+mod probe;
 mod virtual_keys;
 mod watch;
 pub(crate) use browser::current;
@@ -14,6 +15,7 @@ pub use watch::watch;
 use crate::explorer::{explorer, taskbar};
 use crate::windows::{Process, process_of};
 use crate::workspace::link::Identity;
+use probe::note;
 use std::io;
 use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
@@ -96,10 +98,10 @@ fn wait_for(ready: impl Fn() -> bool) -> io::Result<()> {
     Ok(())
 }
 
-fn give_room() -> io::Result<()> {
+fn give_room(partial: bool) -> io::Result<bool> {
     let shell = unsafe { GetShellWindow() };
     if shell.is_invalid() && taskbar().is_none() {
-        return Ok(());
+        return Ok(true);
     }
     let Some(bar) = taskbar() else {
         return Err(io::ErrorKind::AlreadyExists.into());
@@ -117,6 +119,7 @@ fn give_room() -> io::Result<()> {
         || Identity::of(process.0)?.user != own.user
         || (!shell.is_invalid() && pid != process_of(shell))
         || taskbar() != Some(bar)
+        || (partial && !unsafe { GetShellWindow() }.is_invalid())
     {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
@@ -124,22 +127,84 @@ fn give_room() -> io::Result<()> {
     unsafe {
         PostMessageW(Some(bar), WM_USER + 436, WPARAM(0), LPARAM(0))?;
     }
-    wait_for(|| unsafe { GetShellWindow().is_invalid() } && taskbar().is_none())
+    wait_for(unclaimed)?;
+    // The windows can disappear before Explorer releases the old COM servers.
+    // A lingering file server must not prevent the desktop itself from opening.
+    let exited = unsafe { WaitForSingleObject(process.0, 5_000) } == WAIT_OBJECT_0;
+    note(format_args!(
+        "Explorer {pid} released windows, exited={exited}"
+    ));
+    Ok(exited)
+}
+
+/// The watcher and a concurrent --leave-shell must not both start Explorer.
+struct Restoring(Owned<HANDLE>);
+
+impl Drop for Restoring {
+    fn drop(&mut self) {
+        let _ = unsafe { ReleaseMutex(*self.0) };
+    }
 }
 
 pub fn restore() -> io::Result<()> {
+    let mutex = unsafe {
+        Owned::new(CreateMutexW(
+            None,
+            false,
+            w!("Local\\Tsuta-Win-RestoreDesktop"),
+        )?)
+    };
+    if !matches!(
+        unsafe { WaitForSingleObject(*mutex, 45_000) },
+        WAIT_OBJECT_0 | WAIT_ABANDONED
+    ) {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    let _restoring = Restoring(mutex);
     if ENDING.load(Ordering::Acquire)
         || unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
         || explorer_owns_desktop()
     {
         return Ok(());
     }
-    if !unsafe { GetShellWindow() }.is_invalid() {
-        return Err(io::ErrorKind::AlreadyExists.into());
-    }
     let path = explorer().ok_or(io::ErrorKind::NotFound)?;
-    Command::new(path).spawn()?;
-    wait_for(explorer_owns_desktop)
+    for retry in [false, true] {
+        if unclaimed() {
+            let child = Command::new(&path).spawn()?;
+            note(format_args!("starting Explorer {}", child.id()));
+        }
+        if wait_for(explorer_owns_desktop).is_ok() {
+            note("Explorer owns both desktop and tray");
+            return Ok(());
+        }
+        // A tray without Progman cannot be repaired by launching a second
+        // Explorer: that just opens a folder. Ask only this user's stranded
+        // tray to leave. Never end another shell or a separate folder process.
+        if !retry && unsafe { GetShellWindow() }.is_invalid() && taskbar().is_some() {
+            note("restarting an incomplete Explorer tray");
+            let _ = give_room(true);
+        }
+    }
+    Err(io::ErrorKind::TimedOut.into())
+}
+
+/// The single-instance mutex can be released before user32 and COM are
+/// finished with the old shell. Wait on the process as well.
+pub fn return_to_explorer(stop: impl FnOnce() -> bool) -> io::Result<()> {
+    if running() {
+        let pid = process_of(unsafe { GetShellWindow() });
+        let process = watch::parent(pid).ok();
+        let stopped = stop();
+        if let Some(process) = process
+            && unsafe { WaitForSingleObject(process.0, 15_000) } != WAIT_OBJECT_0
+        {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        if !stopped && running() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+    }
+    restore()
 }
 
 pub fn start_bar() -> io::Result<()> {
@@ -154,6 +219,7 @@ pub fn start_bar() -> io::Result<()> {
 pub struct Session {
     desktop: Option<thread::JoinHandle<()>>,
     services: Option<crate::pump::Pump<immersive::Services>>,
+    start_services: bool,
     ready: Vec<Owned<HANDLE>>,
     stop: Arc<OwnedHandle>,
     guard: watch::Guard,
@@ -170,6 +236,7 @@ impl Drop for Wake {
     fn drop(&mut self) {
         unsafe {
             if WaitForSingleObject(HANDLE(self.stop.as_raw_handle()), 0) != WAIT_OBJECT_0 {
+                note("desktop window loop ended unexpectedly");
                 let _ = SetEvent(HANDLE(self.quit.as_raw_handle()));
             }
         }
@@ -178,6 +245,8 @@ impl Drop for Wake {
 
 impl Session {
     pub fn start(home: &Path, previous: Option<u32>, quit: BorrowedHandle<'_>) -> io::Result<Self> {
+        probe::start();
+        note(format_args!("starting desktop, recovery={previous:?}"));
         let guard = watch::Guard::arm(previous).inspect_err(|_| {
             if previous.is_none() {
                 let _ = restore();
@@ -191,11 +260,17 @@ impl Session {
         let mut session = Self {
             desktop: None,
             services: None,
+            start_services: false,
             ready: Vec::new(),
             stop,
             guard,
         };
-        give_room()?;
+        let released = give_room(false)?;
+        // A recovered desktop must not immediately load the component that
+        // may have taken the first one down. No persistent setting is changed.
+        session.start_services = previous.is_none()
+            && released
+            && std::env::var("TSUTA_SHELL_PROBE").as_deref() != Ok("basic");
         ACTIVE.store(true, Ordering::Release);
         let (send, receive) = mpsc::sync_channel(1);
         let home = home.to_owned();
@@ -220,6 +295,7 @@ impl Session {
         receive
             .recv_timeout(Duration::from_secs(15))
             .map_err(|_| io::ErrorKind::TimedOut)??;
+        note("desktop ready");
         Ok(session)
     }
 
@@ -228,7 +304,7 @@ impl Session {
             unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }
                 .is_ok_and(|window| process_of(window) == std::process::id())
         })?;
-        self.services = immersive::Services::start().ok();
+        note("tray ready");
         for name in [w!("Local\\ShellReadyEvent"), w!("Local\\ShellStartupEvent")] {
             if let Ok(handle) = unsafe {
                 OpenEventW(EVENT_MODIFY_STATE, false, name)
@@ -239,24 +315,40 @@ impl Session {
                 self.ready.push(event);
             }
         }
+        if self.start_services {
+            note("starting immersive services");
+            self.services = immersive::Services::start().ok();
+        } else {
+            note("desktop without immersive services");
+            trace(w!("Tsuta.Win.Basic"), 1);
+        }
         if sign_in {
             crate::system::autorun::start();
         }
         Ok(())
     }
 
+    pub fn stop_services(&mut self) {
+        note("bar loop ended");
+        self.services.take();
+    }
+
     pub fn leave(mut self) -> io::Result<()> {
         if ENDING.load(Ordering::Acquire) {
+            note("session ending");
             self.guard.finish();
             return Ok(());
         }
         if !running() {
+            note("lost desktop");
             return Err(io::ErrorKind::Interrupted.into());
         }
+        // Explorer must not start while the outgoing process still owns
+        // shell COM registrations. Its independent watcher waits for exit.
+        note("return requested");
         self.guard.returning();
         self.stop();
-        restore()?;
-        self.guard.finish();
+        note("desktop stopped");
         Ok(())
     }
 
