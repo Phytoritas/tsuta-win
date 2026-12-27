@@ -206,7 +206,7 @@ if (!(Test-Clean) -or (Test-Path -LiteralPath $winData) -or (Test-Path -LiteralP
 }
 $before = @(Get-Associations)
 $previous = Join-Path $env:RUNNER_TEMP 'Tsuta-Trellis-Setup.exe'
-$base = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v0.1.1"
+$base = 'https://github.com/Phytoritas/tsuta-win/releases/download/v0.1.1'
 Invoke-WebRequest "$base/Tsuta-Trellis-Setup.exe" -OutFile $previous
 if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne '9be04173cab34df6feb5d6f396f68cd1f6539a7a624357f59a2e280dd3a28fab') {
     throw 'Expected the published Tsuta Trellis 0.1.1 installer.'

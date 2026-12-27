@@ -84,8 +84,6 @@ try {
     if ((Test-Path -LiteralPath $disk) -and (Get-DiskImage -ImagePath $disk).Attached) {
         Dismount-DiskImage -ImagePath $disk | Out-Null
     }
-    foreach ($file in @($archive,$hive,$disk,$script,$import,$export)) {
-        if (Test-Path -LiteralPath $file) {Remove-Item -LiteralPath $file}
-    }
-    if (!(Get-ChildItem -LiteralPath $work)) {Remove-Item -LiteralPath $work}
+    # Windows leaves hidden logs beside an unloaded hive.
+    [IO.Directory]::Delete($work, $true)
 }
