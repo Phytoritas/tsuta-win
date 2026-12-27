@@ -94,14 +94,14 @@ Source: "..\crates\win\assets\*-OFL.txt"; DestDir: "{app}\licenses"; Flags: igno
 [Icons]
 Name: "{autoprograms}\{#Name}"; Filename: "{app}\{#Program}"
 Name: "{autoprograms}\Tsuta Trellis"; Filename: "{app}\{#Trellis}"
-Name: "{autoprograms}\Tsuta Tools\Tsuta {cm:Notepad}"; Filename: "{app}\{#Tools}"; Parameters: "notepad"
-Name: "{autoprograms}\Tsuta Tools\Tsuta {cm:Calculator}"; Filename: "{app}\{#Tools}"; Parameters: "calculator"
-Name: "{autoprograms}\Tsuta Tools\Tsuta {cm:Tasks}"; Filename: "{app}\{#Tools}"; Parameters: "tasks"
-Name: "{autoprograms}\Tsuta Tools\Tsuta {cm:Registry}"; Filename: "{app}\{#Tools}"; Parameters: "registry"
-Name: "{autoprograms}\Tsuta Tools\Tsuta {cm:Events}"; Filename: "{app}\{#Tools}"; Parameters: "events"
-Name: "{autoprograms}\Tsuta Tools\Tsuta {cm:Devices}"; Filename: "{app}\{#Tools}"; Parameters: "devices"
-Name: "{autoprograms}\Tsuta Tools\Tsuta {cm:Disks}"; Filename: "{app}\{#Tools}"; Parameters: "disks"
-Name: "{autoprograms}\Tsuta Tools\Tsuta {cm:Player}"; Filename: "{app}\{#Tools}"; Parameters: "player"
+Name: "{autoprograms}\Tsuta Tools\Tsuta {cm:Notepad}"; Filename: "{app}\{#Tools}"; Parameters: "notepad"; IconFilename: "{app}\{#Tools}"; IconIndex: -101; AppUserModelID: "Phytoritas.TsutaWin.notepad"
+Name: "{autoprograms}\Tsuta Tools\Tsuta {cm:Calculator}"; Filename: "{app}\{#Tools}"; Parameters: "calculator"; IconFilename: "{app}\{#Tools}"; IconIndex: -104; AppUserModelID: "Phytoritas.TsutaWin.calculator"
+Name: "{autoprograms}\Tsuta Tools\Tsuta {cm:Tasks}"; Filename: "{app}\{#Tools}"; Parameters: "tasks"; IconFilename: "{app}\{#Tools}"; IconIndex: -103; AppUserModelID: "Phytoritas.TsutaWin.tasks"
+Name: "{autoprograms}\Tsuta Tools\Tsuta {cm:Registry}"; Filename: "{app}\{#Tools}"; Parameters: "registry"; IconFilename: "{app}\{#Tools}"; IconIndex: -102; AppUserModelID: "Phytoritas.TsutaWin.registry"
+Name: "{autoprograms}\Tsuta Tools\Tsuta {cm:Events}"; Filename: "{app}\{#Tools}"; Parameters: "events"; IconFilename: "{app}\{#Tools}"; IconIndex: -105; AppUserModelID: "Phytoritas.TsutaWin.events"
+Name: "{autoprograms}\Tsuta Tools\Tsuta {cm:Devices}"; Filename: "{app}\{#Tools}"; Parameters: "devices"; IconFilename: "{app}\{#Tools}"; IconIndex: -106; AppUserModelID: "Phytoritas.TsutaWin.devices"
+Name: "{autoprograms}\Tsuta Tools\Tsuta {cm:Disks}"; Filename: "{app}\{#Tools}"; Parameters: "disks"; IconFilename: "{app}\{#Tools}"; IconIndex: -107; AppUserModelID: "Phytoritas.TsutaWin.disks"
+Name: "{autoprograms}\Tsuta Tools\Tsuta {cm:Player}"; Filename: "{app}\{#Tools}"; Parameters: "player"; IconFilename: "{app}\{#Tools}"; IconIndex: -108; AppUserModelID: "Phytoritas.TsutaWin.player"
 Name: "{autodesktop}\{#Name}"; Filename: "{app}\{#Program}"; Tasks: desktopicon
 
 [Registry]
