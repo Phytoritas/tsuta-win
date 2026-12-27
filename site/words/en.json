@@ -2,7 +2,7 @@
   "lang": "en",
   "locale": "en_US",
   "title": "Tsuta Win · A glass desktop bar for Windows 11",
-  "description": "A glass bar for Windows 11 with clipboard history, notes, search and five scenery sounds. Includes the Tsuta Trellis column file manager. Free and open source.",
+  "description": "A glass desktop bar for Windows 11 with clipboard history, notes and search. Includes Tsuta Trellis and eight tools, from Notepad to Task Manager. Free and open source.",
   "menu": {
     "features": "Features",
     "speed": "Speed",
@@ -27,7 +27,7 @@
   },
   "hero": {
     "title": "Your day, behind one leaf",
-    "lead": "Tsuta Win is a fast glass bar and workspace for Windows 11. It comes with Tsuta Trellis, a column file manager, in one native Rust download.",
+    "lead": "Tsuta Win is a glass desktop bar and workspace for Windows 11. One native Rust download includes the Tsuta Trellis column file manager and eight tools.",
     "share": "The Tsuta Win bar and Full sheet on a Windows desktop",
     "main": "Download for Windows",
     "second": "View on GitHub",
@@ -223,15 +223,15 @@
     "version": "Version {version}",
     "installer": {
       "name": "Installer",
-      "text": "Installs Tsuta Win and Tsuta Trellis for your account, with Start menu entries and an uninstaller. No administrator rights needed."
+      "text": "Installs Tsuta Win, Tsuta Trellis and eight tools for your account, with Start menu entries and an uninstaller. No administrator rights needed."
     },
     "portable": {
       "name": "Portable",
-      "text": "Extract the whole ZIP. Keep both programs together and open tsuta-win.exe. Settings stay in your user folder."
+      "text": "Extract the whole ZIP. Keep the files together and open tsuta-win.exe. Settings stay in your user folder."
     },
     "requirements": "Windows 11, 64-bit (x64). Windows 10 and ARM are untested.",
     "warning": "Windows may warn you because these files have no code signature. Compare the SHA-256 result with the entry for your file in the checksum list.",
-    "choices": "On a fresh install, starting with Windows, replacing the taskbar, the wallpaper, the colors of Windows, the folder icons and opening folders in Trellis are all off. Windows Explorer still runs the desktop.",
+    "choices": "On a fresh install, every switch that changes Windows is off. Explorer draws the desktop until you choose otherwise. Some changes need administrator approval. To restore your settings, open “In place of Windows” and choose “Turn all off”, then “Apply” and “Confirm”.",
     "verify": "With the GitHub CLI you can also check which repository built the installer.",
     "help": "Setup, shortcuts and restoring Windows defaults"
   },
@@ -246,7 +246,7 @@
     "problem": "Report a problem",
     "licence": "MIT License",
     "others": "Third-party licenses",
-    "pictures": "The photos are generated and the files in the pictures are invented."
+    "pictures": "The photos are generated. The files, registry entries and graph readings in the demos are invented."
   },
   "missing": {
     "title": "Nothing grows at this address",
@@ -281,7 +281,7 @@
     {
       "clip": "win-find",
       "title": "A name, a sum, a date",
-      "text": "Press [[Alt+Space]] and start typing. Part of a file name finds the file, the name of an app opens it, and a sum shows its answer. Write a time and a few words to add an appointment.",
+      "text": "Press [[Alt+Space]] to find a file by name, open an app or work out a sum. Type “text:truss” to find the word inside text files, PDFs and Office documents. Write a time and a few words to add an appointment.",
       "alt": "A single search line with results underneath it."
     },
     {
@@ -319,6 +319,18 @@
       "title": "A right-click on the desktop",
       "text": "While Tsuta Win replaces the taskbar, right-click the desktop for a menu that matches the bar. Sort icons, create files or change your wallpaper. Hold [[Shift]] as you right-click to open the Windows menu. Quit Tsuta Win and the Windows menu returns.",
       "alt": "The desktop menu opens to New. A folder appears and gets a name. A right-click on a photo opens its file menu."
+    },
+    {
+      "clip": "win-instead",
+      "title": "In place of Windows",
+      "text": "Right-click the leaf and choose In place of Windows. Let Tsuta Win draw the desktop and taskbar, search NTFS file tables or turn off Windows Search for everyone on this PC. Choose which tools Tsuta Win and Trellis open. Other apps still open the Windows tools.",
+      "alt": "The desktop, NTFS search, Notepad and Task Manager switches turn on. The pane asks for confirmation, then all four switches turn off."
+    },
+    {
+      "clip": "win-tools",
+      "title": "Eight tools in the style of Trellis",
+      "text": "Click a graph in Task Manager for a closer look. Replace every match in Notepad or find a value in Registry Editor. Event Viewer, Device Manager, Disk Management, Calculator and Media Player share the same look.",
+      "alt": "A theme value is selected in Registry Editor. Task Manager enlarges the CPU and GPU graphs, and Notepad replaces “truss 3” with “truss 4” throughout the file."
     },
     {
       "clip": "win-resume",
@@ -373,7 +385,7 @@
     },
     {
       "name": "Your choice of folders",
-      "text": "Choose folders and [[Win+E]] separately in Trellis settings. This PC, Recycle Bin, Network and Desktop stay with Windows Explorer. Some versions of Windows 11 open folders and [[Win+E]] in Explorer. While Tsuta Win is running, it passes them on to Trellis."
+      "text": "Choose folders and [[Win+E]] separately in Trellis settings. These choices don’t apply to This PC, Recycle Bin, Network or the Desktop folder. Some versions of Windows 11 open folders and [[Win+E]] in Explorer. While Tsuta Win is running, it passes them on to Trellis."
     }
   ]
 }

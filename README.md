@@ -7,7 +7,7 @@
 
 <h1 align="center">Tsuta Win</h1>
 
-<p align="center">A fast glass desktop bar and workspace for Windows 11.<br>One native Rust download includes Tsuta Trellis, a column file manager.</p>
+<p align="center">A fast glass desktop bar and workspace for Windows 11.<br>One native Rust download includes Tsuta Trellis, a column file manager, and eight tools.</p>
 
 <p align="center">
   <a href="https://github.com/Phytoritas/tsuta-win/releases/latest/download/Tsuta-Win-Setup.exe"><img src="assets/download-en.webp" height="52" alt="Download for Windows"></a>
@@ -51,7 +51,7 @@ Install everything for your account without administrator rights. On a new insta
 | Find in one line | Press <kbd>Alt</kbd>+<kbd>Space</kbd> to search for a file, launch an app, open a page of Windows Settings, calculate a result or add an appointment. Type text: before a word to look inside documents. |
 | App icons | Right-click an app on the bar for its recent files and its tasks. Drop a file on the icon to open it in that app. |
 | Pick up work | Save the current desk with a note and reopen its folders and windows later. An optional record helps you retrace the day. |
-| In place of Windows | Right-click the leaf and open **In place of Windows**. Let Tsuta Win draw the desktop and taskbar instead of Explorer, turn off Windows Search, search the file tables of NTFS drives, or choose the tools that open for you. **Turn all off** brings everything back. |
+| In place of Windows | Right-click the leaf and open **In place of Windows**. Let Tsuta Win draw the desktop and taskbar instead of Explorer, turn off Windows Search for everyone on this PC, search NTFS file tables or choose which tools Tsuta Win and Trellis open. To go back, choose **Turn all off**, then **Apply** and **Confirm**. |
 | Tools | Notepad, Task Manager, Registry Editor, Event Viewer, Device Manager, Disk Management, Calculator and Media Player in the look of Trellis. |
 | Tidy windows | Right-click the leaf to place windows in halves or columns, on one monitor or on all of them. Change the width of your main window or undo the layout. Switch virtual desktops in the same pane. |
 | Quick settings | Click the network or Bluetooth icon to join Wi-Fi and connect devices, a VPN or a hotspot. Set the brightness of each monitor and the volume. |
@@ -66,7 +66,7 @@ Install everything for your account without administrator rights. On a new insta
 | Tsuta Trellis | Follow a branch through folders, preview documents, rename a selection and see which app has a file open. |
 
 <details>
-<summary>Look inside eight panels</summary>
+<summary>Look inside nine panels</summary>
 
 **Back to the line you copied**
 
@@ -108,6 +108,13 @@ Install everything for your account without administrator rights. On a new insta
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/win-switcher-dark-en.webp">
   <img src="assets/win-switcher-light-en.webp" alt="A row of app icons with previews of four windows of the chosen app below it.">
+</picture>
+
+**Eight tools in the style of Trellis**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/win-tools-dark-en.webp">
+  <img src="assets/win-tools-light-en.webp" alt="Task Manager shows five performance graphs beside Find and Replace in Notepad and the keys and values in Registry Editor.">
 </picture>
 
 **Pick up where you left off**
@@ -211,8 +218,8 @@ Measured on 23 December 2026 with Tsuta Trellis 0.1.0. The bars are medians of f
 
 | File | What it is |
 | --- | --- |
-| [Tsuta-Win-Setup.exe](https://github.com/Phytoritas/tsuta-win/releases/latest/download/Tsuta-Win-Setup.exe) | Installs Tsuta Win and Tsuta Trellis for your account, with Start menu entries and an uninstaller. No administrator rights needed. |
-| [Tsuta-Win-Portable.zip](https://github.com/Phytoritas/tsuta-win/releases/latest/download/Tsuta-Win-Portable.zip) | Extract the whole ZIP. Keep both programs together and open tsuta-win.exe. Settings stay in your user folder. |
+| [Tsuta-Win-Setup.exe](https://github.com/Phytoritas/tsuta-win/releases/latest/download/Tsuta-Win-Setup.exe) | Installs Tsuta Win, Tsuta Trellis and eight tools for your account, with Start menu entries and an uninstaller. No administrator rights needed. |
+| [Tsuta-Win-Portable.zip](https://github.com/Phytoritas/tsuta-win/releases/latest/download/Tsuta-Win-Portable.zip) | Extract the whole ZIP. Keep the files together and open tsuta-win.exe. Settings stay in your user folder. |
 | [SHA256SUMS.txt](https://github.com/Phytoritas/tsuta-win/releases/latest/download/SHA256SUMS.txt) | SHA-256 checksums for both downloads. |
 
 Windows 11, 64-bit (x64). Windows 10 and ARM are untested.
@@ -228,15 +235,15 @@ To upgrade an installed Tsuta Trellis 0.1.x, finish file operations and run the 
 
 ## First start and Windows settings
 
-Start `tsuta-win.exe` with `tsuta-trellis.exe` beside it. The welcome screen lets you start Tsuta Win with Windows, replace the taskbar, use a scene as wallpaper, give Windows the same theme, or open folders and <kbd>Win</kbd>+<kbd>E</kbd> in Trellis. Leave them all off to try the bar alongside Windows. You can run Trellis on its own.
+Keep `tsuta-trellis.exe`, `tsuta-tools.exe` and the other files beside `tsuta-win.exe`. Start `tsuta-win.exe`. The welcome screen lets you start Tsuta Win with Windows, replace the taskbar, use a scene as wallpaper, give Windows the same theme, or open folders and <kbd>Win</kbd>+<kbd>E</kbd> in Trellis. Leave them all off to try the bar alongside Windows. You can run Trellis on its own.
 
 - **Taskbar.** Right-click the leaf. Turn off **Replace the Windows taskbar** to bring it back, or choose **Quit Tsuta Win**. The taskbar returns when Tsuta Win exits. Windows Explorer draws the desktop until you choose otherwise. **Start with Windows** is in the same menu. While the taskbar is replaced, the <kbd>Win</kbd> key opens At a glance, <kbd>Win</kbd>+<kbd>N</kbd> the notifications and <kbd>Win</kbd>+<kbd>A</kbd> the quick settings. <kbd>Alt</kbd>+<kbd>Tab</kbd> groups the windows by app. The same menu turns both off.
-- **In place of Windows.** Each switch in this pane starts off, and Windows asks an administrator where one is needed. **Turn all off** or removing Tsuta Win restores the earlier settings. If you replace the Explorer desktop, hold <kbd>Shift</kbd> while you sign in to start Explorer for that session. When Tsuta Win ends unexpectedly twice within a minute, Explorer comes back by itself. The tools open from Tsuta Win and Trellis, and other programs keep opening those of Windows.
+- **In place of Windows.** Each switch in this pane starts off, and Windows asks an administrator where one is needed. To restore your previous settings, choose **Turn all off**, then **Apply** and **Confirm**. Removing Tsuta Win does the same. If you replace the Explorer desktop, hold <kbd>Shift</kbd> while you sign in to start Explorer for that session. When Tsuta Win ends unexpectedly twice within a minute, Explorer comes back by itself. The tools open from Tsuta Win and Trellis, and other programs keep opening those of Windows.
 - **Theme.** **Use this theme in Windows** in the same menu gives Explorer, Settings and title bars the colors of Tsuta Win. Apps that draw their own title bar keep their look. Your previous colors return when you turn it off or quit Tsuta Win.
 - **Folder icons.** Windows asks an administrator once when you choose a color. Each folder on the desktop gets a hidden `desktop.ini` file, and folders with a picture of their own keep it. The last choice in the wallpaper pane brings the original icons back. The color you chose stays after you quit Tsuta Win.
 - **Folders.** In Trellis, press <kbd>Ctrl</kbd>+<kbd>,</kbd> and go to **Startup and exit**. Turn off **Open folders in Trellis** and **Open Trellis with Win+E** separately. Trellis restores the previous settings for entries that still point to it.
-- **Limits.** The folder setting covers individual folders and drives. This PC, Recycle Bin, Network, Desktop and compressed folders stay with Windows Explorer. Some versions of Windows 11 open folders and <kbd>Win</kbd>+<kbd>E</kbd> in Explorer regardless. While Tsuta Win is running it passes them on to Trellis, so an Explorer window can appear for a moment. Without Tsuta Win, use <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>E</kbd> while Trellis is running if that shortcut is enabled and available.
-- **Removing a portable copy.** Turn the switches off before deleting either program. If you already deleted them, press <kbd>Win</kbd>+<kbd>R</kbd> and run `explorer.exe` to open Explorer directly. Extract the ZIP to the original location, switch the options off and wait for file operations to finish. Then quit both programs. To clear their startup and program path entries too, run the following from that folder. The commands leave your saved data in place.
+- **Limits.** The folder setting covers individual folders and drives. It does not apply to This PC, Recycle Bin, Network, the Desktop folder or compressed folders. Some versions of Windows 11 open folders and <kbd>Win</kbd>+<kbd>E</kbd> in Explorer regardless. While Tsuta Win is running it passes them on to Trellis, so an Explorer window can appear for a moment. Without Tsuta Win, use <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>E</kbd> while Trellis is running if that shortcut is enabled and available.
+- **Removing a portable copy.** Turn the switches off before deleting the portable folder. If you already deleted it, press <kbd>Win</kbd>+<kbd>R</kbd> and run `explorer.exe` to open Explorer directly. Extract the ZIP to the original location, switch the options off and wait for file operations to finish. Then quit Tsuta Win, Trellis and any open tools. To clear their startup and program path entries too, run the following from that folder. The commands leave your saved data in place.
 
 ```powershell
 .\tsuta-win.exe --forget
@@ -356,7 +363,7 @@ After its first start Windows knows the program by this name, so the Run dialog 
 
 ## Privacy and local files
 
-Neither program requires an account or tracks you. Trellis has no network code. Tsuta Win asks Open-Meteo for the weather only after you pick a city, sending the coordinates of that city. Choosing **Search the web** opens a search in your browser. If you connect a calendar, Tsuta Win talks to Google or Kakao directly and signs you in through your browser. Your clipboard history stays local. Pinned items survive a restart. Recording the day is off by default. When enabled, Pick up work keeps the last 30 days of activity on this PC.
+You don’t need an account, and the programs don’t track you. Trellis has no network code. Tsuta Win asks Open-Meteo for the weather only after you pick a city, sending the coordinates of that city. Choosing **Search the web** opens a search in your browser. If you connect a calendar, Tsuta Win talks to Google or Kakao directly and signs you in through your browser. Your clipboard history stays local. Pinned items survive a restart. Recording the day is off by default. When enabled, Pick up work keeps the last 30 days of activity on this PC.
 
 Tsuta Win uses `%LOCALAPPDATA%\Tsuta Win` by default.
 
@@ -372,6 +379,7 @@ Tsuta Win uses `%LOCALAPPDATA%\Tsuta Win` by default.
 | `weather.json`, `download-folders.json` | Cached forecast and recent destinations |
 | `icons\`, `folder-icons.json`, `desktop-folders.json` | Pictures for the folder icons and the original values to restore |
 | `taskbar.json` | What to restore while the Windows taskbar is hidden |
+| `Tools\` | Tool settings and unsaved Notepad tabs |
 
 Trellis uses `%APPDATA%\Tsuta Trellis` by default.
 
@@ -429,4 +437,4 @@ Ideas, problems and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md
 
 Tsuta Win and Tsuta Trellis are free under the [MIT License](LICENSE). The libraries they use keep their own licenses, which are listed in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).
 
-The photos in the pictures are generated, and the files in them are invented. *Tsuta* (蔦) is the Japanese word for ivy, and the columns are its trellis.
+The photos are generated. The files, registry entries and graph readings in the demos are invented. *Tsuta* (蔦) is the Japanese word for ivy, and the columns are its trellis.

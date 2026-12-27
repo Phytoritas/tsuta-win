@@ -7,7 +7,7 @@
 
 <h1 align="center">Tsuta Win</h1>
 
-<p align="center">유리처럼 비치는 Windows 11용 작업 표시줄과 편의 도구 모음입니다.<br>Rust로 만든 Tsuta Win과 컬럼 탐색기 Tsuta Trellis를 한 번에 내려받으세요.</p>
+<p align="center">유리처럼 비치는 Windows 11용 작업 표시줄과 편의 도구 모음입니다.<br>Rust로 만든 Tsuta Win과 컬럼 탐색기 Tsuta Trellis, 여덟 가지 도구를 한 번에 내려받으세요.</p>
 
 <p align="center">
   <a href="https://github.com/Phytoritas/tsuta-win/releases/latest/download/Tsuta-Win-Setup.exe"><img src="assets/download-ko.webp" height="52" alt="Windows용 내려받기"></a>
@@ -55,7 +55,7 @@ Direct2D와 Windows Composition으로 직접 그려 메모리를 적게 씁니�
 | 빠른 설정 | 네트워크나 Bluetooth 아이콘을 눌러 Wi-Fi와 기기, VPN, 핫스팟을 연결합니다. 모니터마다 밝기를 맞추고 음량도 바꿉니다. |
 | 알림 | 종을 누르면 앱별로 묶은 알림과 이달의 달력이 보입니다. 날짜를 누르면 그날 일정이 나옵니다. |
 | 음량 | 표시줄 위에서 마우스 휠을 굴려 PC 전체 소리를 키우거나 줄입니다. |
-| Windows 대신 | 잎을 오른쪽 버튼으로 눌러 **Windows 대신**을 여세요. 탐색기 대신 Tsuta Win이 바탕 화면과 작업 표시줄을 맡게 하거나, Windows 검색을 끄거나, NTFS 드라이브의 파일 테이블로 검색하거나, 대신 열 도구를 고를 수 있습니다. **모두 끄기**를 누르면 원래대로 돌아갑니다. |
+| Windows 대신 | 잎을 오른쪽 버튼으로 눌러 **Windows 대신**을 여세요. 바탕 화면과 작업 표시줄을 Tsuta Win에 맡기거나 NTFS 파일 테이블로 검색할 수 있습니다. Windows 검색을 끄면 이 PC의 모든 계정에 적용됩니다. Tsuta Win과 Trellis에서 열 도구도 고를 수 있습니다. 원래대로 돌리려면 **모두 끄기**, **적용**, **확인**을 차례로 누르세요. |
 | 도구 | 메모장, 작업 관리자, 레지스트리 편집기, 이벤트 뷰어, 장치 관리자, 디스크 관리, 계산기, 미디어 플레이어를 Trellis와 같은 모습으로 씁니다. |
 | 실행 중인 프로그램 | CPU, RAM, GPU 고리를 눌러 어떤 프로그램이 많이 쓰는지 보고, 멈춘 프로그램을 끝냅니다. 옆 탭에서는 시작 프로그램을 켜고 끕니다. |
 | 캘린더 연결 | 직접 만든 앱 키로 Google 캘린더와 카카오톡 톡캘린더를 연결합니다. 이 PC에 적어 둔 일정과 한 목록에 보이고, 새 일정은 고른 캘린더에 저장합니다. |
@@ -66,7 +66,7 @@ Direct2D와 Windows Composition으로 직접 그려 메모리를 적게 씁니�
 | Tsuta Trellis | 가지를 따라 폴더를 열고 문서를 읽습니다. 여러 파일의 이름을 바꾸거나 파일을 쓰는 프로그램을 확인합니다. |
 
 <details>
-<summary>여덟 화면 살펴보기</summary>
+<summary>아홉 화면 살펴보기</summary>
 
 **아까 복사한 그 문장**
 
@@ -108,6 +108,13 @@ Direct2D와 Windows Composition으로 직접 그려 메모리를 적게 씁니�
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/win-switcher-dark-ko.webp">
   <img src="assets/win-switcher-light-ko.webp" alt="앱 아이콘 줄 아래에 고른 앱의 창 네 개가 미리보기로 놓인 모습.">
+</picture>
+
+**Trellis를 닮은 여덟 가지 도구**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/win-tools-dark-ko.webp">
+  <img src="assets/win-tools-light-ko.webp" alt="작업 관리자의 성능 그래프 다섯 개 옆에 메모장의 찾기와 바꾸기, 레지스트리 편집기의 키와 값이 보입니다.">
 </picture>
 
 **어제 펼쳐 둔 창 그대로**
@@ -211,8 +218,8 @@ Tsuta Trellis는 유리처럼 비치는 Windows 11용 파일 탐색기입니다.
 
 | 파일 | 내용 |
 | --- | --- |
-| [Tsuta-Win-Setup.exe](https://github.com/Phytoritas/tsuta-win/releases/latest/download/Tsuta-Win-Setup.exe) | Tsuta Win과 Tsuta Trellis를 내 계정에 설치하고 시작 메뉴에 등록합니다. 제거 프로그램이 함께 들어 있고 관리자 권한은 필요 없습니다. |
-| [Tsuta-Win-Portable.zip](https://github.com/Phytoritas/tsuta-win/releases/latest/download/Tsuta-Win-Portable.zip) | ZIP을 통째로 풀고 두 프로그램을 같은 폴더에 둔 채 tsuta-win.exe를 여세요. 설정은 사용자 폴더에 남습니다. |
+| [Tsuta-Win-Setup.exe](https://github.com/Phytoritas/tsuta-win/releases/latest/download/Tsuta-Win-Setup.exe) | Tsuta Win과 Tsuta Trellis, 여덟 가지 도구를 내 계정에 설치하고 시작 메뉴에 등록합니다. 제거 프로그램이 함께 들어 있고 관리자 권한은 필요 없습니다. |
+| [Tsuta-Win-Portable.zip](https://github.com/Phytoritas/tsuta-win/releases/latest/download/Tsuta-Win-Portable.zip) | ZIP을 통째로 풀고 파일을 모두 같은 폴더에 둔 채 tsuta-win.exe를 여세요. 설정은 사용자 폴더에 남습니다. |
 | [SHA256SUMS.txt](https://github.com/Phytoritas/tsuta-win/releases/latest/download/SHA256SUMS.txt) | 두 파일의 SHA-256 체크섬입니다. |
 
 Windows 11 64비트(x64). Windows 10과 ARM에서는 시험하지 않았습니다.
@@ -228,15 +235,15 @@ gh attestation verify .\Tsuta-Win-Setup.exe --repo Phytoritas/tsuta-win
 
 ## 처음 켜기와 Windows 설정 되돌리기
 
-`tsuta-win.exe`와 `tsuta-trellis.exe`를 같은 폴더에 두고 `tsuta-win.exe`를 실행하세요. 첫 화면에서 Windows와 함께 켜기, 작업 표시줄 대신 쓰기, 배경화면으로 쓰기, Windows 창에도 테마 적용, 폴더와 <kbd>Win</kbd>+<kbd>E</kbd>를 Trellis로 열기를 고릅니다. 모두 꺼 두면 Windows 작업 표시줄과 나란히 써 볼 수 있습니다. Trellis만 따로 실행해도 됩니다.
+`tsuta-trellis.exe`, `tsuta-tools.exe` 등 모든 파일을 같은 폴더에 두고 `tsuta-win.exe`를 실행하세요. 첫 화면에서 Windows와 함께 켜기, 작업 표시줄 대신 쓰기, 배경화면으로 쓰기, Windows 창에도 테마 적용, 폴더와 <kbd>Win</kbd>+<kbd>E</kbd>를 Trellis로 열기를 고릅니다. 모두 꺼 두면 Windows 작업 표시줄과 나란히 써 볼 수 있습니다. Trellis만 따로 실행해도 됩니다.
 
 - **작업 표시줄.** 잎을 오른쪽 버튼으로 누르고 **Windows 작업 표시줄 대신 쓰기**를 끄세요. **Tsuta Win 끝내기**로 종료해도 작업 표시줄이 돌아옵니다. 따로 바꾸기 전까지 바탕화면은 Windows 탐색기가 맡습니다. **Windows를 켤 때 함께 켜기**도 같은 메뉴에 있습니다. 작업 표시줄을 대신하는 동안에는 <kbd>Win</kbd> 키가 지금 한눈에를, <kbd>Win</kbd>+<kbd>N</kbd>이 알림을, <kbd>Win</kbd>+<kbd>A</kbd>가 빠른 설정을 엽니다. <kbd>Alt</kbd>+<kbd>Tab</kbd>은 창을 앱별로 묶어 보여 줍니다. 두 가지 모두 같은 메뉴에서 끌 수 있습니다.
-- **Windows 대신.** 이 창의 스위치는 모두 꺼진 채로 시작하고, 필요한 항목에서만 Windows가 관리자 허용을 묻습니다. **모두 끄기**를 누르거나 Tsuta Win을 제거하면 이전 설정으로 돌아갑니다. 탐색기 바탕 화면을 바꿨다면 로그인할 때 <kbd>Shift</kbd>를 누르고 있으면 그때만 탐색기로 시작합니다. Tsuta Win이 1분 안에 두 번 갑자기 끝나면 탐색기가 저절로 돌아옵니다. 도구는 Tsuta Win과 Trellis에서 열 때만 바뀌고, 다른 프로그램은 Windows의 도구를 그대로 엽니다.
+- **Windows 대신.** 이 창의 스위치는 모두 꺼진 채로 시작하고, 필요한 항목에서만 Windows가 관리자 허용을 묻습니다. **모두 끄기**를 선택해 적용하고 확인하면 이전 설정으로 돌아갑니다. Tsuta Win을 제거해도 마찬가지입니다. 탐색기 바탕 화면을 바꿨다면 로그인할 때 <kbd>Shift</kbd>를 누르고 있으면 그때만 탐색기로 시작합니다. Tsuta Win이 1분 안에 두 번 갑자기 끝나면 탐색기가 저절로 돌아옵니다. 도구는 Tsuta Win과 Trellis에서 열 때만 바뀌고, 다른 프로그램은 Windows의 도구를 그대로 엽니다.
 - **테마.** 같은 메뉴의 **Windows 창에도 테마 적용**을 켜면 탐색기와 설정, 제목 표시줄이 Tsuta Win의 색을 씁니다. 제목 표시줄을 직접 그리는 앱은 원래 모습 그대로입니다. 끄거나 Tsuta Win을 끝내면 이전 색으로 돌아갑니다.
 - **폴더 아이콘.** 색을 고르면 Windows가 관리자 허용을 한 번 묻고, 바탕화면의 폴더에는 숨김 파일 `desktop.ini`를 만듭니다. 직접 정한 폴더 그림은 그대로 둡니다. 배경 바꾸는 창에서 마지막 칸을 고르면 원래 아이콘으로 돌아갑니다. Tsuta Win을 끝내도 고른 색은 남습니다.
 - **폴더 열기.** Trellis에서 <kbd>Ctrl</kbd>+<kbd>,</kbd>를 누르고 **켜기와 닫기**로 가세요. **폴더를 Trellis로 열기**와 **Win+E로 Trellis 열기**를 따로 끌 수 있습니다. 그동안 다른 프로그램에서 바꾸지 않은 연결은 이전 설정으로 돌아갑니다.
-- **적용 범위.** 폴더나 드라이브 하나를 열 때 적용합니다. 내 PC, 휴지통, 네트워크, 바탕화면, 압축 폴더는 Windows 탐색기가 맡습니다. 일부 Windows 11에서는 폴더와 <kbd>Win</kbd>+<kbd>E</kbd>가 탐색기로 열립니다. Tsuta Win이 켜져 있으면 Trellis로 넘겨주므로 탐색기 창이 잠깐 보일 수 있습니다. Tsuta Win 없이 쓸 때는 Trellis 실행 중에 <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>E</kbd>를 쓰세요. 해당 단축키를 켜고 다른 프로그램이 쓰지 않을 때 작동합니다.
-- **무설치판을 지울 때.** 두 프로그램을 지우기 전에 먼저 스위치를 끄세요. 벌써 지웠다면 <kbd>Win</kbd>+<kbd>R</kbd>에서 `explorer.exe`를 실행해 탐색기를 직접 여세요. 원래 경로에 ZIP을 다시 풀고 설정을 끄세요. 파일 작업이 끝나면 두 프로그램을 모두 종료하세요. 자동 시작과 실행 파일 경로 등록까지 지우려면 그 폴더에서 아래 명령을 실행하세요. 저장해 둔 자료는 남습니다.
+- **적용 범위.** 폴더나 드라이브 하나를 열 때 적용합니다. 내 PC, 휴지통, 네트워크, 바탕화면 폴더와 압축 폴더에는 이 설정이 적용되지 않습니다. 일부 Windows 11에서는 폴더와 <kbd>Win</kbd>+<kbd>E</kbd>가 탐색기로 열립니다. Tsuta Win이 켜져 있으면 Trellis로 넘겨주므로 탐색기 창이 잠깐 보일 수 있습니다. Tsuta Win 없이 쓸 때는 Trellis 실행 중에 <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>E</kbd>를 쓰세요. 해당 단축키를 켜고 다른 프로그램이 쓰지 않을 때 작동합니다.
+- **무설치판을 지울 때.** 무설치판 폴더를 지우기 전에 먼저 스위치를 끄세요. 벌써 지웠다면 <kbd>Win</kbd>+<kbd>R</kbd>에서 `explorer.exe`를 실행해 탐색기를 직접 여세요. 원래 경로에 ZIP을 다시 풀고 설정을 끄세요. 파일 작업이 끝나면 Tsuta Win과 Trellis, 열어 둔 도구를 모두 종료하세요. 자동 시작과 실행 파일 경로 등록까지 지우려면 그 폴더에서 아래 명령을 실행하세요. 저장해 둔 자료는 남습니다.
 
 ```powershell
 .\tsuta-win.exe --forget
@@ -356,7 +363,7 @@ gh attestation verify .\Tsuta-Win-Setup.exe --repo Phytoritas/tsuta-win
 
 ## 개인정보와 저장 파일
 
-두 프로그램 모두 계정이 필요 없고 사용자를 추적하지 않습니다. Trellis에는 네트워크 통신 코드가 없습니다. Tsuta Win은 날씨를 볼 도시를 고른 뒤에만 그 도시의 좌표를 Open-Meteo에 보내 날씨를 받아 옵니다. **웹에서 찾기**를 고르면 브라우저에서 검색합니다. 캘린더를 연결하면 Google이나 카카오와 직접 통신하고, 로그인은 브라우저에서 합니다. 클립보드 기록은 내 PC에 남고, 고정한 항목은 다시 켜도 보입니다. 작업 이어하기의 활동 기록은 처음에는 꺼져 있습니다. 켜면 이 PC에 30일치만 보관합니다.
+계정 없이 쓸 수 있으며 사용자를 추적하지 않습니다. Trellis에는 네트워크 통신 코드가 없습니다. Tsuta Win은 날씨를 볼 도시를 고른 뒤에만 그 도시의 좌표를 Open-Meteo에 보내 날씨를 받아 옵니다. **웹에서 찾기**를 고르면 브라우저에서 검색합니다. 캘린더를 연결하면 Google이나 카카오와 직접 통신하고, 로그인은 브라우저에서 합니다. 클립보드 기록은 내 PC에 남고, 고정한 항목은 다시 켜도 보입니다. 작업 이어하기의 활동 기록은 처음에는 꺼져 있습니다. 켜면 이 PC에 30일치만 보관합니다.
 
 Tsuta Win은 기본으로 `%LOCALAPPDATA%\Tsuta Win`에 저장합니다.
 
@@ -372,6 +379,7 @@ Tsuta Win은 기본으로 `%LOCALAPPDATA%\Tsuta Win`에 저장합니다.
 | `weather.json`, `download-folders.json` | 받아 둔 일기예보와 최근 파일을 옮긴 폴더 |
 | `icons\`, `folder-icons.json`, `desktop-folders.json` | 폴더 아이콘 그림과 되돌릴 때 쓰는 원래 값 |
 | `taskbar.json` | Windows 작업 표시줄을 숨긴 동안 보관하는 복구 정보 |
+| `Tools\` | 도구 설정과 메모장에서 저장하지 않은 탭 |
 
 Trellis는 기본으로 `%APPDATA%\Tsuta Trellis`에 저장합니다.
 
@@ -429,4 +437,4 @@ cargo build --release --locked -p tsuta-tools
 
 Tsuta Win과 Tsuta Trellis는 [MIT 라이선스](LICENSE)로 자유롭게 쓸 수 있습니다. 함께 쓰인 라이브러리는 저마다의 라이선스를 따르며, 목록은 [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md)에 있습니다.
 
-그림 속 사진은 생성한 것이고 화면 속 파일은 지어낸 것입니다. *Tsuta*(蔦)는 담쟁이를 뜻하는 일본어이고, 컬럼은 담쟁이가 타고 오르는 시렁입니다.
+사진은 생성한 것이고, 시연 화면의 파일과 레지스트리 항목, 그래프 수치는 지어낸 것입니다. *Tsuta*(蔦)는 담쟁이를 뜻하는 일본어이고, 컬럼은 담쟁이가 타고 오르는 시렁입니다.
