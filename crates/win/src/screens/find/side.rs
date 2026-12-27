@@ -30,6 +30,7 @@ pub struct Content {
     preview: Option<Arc<Preview>>,
     small: Option<Arc<Picture>>,
     icon: Option<Arc<Picture>>,
+    emblem: Option<Emblem>,
 }
 
 #[derive(PartialEq)]
@@ -50,6 +51,7 @@ impl PartialEq for Content {
             && same(&self.preview, &other.preview)
             && same(&self.small, &other.small)
             && same(&self.icon, &other.icon)
+            && self.emblem == other.emblem
     }
 }
 
@@ -85,6 +87,9 @@ impl Find {
                 });
                 if !paints_body && content.small.is_none() && hit.kind != Kind::Folder {
                     content.icon = self.icons.of(hit, state);
+                }
+                if !paints_body && content.small.is_none() && content.icon.is_none() {
+                    content.emblem = self.icons.emblem(hit, state);
                 }
                 // The same file can rank differently for two questions.
                 Subject::File(Hit { points: 0, ..hit.clone() })
@@ -140,6 +145,7 @@ impl Find {
                 && self.seen.small.is_none()
                 && next.small.is_none()
                 && self.seen.icon.as_ref().map(Arc::as_ptr) == next.icon.as_ref().map(Arc::as_ptr)
+                && self.seen.emblem == next.emblem
             {
                 area.y += see(side).h + 4.0;
                 area.h -= see(side).h + 4.0;
@@ -260,9 +266,11 @@ impl Find {
         let preview = self.seen.preview.as_deref();
         if overlap(dirty, area) && !self.paint_content(canvas, area, hit, preview, view) {
             if hit.kind == Kind::Folder {
-                paint_folder(canvas, area, preview, view);
+                paint_folder(canvas, area, preview, view, self.seen.emblem.unwrap_or(FOLDER));
             } else if let Some(icon) = &self.seen.icon {
                 canvas.app_icon(icon, area.centered(L.see_icon, L.see_icon));
+            } else if let Some(emblem) = self.seen.emblem {
+                canvas.emblem(emblem, area.centered(L.see_icon, L.see_icon), 1.);
             } else {
                 parts::sign(canvas, rows::line_icon(hit.kind), area.centered(L.see_sign, L.see_sign), desk.ink_soft);
             }
@@ -445,8 +453,8 @@ fn paint_table(canvas: &mut Canvas, area: Rect, table: &Table, view: &View) {
     }
 }
 
-fn paint_folder(canvas: &mut Canvas, area: Rect, preview: Option<&Preview>, view: &View) {
-    canvas.emblem(FOLDER, area.centered(L.see_icon, L.see_icon).moved(0.0, -12.0), 1.0);
+fn paint_folder(canvas: &mut Canvas, area: Rect, preview: Option<&Preview>, view: &View, emblem: Emblem) {
+    canvas.emblem(emblem, area.centered(L.see_icon, L.see_icon).moved(0.0, -12.0), 1.0);
     let Some(PreviewBody::Folder(all)) = preview.map(|preview| &preview.body) else { return };
     let (files, folders) = (rows::grouped(all.files as usize), rows::grouped(all.folders as usize));
     let size = rows::size(all.bytes);
@@ -467,6 +475,10 @@ fn paint_large(canvas: &mut Canvas, side: Rect, icon: Icon, name: &str, about: &
 
 fn paint_deed(canvas: &mut Canvas, side: Rect, id: u32, view: &View) {
     let Some(deed) = deeds::deed(id) else { return };
+    if let Some(picture) = crate::session::tool_picture(&deed.command, view.state) {
+        canvas.emblem(picture, see(side).centered(L.see_icon, L.see_icon), 1.);
+        return paint_about(canvas, side, deed.name(), &[rows::deed_about(&deed.command)], &[], view);
+    }
     let desk = match &deed.command {
         Command::Theme(ThemeChoice::Light) => &DESK_LIGHT,
         Command::Theme(ThemeChoice::Dark) => &DESK_DARK,

@@ -33,6 +33,8 @@ impl Place {
 #[derive(Debug)]
 pub enum Reply {
     Places(places::Places),
+    Bin(Option<bool>),
+    Documents(u64, Vec<(String, Option<std::sync::Arc<trellis_files::api::Picture>>)>),
     Devices(Vec<devices::Device>),
     LaunchFailed,
     DeviceFailed,
@@ -46,6 +48,8 @@ pub struct Integrations {
     pub devices: Vec<devices::Device>,
     reading: bool,
     reading_devices: bool,
+    reading_bin: bool,
+    bin_again: bool,
     again: bool,
     colours: colour::Colours,
 }
@@ -95,6 +99,20 @@ impl App {
         }
     }
 
+    pub(crate) fn read_bin(&mut self) {
+        if self.hidden || system::trial() || self.integrations.places.is_none() {
+            return;
+        }
+        if self.integrations.reading_bin {
+            self.integrations.bin_again = true;
+        } else {
+            self.integrations.reading_bin = self.engine.ask(|results| {
+                let full = tsuta_shell::session::Bin::read().ok().map(|bin| bin.items > 0);
+                results.push(Event::Windows(Reply::Bin(full)));
+            });
+        }
+    }
+
     pub(crate) fn windows_result(&mut self, result: Reply) {
         if matches!(result, Reply::Places(_) | Reply::Devices(_)) {
             // A just-connected device can change the indices under the pointer.
@@ -102,6 +120,17 @@ impl App {
             self.menu.take_if(|m| m.entries.iter().any(|e| matches!(e.command, Command::Visit(_))));
         }
         match result {
+            Reply::Bin(full) => {
+                self.integrations.reading_bin = false;
+                if let (Some(places), Some(full)) = (&mut self.integrations.places, full) {
+                    self.dirty |= places.bin_full != full;
+                    places.bin_full = full;
+                }
+                if std::mem::take(&mut self.integrations.bin_again) {
+                    self.read_bin();
+                }
+            }
+            Reply::Documents(generation, entries) => self.integrations.colours.documents(generation, entries),
             Reply::Places(places) => {
                 self.integrations.reading = false;
                 self.integrations.places = Some(places);

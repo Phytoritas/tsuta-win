@@ -121,18 +121,25 @@ pub fn file_icon(extension: &str) -> Option<Picture> {
 }
 
 fn our_page(id: &str, icon: &str) -> bool {
-    matches!(
-        id,
-        "unknown"
-            | "tsuta.win.notepad"
-            | "tsuta.trellis.archive"
-            | "compressedfolder"
-            | "txtfile"
-            | "txtfilelegacy"
-            | "applications\\notepad.exe"
-    ) || id.starts_with("windows.compressedfolder.")
-        || icon.starts_with("@{microsoft.windowsnotepad_")
-        || (id.is_empty() && icon.is_empty())
+    if id == "tsuta.win.notepad" || icon.starts_with("@{microsoft.windowsnotepad_") {
+        return true;
+    }
+    if !matches!(id, "" | "unknown" | "compressedfolder" | "txtfile" | "txtfilelegacy" | "applications\\notepad.exe")
+        && !id.starts_with("windows.compressedfolder.")
+    {
+        return false;
+    }
+    if icon.is_empty() {
+        return true;
+    }
+    let path = icon.rsplit_once(',').map_or(icon, |(file, _)| file).trim_matches('"');
+    let system = std::env::var("SystemRoot").unwrap_or_default().to_ascii_lowercase();
+    ["%systemroot%", "%windir%", &system].iter().any(|root| {
+        matches!(
+            path.strip_prefix(root).and_then(|file| file.strip_prefix(r"\system32\")),
+            Some("shell32.dll" | "imageres.dll" | "zipfldr.dll" | "notepad.exe")
+        )
+    })
 }
 
 #[test]
@@ -140,6 +147,9 @@ fn other_editors_keep_their_own_pictures() {
     assert!(our_page("tsuta.win.notepad", ""));
     assert!(our_page("appx1", "@{microsoft.windowsnotepad_11.0}"));
     assert!(our_page("compressedfolder", ""));
+    assert!(our_page("txtfile", r"%systemroot%\system32\imageres.dll,-102"));
+    assert!(!our_page("txtfile", r"c:\apps\mine.ico,0"));
+    assert!(!our_page("compressedfolder", r"c:\apps\archive.exe,-1"));
     assert!(!our_page("antigravityide.md", "editor.ico"));
     assert!(!our_page("thirdparty.zip", "archive.ico"));
 }
@@ -166,11 +176,14 @@ fn icon(item: &IShellItem2, side: u32) -> Result<Picture> {
 
 /// The icon of a file, a program or anything else Explorer has a name for. Call it on a worker with COM.
 pub fn icon_of(name: impl AsRef<std::ffi::OsStr>, side: u32) -> Result<Picture> {
-    if let Some(id) = name
-        .as_ref()
+    use tsuta_takeover::Tool;
+    let name = name.as_ref();
+    let own = name
         .to_str()
         .and_then(|name| name.strip_prefix(r"shell:AppsFolder\"))
-        && let Some(tool) = tsuta_takeover::Tool::from_app_id(id)
+        .and_then(Tool::from_app_id);
+    let replaced = || Tool::for_program(name).filter(|tool| tsuta_takeover::tool_enabled(*tool));
+    if let Some(tool) = own.or_else(replaced)
         && let Ok(exe) = std::env::current_exe()
         && let Some(picture) = tool_icon(&exe.with_file_name("tsuta-tools.exe"), tool, side)
     {

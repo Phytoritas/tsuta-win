@@ -238,7 +238,11 @@ impl App {
         let single = card.paths.len() == 1;
         let entry = card.details.as_ref().and_then(|d| d.entry.as_ref()).filter(|_| single);
         let name = if let Some(volume) = &card.drive {
-            canvas.icon(Icon::Disk, icon.inset(3.0, 3.0), 1.45, t.accent);
+            if let Some(picture) = self.place_icon(path) {
+                canvas.emblem(picture, icon, 1.);
+            } else {
+                canvas.icon(Icon::Disk, icon.inset(3.0, 3.0), 1.45, t.accent);
+            }
             let label = if volume.name.is_empty() { words().local_disk } else { &volume.name };
             format!("{} ({})", label, path.display().to_string().trim_end_matches('\\'))
         } else if let Some(entry) = entry {

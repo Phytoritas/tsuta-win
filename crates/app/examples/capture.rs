@@ -164,6 +164,7 @@ fn main() -> Result<()> {
         });
         app.integrations.devices.push(devices::Device {
             name: option("device").unwrap_or("Camera").to_owned(),
+            camera: true,
             parsing: String::new(),
             icon: None,
         });

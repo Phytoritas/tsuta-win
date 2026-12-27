@@ -6,13 +6,18 @@ use crate::engine::Event;
 use crate::system::{self, colours};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
-use trellis_files::api::{DriveKind, Entry};
+use trellis_files::api::{DriveKind, Entry, Picture};
 use trellis_words::words;
-use tsuta_ui::emblems::{Emblem, Location, Tone};
+use tsuta_ui::emblems::{Badge, Emblem, Location, Tone};
 
 #[derive(Default)]
 pub(super) struct Colours {
+    files: HashMap<String, Option<Arc<Picture>>>,
+    extensions: HashSet<String>,
+    requesting: bool,
+    associations: u64,
     icons: HashMap<PathBuf, (Option<Tone>, u64)>,
     wanted: HashSet<PathBuf>,
     reading: bool,
@@ -23,6 +28,13 @@ pub(super) struct Colours {
 }
 
 impl Colours {
+    pub(super) fn documents(&mut self, generation: u64, entries: Vec<(String, Option<Arc<Picture>>)>) {
+        self.requesting = false;
+        if self.associations == generation {
+            self.files.extend(entries);
+        }
+    }
+
     pub(super) fn received(&mut self, generation: u64, items: Vec<(PathBuf, Option<Tone>)>) {
         self.reading = false;
         if generation == self.generation {
@@ -64,6 +76,49 @@ fn shell_place(path: &str) -> Option<Location> {
 }
 
 impl App {
+    pub(crate) fn foreign_icon(&mut self, extension: &str) -> Option<Arc<Picture>> {
+        if extension.is_empty() || system::trial() {
+            return None;
+        }
+        let colours = &mut self.integrations.colours;
+        if let Some(file) = colours.files.get(extension) {
+            return file.clone();
+        }
+        colours.extensions.insert(extension.to_owned());
+        None
+    }
+
+    fn ask_documents(&mut self) {
+        let colours = &mut self.integrations.colours;
+        if colours.requesting || colours.extensions.is_empty() {
+            return;
+        }
+        if colours.files.len() > 512 {
+            colours.files.clear();
+        }
+        let generation = colours.associations;
+        let extensions = std::mem::take(&mut colours.extensions);
+        colours.requesting = self.engine.ask(move |results| {
+            let entries = system::apartment(|| {
+                Ok(extensions
+                    .into_iter()
+                    .map(|ext| {
+                        let file = tsuta_shell::windows::file_icon(&ext).map(|image| {
+                            Arc::new(Picture { width: image.width, height: image.height, pixels: image.pixels.to_vec() })
+                        });
+                        (ext, file)
+                    })
+                    .collect())
+            })
+            .unwrap_or_default();
+            results.push(Event::Windows(Reply::Documents(generation, entries)));
+        });
+    }
+
+    pub(crate) fn badge(&self, badge: Badge) -> Option<Emblem> {
+        Some(Emblem::Badge(badge, self.integrations.colours.usual?))
+    }
+
     pub(crate) fn location_icon(&self, location: Location) -> Option<Emblem> {
         let tone = self.integrations.colours.usual?;
         let full = self.integrations.places.as_ref().is_some_and(|places| places.bin_full);
@@ -80,14 +135,21 @@ impl App {
                 Location::Linux
             } else {
                 match self.drive_of(path).map(|drive| drive.kind) {
-                    Some(DriveKind::System) => Location::Computer,
-                    Some(DriveKind::Network) => Location::Network,
-                    _ if path.to_str()?.starts_with(r"\\") => Location::Network,
+                    Some(DriveKind::System) => return self.badge(Badge::System),
+                    Some(DriveKind::Fixed) => return self.badge(Badge::Fixed),
+                    Some(DriveKind::Removable) => return self.badge(Badge::Usb),
+                    Some(DriveKind::Network) => return self.badge(Badge::Remote),
+                    Some(DriveKind::Optical) => return self.badge(Badge::Optical),
+                    _ if path.to_str()?.starts_with(r"\\") => return self.badge(Badge::Shared),
                     _ => return None,
                 }
             }
         } else {
-            let known = &self.integrations.places.as_ref()?.pictures;
+            let places = self.integrations.places.as_ref()?;
+            if let Some(picture) = places.protected.emblem(path) {
+                return Some(picture);
+            }
+            let known = &places.pictures;
             known.iter().find(|(folder, _)| path.as_os_str().eq_ignore_ascii_case(folder.as_os_str()))?.1
         };
         self.location_icon(place)
@@ -114,6 +176,10 @@ impl App {
 
     /// Folders look here as they do in Windows. The choice may have changed while another window was in front.
     pub(crate) fn see_usual_tone(&mut self) {
+        let colours = &mut self.integrations.colours;
+        self.dirty |= !colours.files.is_empty();
+        colours.files.clear();
+        colours.associations += 1;
         let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|_| !system::trial()) else { return };
         let file = Path::new(&local).join(r"Tsuta Win\settings.json");
         let settled = std::fs::metadata(&file).and_then(|about| about.modified()).ok();
@@ -128,6 +194,7 @@ impl App {
     }
 
     pub(crate) fn ask_colours(&mut self) {
+        self.ask_documents();
         let colours = &mut self.integrations.colours;
         let wanted = std::mem::take(&mut colours.wanted);
         if colours.reading || wanted.is_empty() {

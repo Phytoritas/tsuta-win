@@ -9,7 +9,7 @@ use crate::settings::{Beginning, RECYCLE_BIN};
 use std::path::Path;
 use trellis_files::api::DriveKind;
 use trellis_words::words;
-use tsuta_ui::emblems::{Emblem, Location};
+use tsuta_ui::emblems::{Badge, Emblem, Location};
 
 const FOOT: f32 = 46.0;
 const ROW: f32 = 31.0;
@@ -97,7 +97,13 @@ impl App {
                         .integrations
                         .folder(item)
                         .is_some_and(|p| self.pane().root().is_some_and(|root| same_path(root, &p)));
-                    let icon = if matches!(item, Place::Linux(_)) { self.location_icon(Location::Linux) } else { None };
+                    let icon = match item {
+                        Place::Linux(_) => self.location_icon(Location::Linux),
+                        Place::Device(i) => {
+                            self.badge(if self.integrations.devices[i].camera { Badge::Portable } else { Badge::Phone })
+                        }
+                        Place::Cloud(_) => None,
+                    };
                     let sign = icon.map_or(Sign::Icon(item.sign()), Sign::Picture);
                     self.paint_place(canvas, area, list, sign, &name, target, active, false);
                     if let Some(folder) = self.integrations.folder(item) {
@@ -249,6 +255,10 @@ impl App {
         let name = format!("{} {}:", drive.label, drive.letter);
         let sign = self.place_icon(&drive.root).map_or(Sign::Icon(icon), Sign::Picture);
         self.paint_place(canvas, area, clip, sign, &name, Target::Drive(index), chosen, !drive.ready);
+        if matches!(drive.kind, DriveKind::Network | DriveKind::Linked) {
+            let badge = if drive.kind == DriveKind::Linked { Badge::Shortcut } else { Badge::Shared };
+            self.paint_mark(canvas, Rect::new(area.x + 9., area.center().y - 9.5, 19., 19.), badge, 1.);
+        }
         let mut lines = Vec::new();
         if let Some(target) = &drive.target {
             lines.push(target.display().to_string());

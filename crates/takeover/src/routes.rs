@@ -11,6 +11,11 @@ use windows::Win32::UI::Shell::{CommandLineToArgvW, FOLDERID_LocalAppData, FOLDE
 use windows::core::HSTRING;
 
 impl Tool {
+    /// The target of a command without arguments, before checking the user's switches.
+    pub fn for_program(program: &OsStr) -> Option<Self> {
+        identify(program, &[])
+    }
+
     fn program(self) -> io::Result<PathBuf> {
         let system = windows()?.join("System32");
         Ok(match self {

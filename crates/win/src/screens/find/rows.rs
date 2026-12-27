@@ -387,7 +387,7 @@ pub fn begins(plan: &Appointment) -> String {
 pub enum Sign {
     None,
     Line(Icon),
-    Folder,
+    Emblem(tsuta_ui::emblems::Emblem),
     /// An icon in its own shape.
     Icon(Arc<Picture>),
     /// A photo that fills the place. None as long as it is being read.
@@ -397,7 +397,8 @@ pub enum Sign {
 impl PartialEq for Sign {
     fn eq(&self, other: &Sign) -> bool {
         match (self, other) {
-            (Sign::None, Sign::None) | (Sign::Folder, Sign::Folder) | (Sign::Photo(None), Sign::Photo(None)) => true,
+            (Sign::None, Sign::None) | (Sign::Photo(None), Sign::Photo(None)) => true,
+            (Sign::Emblem(one), Sign::Emblem(other)) => one == other,
             (Sign::Line(one), Sign::Line(other)) => one == other,
             (Sign::Icon(one), Sign::Icon(other)) | (Sign::Photo(Some(one)), Sign::Photo(Some(other))) => Arc::ptr_eq(one, other),
             _ => false,
@@ -428,11 +429,14 @@ pub fn face(row: &Row, answer: Option<&Answer>, icons: &Icons, view: &View) -> F
         Row::Window { app, id } => {
             let app = state.app(app);
             let icon = app.and_then(|app| app.icon.clone()).map_or(Sign::Line(Icon::App), Sign::Icon);
-            let icon = if app.is_some_and(|app| app.is_trellis()) { Sign::Folder } else { icon };
+            let icon = if app.is_some_and(|app| app.is_trellis()) { Sign::Emblem(super::FOLDER) } else { icon };
             (state.title(*id).to_owned(), app.map_or(String::new(), |app| app.name.clone()), icon)
         }
         Row::Deed(id) => match deeds::deed(*id) {
-            Some(deed) => plain(deed.name(), deed_about(&deed.command), deed.icon),
+            Some(deed) => {
+                let icon = crate::session::tool_picture(&deed.command, state).map_or(Sign::Line(deed.icon), Sign::Emblem);
+                (deed.name().to_owned(), deed_about(&deed.command), icon)
+            }
             None => (String::new(), String::new(), Sign::None),
         },
         Row::End(program) => plain(&program.title(), program.count(), Icon::Close),
@@ -514,9 +518,6 @@ fn shortly(hit: &Hit, answer: Option<&Answer>, now: Moment) -> String {
 }
 
 fn sign(hit: &Hit, icons: &Icons, view: &View) -> Sign {
-    if hit.kind == Kind::Folder {
-        return Sign::Folder;
-    }
     if has_photo(hit) {
         match view.state.thumbnails.get(&photo_key(hit, view.scale)) {
             Some(Some(photo)) => return Sign::Photo(Some(photo.clone())),
@@ -524,7 +525,10 @@ fn sign(hit: &Hit, icons: &Icons, view: &View) -> Sign {
             None => return Sign::Photo(None),
         }
     }
-    icons.of(hit, view.state).map_or(Sign::Line(line_icon(hit.kind)), Sign::Icon)
+    if let Some(icon) = icons.of(hit, view.state) {
+        return Sign::Icon(icon);
+    }
+    icons.emblem(hit, view.state).map_or(Sign::Line(line_icon(hit.kind)), Sign::Emblem)
 }
 
 /// Whether the list shows the content itself.
