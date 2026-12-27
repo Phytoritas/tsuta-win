@@ -41,6 +41,8 @@ features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Printing",
+    "Win32_Media_Audio",
+    "Win32_Media_MediaFoundation",
     "Media_Core",
     "Media_Playback",
     "UI_Composition",

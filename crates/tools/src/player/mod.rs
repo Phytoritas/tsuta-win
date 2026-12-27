@@ -2,7 +2,7 @@ mod engine;
 mod subtitles;
 
 use crate::frame::{Align, Color, Context, Event, Rect, Style, Tool, Ui, Weight, tr};
-use engine::{Engine, Signal};
+use engine::{Engine, Failure, Signal};
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -39,7 +39,7 @@ struct Player {
     cues: Vec<subtitles::Cue>,
     captions: std::collections::HashMap<usize, PathBuf>,
     captioned: bool,
-    failed: bool,
+    failure: Option<Failure>,
     error: String,
     seek: Rect,
     slider: Rect,
@@ -63,7 +63,7 @@ impl Default for Player {
             cues: Vec::new(),
             captions: Default::default(),
             captioned: true,
-            failed: false,
+            failure: None,
             error: String::new(),
             seek: Rect::default(),
             slider: Rect::default(),
@@ -130,7 +130,7 @@ impl Player {
         self.position = 0;
         self.duration = 0;
         self.error.clear();
-        self.failed = false;
+        self.failure = None;
         // Each track gets a fresh receiver. Late end notifications from a
         // previous source cannot skip a track the user just selected.
         self.engine = None;
@@ -140,12 +140,26 @@ impl Player {
         } else {
             ["srt", "vtt"].into_iter().find_map(|ext| subtitles::load(&path.with_extension(ext)).ok()).unwrap_or_default()
         };
-        let engine = Engine::new(hwnd.0 as isize).map_err(io::Error::other)?;
-        engine.volume(self.volume).map_err(io::Error::other)?;
-        engine.load(path).map_err(io::Error::other)?;
-        self.engine = Some(engine);
-        self.starting = true;
+        match Engine::new(hwnd.0 as isize).and_then(|engine| {
+            engine.volume(self.volume)?;
+            engine.load(path)?;
+            Ok(engine)
+        }) {
+            Ok(engine) => {
+                self.engine = Some(engine);
+                self.starting = true;
+            }
+            Err(error) => self.fail(error.into()),
+        }
         Ok(())
+    }
+
+    fn fail(&mut self, failure: Failure) {
+        self.starting = false;
+        self.playing = false;
+        self.failure = Some(failure);
+        // Release any stale video surface. Play will try a fresh renderer.
+        self.engine = None;
     }
 
     fn update(&mut self, hwnd: HWND) -> io::Result<()> {
@@ -153,19 +167,30 @@ impl Player {
         let mut next = false;
         for signal in engine.signals.try_iter() {
             match signal {
+                Signal::Source(source) => {
+                    self.duration = engine::duration(&source);
+                    if let Err(error) = engine.play(&source) {
+                        self.fail(error.into());
+                        return Ok(());
+                    }
+                }
                 Signal::Opened => {
                     self.starting = false;
                     engine.rate(self.speed).map_err(io::Error::other)?;
                 }
-                Signal::Failed => {
-                    self.starting = false;
-                    self.failed = true;
+                Signal::Failed(failure) => {
+                    self.fail(failure);
+                    return Ok(());
                 }
                 Signal::Ended => next = true,
                 Signal::State => {}
             }
         }
-        (self.position, self.duration) = engine.position();
+        let (position, duration) = engine.position();
+        self.position = position;
+        if duration > 0 {
+            self.duration = duration;
+        }
         self.playing = engine.playing();
         if next && self.index + 1 < self.files.len() {
             self.start(self.index + 1, hwnd)?;
@@ -360,7 +385,7 @@ impl Player {
                     self.position = 0;
                     self.duration = 0;
                     self.error.clear();
-                    self.failed = false;
+                    self.failure = None;
                 }
             }
             Some(SAVE) => self.command(cx, SAVE)?,
@@ -387,7 +412,7 @@ impl Player {
     }
 
     fn stage(&mut self, ui: &mut Ui<'_>, area: Rect) {
-        let subtitles = self.captioned && !self.cues.is_empty();
+        let subtitles = self.captioned && !self.cues.is_empty() && self.failure.is_none();
         let picture = Rect { h: (area.h - if subtitles { 50. } else { 0. }).max(1.), ..area };
         ui.canvas.round(area, 8., Color::rgb(0x10191b));
         let shown = if let Some(engine) = &mut self.engine {
@@ -401,10 +426,30 @@ impl Player {
         } else {
             false
         };
-        let text = if self.failed {
-            tr("파일을 재생할 수 없어요. 파일과 코덱을 확인해 주세요.", "Cannot play this file. Check the file and codec.")
-                .to_owned()
-        } else if !self.error.is_empty() {
+        if let Some(failure) = &self.failure {
+            let panel = picture.inset(16., 0.);
+            let y = (panel.center().y - 48.).max(panel.y);
+            if let Some(path) = self.files.get(self.index) {
+                let mut title = name(path);
+                if self.duration > 0 {
+                    title.push_str(&format!(" · {}", clock(self.duration)));
+                }
+                ui.canvas.text(
+                    &title,
+                    Rect::new(panel.x, y, panel.w, 29.),
+                    Style::new(17., Weight::Medium).aligned(Align::Center),
+                    Color::rgb(0xe9f3ec),
+                );
+            }
+            ui.canvas.paragraph(
+                &failure.explanation(),
+                Rect::new(panel.x, y + 32., panel.w, (panel.bottom() - y - 32.).clamp(0., 72.)),
+                Style::new(14., Weight::Medium).aligned(Align::Center),
+                Color::rgb(0xc5d7d1),
+            );
+            return;
+        }
+        let text = if !self.error.is_empty() {
             self.error.clone()
         } else if self.starting {
             tr("여는 중", "Opening").into()
@@ -587,4 +632,9 @@ fn preview() {
     crate::frame::preview(&mut player, "player", 900, 590);
     player.previous = Some(RECT::default());
     crate::frame::preview(&mut player, "compact", 424, 322);
+    player.index = 1;
+    player.duration = 4000;
+    player.position = 0;
+    player.fail(windows::core::Error::from_hresult(windows::Win32::Media::MediaFoundation::MF_E_NO_AUDIO_PLAYBACK_DEVICE).into());
+    crate::frame::preview(&mut player, "no-output", 424, 322);
 }
