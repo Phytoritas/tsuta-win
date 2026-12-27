@@ -6,13 +6,15 @@ pub(super) use owner::{cabinet, explorer, taskbar, taskbars};
 pub(super) use trellis::Trellis;
 
 use crate::WindowId;
+use crate::file_window::Clip;
 use crate::keys::come_forward;
-use crate::pump::lock;
-use crate::windows::top_windows;
+use crate::pump::{Watch, lock};
+use crate::windows::{process_of, top_windows};
 use owner::Owner;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::SystemInformation::GetTickCount;
@@ -110,7 +112,14 @@ impl New {
             };
         }
         // Show in folder sets the selection just after navigation. Home may still be a temporary view.
-        self.due = now + Duration::from_millis(if place == Place::Home { 200 } else { 55 });
+        // A populated selection has already arrived. Verify it again on
+        // the next frame instead of paying the empty-view grace interval.
+        let delay = match &place {
+            Place::Home => 200,
+            Place::Folder { selected, .. } if !selected.is_empty() => 16,
+            Place::Folder { .. } => 55,
+        };
+        self.due = now + Duration::from_millis(delay);
         if self.due >= self.began + LIMIT {
             return Decision::Leave;
         }
@@ -124,10 +133,47 @@ struct Pending {
     address: Option<PathBuf>,
     view: New,
     sent: Option<trellis::Sent>,
+    closing: Option<Sender<()>>,
+}
+
+// Never hold up the shell pump on another program's window procedure. Even
+// if a shell extension stalls the COM lookup, give the original back. A
+// dropped sender (navigation, failure, disabled integration) restores it now.
+fn cover(id: WindowId, began: Instant) -> Option<Sender<()>> {
+    let until = began + Duration::from_secs(2);
+    if Instant::now() >= until || lock(&EXPECTED).iter().any(|(_, end)| *end > began) {
+        return None;
+    }
+    let (done, result) = channel();
+    std::thread::Builder::new()
+        .name("folder handoff".into())
+        .spawn(move || {
+            let w = id.handle();
+            if Instant::now() >= until || Owner::of(w).is_none() {
+                return;
+            }
+            let Some(clip) = Clip::new(id) else { return };
+            if result
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+                .is_ok()
+            {
+                // WM_CLOSE is asynchronous. Don't repaint one last frame.
+                let end = Instant::now() + Duration::from_millis(450);
+                while Instant::now() < end
+                    && clip.active()
+                    && unsafe { IsWindowVisible(w) }.as_bool()
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        })
+        .ok()?;
+    Some(done)
 }
 
 pub(super) struct Explorer {
     window: HWND,
+    _early: Option<Watch>,
     known: HashSet<WindowId>,
     pending: HashMap<WindowId, Pending>,
     native: Vec<Instant>,
@@ -140,6 +186,12 @@ fn appeared(now: Instant, tick: u32, posted: u32) -> Option<Instant> {
 
 impl Explorer {
     pub fn new(window: HWND) -> Self {
+        // SHOW can precede CREATE for a CabinetWClass. Watch just SHOW,
+        // only in Explorer. The shell hook covers other Explorer processes.
+        let _early = taskbar()
+            .map(process_of)
+            .filter(|pid| *pid != 0)
+            .map(|pid| Watch::new(window, pid, &[(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW)]));
         let known = top_windows()
             .into_iter()
             .filter(|&w| cabinet(w))
@@ -147,6 +199,7 @@ impl Explorer {
             .collect();
         Self {
             window,
+            _early,
             known,
             pending: HashMap::new(),
             native: Vec::new(),
@@ -161,12 +214,13 @@ impl Explorer {
     }
 
     pub fn opened(&mut self, id: WindowId, posted: u32, trellis: &Trellis) {
+        if self.known.contains(&id) {
+            return;
+        }
         // The shell also reports a hidden window as destroyed. Keep it until it is really gone.
         self.known
             .retain(|id| unsafe { IsWindow(Some(id.handle())).as_bool() });
-        if !self.known.insert(id) {
-            return;
-        }
+        self.known.insert(id);
         let Some(began) = appeared(Instant::now(), unsafe { GetTickCount() }, posted) else {
             return;
         };
@@ -185,6 +239,7 @@ impl Explorer {
                 address: None,
                 view: New::at(began),
                 sent: None,
+                closing: cover(id, began),
             },
         );
         self.check(id, trellis);
@@ -229,25 +284,33 @@ impl Explorer {
         if new.view.began.elapsed() >= LIMIT || !new.owner.still_owns(window) {
             return;
         }
-        let seen = match look::place(window, &mut new.address) {
-            Ok(None) => return,
-            Ok(Some(place)) => Some(place),
-            Err(_) => None,
-        };
         if let Some(sent) = &mut new.sent {
-            // Also check while waiting for Trellis. The user may already have gone elsewhere.
-            if seen.as_ref() != Some(&sent.place) || new.view.began.elapsed() >= LIMIT {
-                return;
-            }
+            // A pending IPC response cannot justify a close. Avoid walking
+            // every Explorer tab via COM on each retry. Check the actual
+            // address, tab count and selection again immediately before close.
             if sent.confirmed(trellis) {
-                if new.owner.still_owns(window) && new.view.began.elapsed() < LIMIT {
-                    let _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+                if look::place(window, &mut new.address)
+                    .ok()
+                    .flatten()
+                    .as_ref()
+                    == Some(&sent.place)
+                    && new.owner.still_owns(window)
+                    && new.view.began.elapsed() < LIMIT
+                    && unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok()
+                    && let Some(closing) = new.closing
+                {
+                    let _ = closing.send(());
                 }
             } else if new.view.wait(Instant::now()) {
                 self.pending.insert(id, new);
             }
             return;
         }
+        let seen = match look::place(window, &mut new.address) {
+            Ok(None) => return,
+            Ok(Some(place)) => Some(place),
+            Err(_) => None,
+        };
         match new.view.read(Instant::now(), seen) {
             Decision::Wait => {
                 self.pending.insert(id, new);
@@ -294,6 +357,22 @@ mod tests {
             new.read(now + Duration::from_millis(5900), Some(Place::Home)),
             Decision::Leave
         );
+    }
+
+    #[test]
+    fn a_populated_selection_can_settle_earlier_but_must_still_be_checked() {
+        let now = Instant::now();
+        for selected in [vec![], vec![PathBuf::from(r"C:\Test\download.txt")]] {
+            let mut view = New::at(now);
+            let expected = if selected.is_empty() { 55 } else { 16 };
+            let place = Place::Folder {
+                path: r"C:\Test".into(),
+                selected,
+            };
+            assert_eq!(view.read(now, Some(place)), Decision::Wait);
+            assert_eq!(view.due - now, Duration::from_millis(expected));
+            assert_eq!(view.read(view.due, Some(Place::Home)), Decision::Leave);
+        }
     }
 
     #[test]

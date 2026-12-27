@@ -123,12 +123,32 @@ pub(crate) fn handover(home: &Path) -> io::Result<std::fs::File> {
         .open(home.join("taskbar.lock"))
 }
 
+static OUR_WATCHER: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
+
+pub(crate) fn watcher_alive() -> bool {
+    crate::pump::lock(&OUR_WATCHER)
+        .as_mut()
+        .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+}
+
 pub(crate) fn watch(home: &Path, process: u32, started: u64) -> io::Result<()> {
+    // Folders and snap may need recovery even when the bar is beside
+    // Explorer. All three borrow the same watcher for this process.
+    let mut current = crate::pump::lock(&OUR_WATCHER);
+    if process == std::process::id()
+        && let Some(child) = current.as_mut()
+        && child.try_wait()?.is_none()
+    {
+        return Ok(());
+    }
     let mut watcher = std::process::Command::new(std::env::current_exe()?);
     watcher
         .args([WATCH, &process.to_string(), &started.to_string()])
         .arg(home);
-    watcher.creation_flags(CREATE_NO_WINDOW.0).spawn()?;
+    let child = watcher.creation_flags(CREATE_NO_WINDOW.0).spawn()?;
+    if process == std::process::id() {
+        *current = Some(child);
+    }
     Ok(())
 }
 
@@ -270,14 +290,19 @@ pub fn watch_taskbar_if_asked() -> bool {
     let Some((process, started, home)) = asked(&arguments) else {
         return false;
     };
+    let mut exited = false;
     unsafe {
         // Another process with the same number would have started at another time.
         let is_alive = Process::open(process).and_then(|known| known.started()) == Some(started);
         if is_alive && let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, process) {
             let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
-            WaitForSingleObject(handle, INFINITE);
+            exited =
+                WaitForSingleObject(handle, INFINITE) == windows::Win32::Foundation::WAIT_OBJECT_0;
             let _ = CloseHandle(handle);
         }
+    }
+    if exited || Process::open(process).and_then(|p| p.started()) != Some(started) {
+        crate::file_window::recover(process, started);
     }
     // Explorer can be between processes or still starting its taskbar.
     let deadline = Instant::now() + Duration::from_secs(60);

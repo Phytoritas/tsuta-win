@@ -90,13 +90,34 @@ impl App {
         }
         let clicks = if mods.ctrl || mods.shift { 1 } else { clicks };
         let first = self.first_click.replace(FirstClick { target, file: None }).filter(|_| clicks > 1);
+        if let Target::Found(row) = target
+            && self.browser_mode().is_some()
+            && button == Button::Left
+        {
+            // Results may move between clicks. Confirm only the exact single
+            // result the user pressed, not a different row or a whole group.
+            let file = self.find.as_ref().and_then(|find| find.found.get(row)).map(|hit| hit.folder.join(&hit.entry.name));
+            if let Some(first) = first.as_ref().filter(|first| first.target == target) {
+                if clicks == 2 && file == first.file && self.chosen_item().is_some_and(|(path, _)| Some(path) == file) {
+                    self.run(Command::Open);
+                }
+                return;
+            }
+            if !mods.ctrl && !mods.shift {
+                self.first_click = Some(FirstClick { target, file });
+            }
+        }
         if let Some(first) = &first
             && matches!(first.target, Target::Row { .. })
         {
             if let Some(file) = first.file.as_ref().filter(|_| clicks == 2 && button == Button::Left) {
                 if self.browser_mode().is_some() {
                     // A refresh between clicks must not submit a different file.
-                    if first.target == target && self.chosen_item().is_some_and(|(path, _)| path == *file) {
+                    if first.target == target
+                        && let Target::Row { row, .. } = target
+                        && self.pane().column().is_some_and(|column| column.selection.chosen.contains(&row))
+                        && self.chosen_item().is_some_and(|(path, _)| path == *file)
+                    {
                         self.decide();
                     }
                 } else {
@@ -381,9 +402,11 @@ impl App {
     fn click(&mut self, target: Target) {
         match target {
             Target::SaveName => self.edit_save_name(),
+            Target::UseWindows => self.leave_browser(None),
             Target::Property(button) => self.property_button(button),
             Target::Minimize => self.requests.push(Request::Minimize),
             Target::Maximize => self.requests.push(Request::ToggleMaximize),
+            Target::Close if self.browser_mode().is_some() => self.run(Command::Quit),
             Target::Close => self.close(),
             Target::Command(command) => self.run(command),
             Target::History { pane, forward } => self.travel(pane, forward),
@@ -836,10 +859,27 @@ impl App {
 impl App {
     /// Returns true when the key was used.
     pub fn key(&mut self, key: VIRTUAL_KEY, mods: Mods, repeat: bool) -> bool {
-        if key == VK_ESCAPE && self.browser_mode().is_some() {
-            self.reconsider();
-            self.quit();
-            return true;
+        if self.browser_mode().is_some() {
+            if key == VK_ESCAPE || key == VK_F4 && mods.alt {
+                self.run(Command::Quit);
+                return true;
+            }
+            if key == VK_W && mods.alt && !mods.ctrl && !mods.shift {
+                self.leave_browser(None);
+                return true;
+            }
+            // A held Enter or an unfinished IME syllable is not a second,
+            // deliberate confirmation after a navigation or text edit.
+            if key == VK_RETURN
+                && (repeat
+                    || mods.alt
+                    || mods.ctrl
+                    || mods.shift
+                    || !self.typed.composing.is_empty()
+                    || self.editing.as_ref().is_some_and(|edit| edit.field.composing().is_some()))
+            {
+                return true;
+            }
         }
         if self.is_pulling() {
             // Other keys wait until the mouse button goes up.

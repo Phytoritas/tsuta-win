@@ -946,6 +946,10 @@ impl App {
         if !self.allows(command) {
             return;
         }
+        if command == Command::Quit && self.browser_mode().is_some() {
+            self.leave_browser(Some(crate::choosing::browser::BrowserReply::Cancel));
+            return;
+        }
         let pane = self.tab().active;
         if let Some(computer) = &self.pane().computer {
             // Do not synthesize a folder or selected files for the virtual page.

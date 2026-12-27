@@ -110,6 +110,7 @@ pub fn watch(pid: u32, home: &Path) -> io::Result<()> {
     note(format_args!("watching {pid}"));
     let myself = std::env::current_exe()?;
     let parent = parent(pid)?;
+    let started = parent.started();
     let clean = open(pid, "clean")?;
     let leaving = open(pid, "leaving")?;
     let ready = open(pid, "ready")?;
@@ -122,6 +123,9 @@ pub fn watch(pid: u32, home: &Path) -> io::Result<()> {
         if GetExitCodeProcess(parent.0, &mut code).is_ok() {
             note(format_args!("shell {pid} exited 0x{code:08X}"));
         }
+    }
+    if let Some(started) = started {
+        crate::file_window::recover(pid, started);
     }
     let mut first = None;
     let mut stopped = pid;

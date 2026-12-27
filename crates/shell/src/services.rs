@@ -200,6 +200,7 @@ impl Shell {
             Service::Keys => {
                 if !cfg!(test) && std::env::var_os("TSUTA_HOME").is_none() {
                     self.keys = Some(Keys::start(
+                        self.home.clone(),
                         self.options.bars.mode,
                         self.notification_shortcuts,
                         self.switches.clone(),

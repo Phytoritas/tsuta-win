@@ -41,6 +41,7 @@ pub(crate) struct Keys {
 
 impl Keys {
     pub fn start(
+        home: std::path::PathBuf,
         mode: Mode,
         panels: bool,
         switches: Option<SwitchKeys>,
@@ -59,6 +60,7 @@ impl Keys {
             }
             let mut keeper = Keeper {
                 window,
+                home,
                 mode,
                 panels,
                 switches,
@@ -111,6 +113,7 @@ impl Keys {
 
 struct Keeper {
     window: HWND,
+    home: std::path::PathBuf,
     mode: Mode,
     panels: bool,
     switches: Option<SwitchKeys>,
@@ -187,7 +190,10 @@ impl Keeper {
         {
             (take.folders, take.trellis) = choices(name, value);
             take.trellis |= crate::desktop::active();
-            if take.folders && self.dialogs.as_ref().is_none_or(|d| d.program != program) {
+            if take.folders
+                && self.dialogs.as_ref().is_none_or(|d| d.program != program)
+                && crate::file_window::prepare(&self.home)
+            {
                 self.dialogs = Dialogs::watch(self.window, program.clone());
             }
             self.trellis = Some(Trellis::new(program, self.link.clone()));
@@ -256,6 +262,16 @@ impl Listener for Keeper {
                     self.read();
                 }
             },
+            WM_SEEN if w.0 as u32 == EVENT_OBJECT_SHOW => {
+                let id = crate::WindowId(l.0);
+                if cabinet(id.handle()) && unsafe { IsWindowVisible(id.handle()) }.as_bool() {
+                    self.explorer.as_mut()?.opened(
+                        id,
+                        unsafe { GetMessageTime() as u32 },
+                        self.trellis.as_ref()?,
+                    );
+                }
+            }
             WM_SEEN => self
                 .dialogs
                 .as_mut()?

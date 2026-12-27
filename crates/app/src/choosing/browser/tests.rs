@@ -21,26 +21,30 @@ fn parse(args: &[&str]) -> Option<BrowserRequest> {
 
 #[test]
 fn browser_cli_needs_an_owner_and_an_unambiguous_location() {
-    let request = parse(&["save", "--start", ROOT, "--owner", "42", "--name", "한글 이름 🌱.txt"]).unwrap();
+    let request = parse(&["save-confirm", "--start", ROOT, "--owner", "42", "--name", "한글 이름 🌱.txt"]).unwrap();
     assert_eq!(request.owner, 42);
+    assert_eq!(request.mode, Mode::Save);
     assert_eq!(request.start.as_deref(), Some(Path::new(ROOT)));
     assert_eq!(request.name, "한글 이름 🌱.txt");
-    assert_eq!(parse(&["files", "--owner", "1"]).unwrap().mode, Mode::Files);
-    assert_eq!(parse(&["folder", "--owner", "-42"]).unwrap().mode, Mode::Folder);
+    assert_eq!(parse(&["open-confirm", "--owner", "1"]).unwrap().mode, Mode::Files);
+    assert_eq!(parse(&["folder-confirm", "--owner", "-42"]).unwrap().mode, Mode::Folder);
     for args in [
-        &["files"][..],
-        &["save", "--owner", "0"],
-        &["folder", "--owner", "0x123"],
+        &["open-confirm"][..],
+        &["files", "--owner", "1"],
+        &["save", "--owner", "1"],
+        &["folder", "--owner", "1"],
+        &["save-confirm", "--owner", "0"],
+        &["folder-confirm", "--owner", "0x123"],
         &["launch", "--owner", "1"],
-        &["files", "--owner", "1", "--owner", "1"],
-        &["save", "--owner", "1", "--start", "relative"],
-        &["files", "--owner", "1", "--new-tab"],
-        &["save", "--owner", "1", "--name"],
+        &["open-confirm", "--owner", "1", "--owner", "1"],
+        &["save-confirm", "--owner", "1", "--start", "relative"],
+        &["open-confirm", "--owner", "1", "--new-tab"],
+        &["save-confirm", "--owner", "1", "--name"],
     ] {
         assert!(parse(args).is_none(), "{args:?}");
     }
     for bad in [".", "..", r"..\dir", "a/b.txt", "NUL.log", "aux .txt", "COM¹", "lpt8", "a:b", "a<", "a.", "a ", "a\n"] {
-        let request = parse(&["save", "--owner", "1", "--name", bad]).unwrap();
+        let request = parse(&["save-confirm", "--owner", "1", "--name", bad]).unwrap();
         assert!(request.name.is_empty(), "{bad:?}");
     }
     assert!(valid_name(" 100% 잎 (1).csv"));
@@ -51,12 +55,20 @@ fn browser_reply_is_utf8_json_or_silent() {
     let paths = vec![PathBuf::from(r"C:\작업\첫 파일.txt"), PathBuf::from(r"C:\작업\🍃.png")];
     let mut out = Vec::new();
     assert_eq!(reply(Ok(None), &mut out), 1);
-    assert_eq!(reply(Ok(Some(Vec::new())), &mut out), 2);
-    assert_eq!(reply(Ok(Some(vec!["relative".into()])), &mut out), 2);
+    assert_eq!(reply(Ok(Some(BrowserReply::Open(vec![]))), &mut out), 2);
+    assert_eq!(reply(Ok(Some(BrowserReply::Save("relative".into()))), &mut out), 2);
+    assert_eq!(reply(Err(windows::Win32::Foundation::E_FAIL.into()), &mut out), 2);
     assert!(out.is_empty());
-    assert_eq!(reply(Ok(Some(paths.clone())), &mut out), 0);
-    assert_eq!(serde_json::from_slice::<Vec<PathBuf>>(&out).unwrap(), paths);
-    assert!(String::from_utf8(out).unwrap().contains("첫 파일"));
+    for (answer, expected) in [
+        (BrowserReply::Open(paths.clone()), serde_json::json!({"action":"open","paths":paths})),
+        (BrowserReply::Save(paths[0].clone()), serde_json::json!({"action":"save","paths":[paths[0]]})),
+        (BrowserReply::Folder(ROOT.into()), serde_json::json!({"action":"folder","paths":[ROOT]})),
+        (BrowserReply::Cancel, serde_json::json!({"action":"cancel","paths":[]})),
+    ] {
+        out.clear();
+        assert_eq!(reply(Ok(Some(answer)), &mut out), 0);
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&out).unwrap(), expected);
+    }
 }
 
 #[test]
@@ -96,8 +108,8 @@ fn picker(mode: Mode, name: &str) -> App {
     app
 }
 
-fn take(app: &mut App) -> Option<Vec<PathBuf>> {
-    app.choosing.take().unwrap().picked_paths()
+fn take(app: &mut App) -> Option<BrowserReply> {
+    app.choosing.take().unwrap().browser_reply()
 }
 
 #[test]
@@ -113,7 +125,7 @@ fn browser_save_edits_only_the_stem_and_never_renames_a_file() {
     app.key(VK_F2, Mods::default(), false);
     app.key(VK_RETURN, Mods::default(), false);
     assert!(app.requests.contains(&Request::Close));
-    assert_eq!(take(&mut app), Some(vec![Path::new(ROOT).join("측정 자료.csv")]));
+    assert_eq!(take(&mut app), Some(BrowserReply::Save(Path::new(ROOT).join("측정 자료.csv"))));
 }
 
 #[test]
@@ -123,7 +135,62 @@ fn browser_empty_name_and_escape_never_return_a_directory_as_a_save_path() {
     assert!(!app.requests.contains(&Request::Close));
     app.key(VK_ESCAPE, Mods::default(), false);
     assert!(app.requests.contains(&Request::Close));
-    assert_eq!(take(&mut app), None);
+    assert_eq!(take(&mut app), Some(BrowserReply::Cancel));
+}
+
+#[test]
+fn browser_held_enter_and_ime_confirmation_do_not_submit() {
+    let mut app = picker(Mode::Save, "suggestion.csv");
+    app.compose("잎");
+    app.key(VK_RETURN, Mods::default(), false);
+    assert!(!app.requests.contains(&Request::Close));
+    app.commit("잎");
+    for (mods, repeat) in [(Mods::default(), true), (CTRL, false), (SHIFT, false)] {
+        app.key(VK_RETURN, mods, repeat);
+        assert!(!app.requests.contains(&Request::Close));
+    }
+    app.key(VK_RETURN, Mods::default(), false);
+    assert_eq!(take(&mut app), Some(BrowserReply::Save(Path::new(ROOT).join("잎.csv"))));
+}
+
+#[test]
+fn browser_folder_navigation_and_single_click_are_not_final_choices() {
+    for mode in [Mode::Files, Mode::Folder, Mode::Save] {
+        let mut app = picker(mode, "name.csv");
+        let column = app.pane().focus;
+        let area = Rect::new(12.0, 50.0, 150.0, 30.0);
+        app.areas.push((area, Target::Row { pane: 0, column, row: 0 }));
+        for count in 1..=2 {
+            app.mouse_down(area.center(), Button::Left, Mods::default(), count);
+            app.mouse_up(area.center(), Button::Left);
+            assert!(!app.requests.contains(&Request::Close));
+        }
+        assert_eq!(app.chosen_folder(), Some(Path::new(ROOT).join("folder")));
+        assert_eq!(take(&mut app), None);
+    }
+}
+
+#[test]
+fn browser_search_double_click_cannot_confirm_a_replaced_result() {
+    for changed in [false, true] {
+        let mut app = picker(Mode::Files, "");
+        let mut find = crate::app::Find::below(0, ROOT.into(), app.now);
+        let entry = app.pane().column().unwrap().entry(1).unwrap().clone();
+        find.found.push(trellis_files::api::Found { folder: ROOT.into(), entry, place: None });
+        app.find = Some(find);
+        let area = Rect::new(12.0, 50.0, 150.0, 30.0);
+        app.areas.push((area, Target::Found(0)));
+        app.mouse_down(area.center(), Button::Left, Mods::default(), 1);
+        app.mouse_up(area.center(), Button::Left);
+        assert!(!app.requests.contains(&Request::Close));
+        if changed {
+            app.find.as_mut().unwrap().found[0].entry.name = "other.txt".into();
+        }
+        app.mouse_down(area.center(), Button::Left, Mods::default(), 2);
+        app.mouse_up(area.center(), Button::Left);
+        assert_eq!(app.requests.contains(&Request::Close), !changed);
+        assert_eq!(take(&mut app), (!changed).then(|| BrowserReply::Open(vec![Path::new(ROOT).join("first.txt")])));
+    }
 }
 
 #[test]
@@ -162,7 +229,7 @@ fn browser_files_accept_ctrl_and_shift_without_drop_or_file_operations() {
     assert!(!app.requests.iter().any(|request| matches!(request, Request::Drag(_))));
     app.key(VK_RETURN, Mods::default(), false);
     let root = Path::new(ROOT);
-    assert_eq!(take(&mut app), Some(vec![root.join("first.txt"), root.join("last.exe")]));
+    assert_eq!(take(&mut app), Some(BrowserReply::Open(vec![root.join("first.txt"), root.join("last.exe")])));
 }
 
 #[test]
@@ -174,10 +241,11 @@ fn browser_double_click_selects_a_path_and_late_cancellation_clears_the_reply() 
     for count in 1..=2 {
         app.mouse_down(rect.center(), Button::Left, Mods::default(), count);
         app.mouse_up(rect.center(), Button::Left);
+        assert_eq!(app.requests.contains(&Request::Close), count == 2);
     }
     assert!(app.requests.contains(&Request::Close));
     let choice = app.choosing.as_mut().unwrap();
-    assert_eq!(choice.browser.as_ref().unwrap().files, Some(vec![Path::new(ROOT).join("last.exe")]));
+    assert_eq!(choice.browser.as_ref().unwrap().decision, Some(BrowserReply::Open(vec![Path::new(ROOT).join("last.exe")])));
     choice.cancel();
     assert_eq!(take(&mut app), None);
 }
@@ -203,11 +271,28 @@ fn browser_folder_returns_only_an_open_directory() {
     assert!(app.pane().only_folders);
     assert_eq!(app.pane().column().unwrap().lines.rows(), 1);
     app.run(Command::GiveFolder);
-    assert_eq!(take(&mut app), Some(vec![PathBuf::from(ROOT)]));
+    assert_eq!(take(&mut app), Some(BrowserReply::Folder(ROOT.into())));
 }
 
 #[test]
-fn browser_picker_draws_at_minimum_width_and_native_return_cancels() {
+fn browser_only_explicit_cancellation_closes_the_original_dialog() {
+    let alt = Mods { alt: true, ..Default::default() };
+    for (key, mods, explicit) in [(VK_ESCAPE, Mods::default(), true), (VK_F4, alt, true), (VK_W, alt, false)] {
+        let mut app = picker(Mode::Folder, "");
+        app.choosing.as_mut().unwrap().wanted = Some(ROOT.into());
+        app.key(key, mods, false);
+        app.answer_when_ready();
+        assert!(app.requests.contains(&Request::Close));
+        assert_eq!(take(&mut app), explicit.then_some(BrowserReply::Cancel));
+    }
+    let mut app = picker(Mode::Folder, "");
+    app.key(VK_ESCAPE, Mods::default(), false);
+    app.choosing.as_mut().unwrap().cancel();
+    assert_eq!(take(&mut app), None);
+}
+
+#[test]
+fn browser_picker_draws_at_minimum_width_and_native_return_is_silent() {
     let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
     let about = D2D1_BITMAP_PROPERTIES1 {
         pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
@@ -235,17 +320,37 @@ fn browser_picker_draws_at_minimum_width_and_native_return_cancels() {
             context.SetTarget(None);
         }
         let area = |key| app.areas.iter().find(|(_, target)| *target == key).map(|(area, _)| *area).unwrap();
-        let back = area(Target::Command(Command::Quit));
+        let back = area(Target::UseWindows);
+        let cancel = area(Target::Command(Command::Quit));
         let next = area(Target::Command(Command::GiveFolder));
-        assert!(back.right() < next.x && next.right() <= app.width);
+        assert!(back.right() < cancel.x && cancel.right() < next.x && next.right() <= app.width);
         assert!(area(Target::Parent(0)).w > 0.0);
         if mode == Mode::Save {
             let field = area(Target::Field);
             assert!(field.w > 100.0 && field.right() < back.x);
         }
-        app.mouse_down(back.center(), Button::Left, Mods::default(), 1);
-        app.mouse_up(back.center(), Button::Left);
-        assert!(app.requests.contains(&Request::Close));
-        assert_eq!(take(&mut app), None);
+        let primary = match mode {
+            Mode::Files => {
+                BrowserReply::Open(["first.txt", "둘째 문서.txt", "last.exe"].map(|name| Path::new(ROOT).join(name)).into())
+            }
+            Mode::Save => BrowserReply::Save(Path::new(ROOT).join("새 문서.txt")),
+            Mode::Folder => BrowserReply::Folder(ROOT.into()),
+        };
+        for (button, expected) in [
+            (back, None),
+            (cancel, Some(BrowserReply::Cancel)),
+            (area(Target::Close), Some(BrowserReply::Cancel)),
+            (next, Some(primary)),
+        ] {
+            let mut click = picker(mode, "새 문서.txt");
+            click.areas.clone_from(&app.areas);
+            if mode == Mode::Files {
+                click.key(VK_A, CTRL, false);
+            }
+            click.mouse_down(button.center(), Button::Left, Mods::default(), 1);
+            click.mouse_up(button.center(), Button::Left);
+            assert!(click.requests.contains(&Request::Close));
+            assert_eq!(take(&mut click), expected);
+        }
     }
 }

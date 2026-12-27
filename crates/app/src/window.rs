@@ -5,7 +5,10 @@ mod win;
 use crate::aloud;
 use crate::app::{App, Button, Command, Mods, Progress, Request, Target};
 use crate::canvas::Canvas;
-use crate::choosing::{Choosing, Question, browser::BrowserRequest};
+use crate::choosing::{
+    Choosing, Question,
+    browser::{BrowserReply, BrowserRequest},
+};
 use crate::engine::{Engine, Event, Results, WM_RESULTS};
 use crate::geometry::Point;
 use crate::graphics::{Device, Surface, graphics_card};
@@ -202,7 +205,7 @@ impl BrowserOwner {
 
 /// An owned picker beside the original Windows dialog. If that dialog closes,
 /// changes identity or loses the foreground during startup, leave it alone.
-pub fn browser_picker(request: BrowserRequest) -> Result<Option<Vec<PathBuf>>> {
+pub fn browser_picker(request: BrowserRequest) -> Result<Option<BrowserReply>> {
     let Some(dialog) = BrowserOwner::read(HWND(request.owner as *mut _)) else { return Ok(None) };
     let Some(waiting) = questions::Waiting::begin()? else { return Ok(None) };
     begin()?;
@@ -218,7 +221,7 @@ pub fn browser_picker(request: BrowserRequest) -> Result<Option<Vec<PathBuf>>> {
         return Ok(None);
     }
     let answer = live(app, opening, None, Some(waiting))?;
-    Ok(answer.filter(|_| dialog.present()).and_then(Choosing::picked_paths))
+    Ok(answer.filter(|_| dialog.present()).and_then(Choosing::browser_reply))
 }
 
 /// No restored tabs, tray icon, hotkey or connection to a running Trellis.
@@ -949,6 +952,12 @@ impl Window {
             }
             WM_SYSCOMMAND if wparam.0 as u32 & 0xFFF0 == SC_KEYMENU && lparam.0 == 0 => DONE,
             WM_CONTEXTMENU => DONE,
+            // The Trellis X is a client-area button. An external close is not
+            // permission to dismiss the browser's original file dialog.
+            WM_CLOSE if matches!(self.owner, Some(Owner::Browser(_))) => {
+                self.cancel_question();
+                DONE
+            }
             WM_CLOSE => {
                 self.with(|state| state.app.close());
                 DONE

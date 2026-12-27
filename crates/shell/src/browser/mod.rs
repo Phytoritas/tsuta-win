@@ -1,10 +1,10 @@
-//! A Trellis companion to a browser's common file dialog. Windows owns the
-//! original dialog throughout, including its filters, overwrite check and OK.
-//! A picker supplies text only, never a keystroke or a click.
+//! The browser retains its real common dialog, filters and overwrite prompts.
+//! Only a final, matching Trellis answer can activate its original button.
 mod dialog;
 mod registry;
 
 use crate::WindowId;
+use crate::file_window::Clip;
 use crate::pump::Watch;
 use crate::windows::{Process, process_of};
 use crate::workspace::link::Identity;
@@ -65,12 +65,13 @@ impl Dialogs {
             self.open.remove(&id);
             return;
         }
-        self.open.retain(|window, visit| visit.still_here(*window));
         if !matches!(event, EVENT_SYSTEM_FOREGROUND | EVENT_SYSTEM_DIALOGSTART)
-            || self.open.contains_key(&id)
-            || self.open.len() >= 8
             || !dialog::announced(id)
         {
+            return;
+        }
+        self.open.retain(|window, visit| visit.still_here(*window));
+        if self.open.contains_key(&id) || self.open.len() >= 8 {
             return;
         }
         let Some(visit) = Visit::new(id) else { return };
@@ -184,37 +185,69 @@ fn offer(
         if let Some(dialog) = Dialog::read(id) {
             break dialog;
         }
-        thread::sleep(Duration::from_millis(45));
+        thread::sleep(Duration::from_millis(
+            if began.elapsed().as_millis() < 250 {
+                12
+            } else {
+                45
+            },
+        ));
     };
     let signal = key.upgrade()?.as_ref().clone();
     if dialog.process != pid
-        || !dialog.current()
+        || !dialog.present()
         || process.started()? != born
         || began.elapsed() > Duration::from_secs(2)
     {
         return None;
     }
-    let paths = choose(program, &dialog, &signal)?;
-    let value = answer(dialog.kind, &paths)?;
+    let clip = Clip::new(id)?;
+    if !dialog.present() || key.strong_count() == 0 {
+        return None;
+    }
+    let decision = choose(program, &dialog, &signal)?;
     // The installed chooser has closed. If someone else has the foreground,
     // never pull it back or write into a background window.
     let end = Instant::now() + Duration::from_millis(160);
-    while unsafe { GetForegroundWindow() }.is_invalid() && Instant::now() < end {
+    while unsafe { GetForegroundWindow() } != id.handle() && Instant::now() < end {
         thread::sleep(Duration::from_millis(10));
     }
-    if key.strong_count() == 0 || process.started()? != born {
-        return None;
-    }
-    dialog.fill(&value)
+    let valid = || key.strong_count() != 0 && clip.active() && process.started() == Some(born);
+    dialog.finish(decision, valid)
 }
 
-fn choose(program: &Path, dialog: &Dialog, signal: &str) -> Option<Vec<PathBuf>> {
+#[derive(Debug, PartialEq)]
+enum Decision {
+    Confirm(String),
+    Cancel,
+}
+
+/// A 0.3.4 picker only meant "fill in this name". Its array, a crashed
+/// process, a Windows fallback or an answer for another mode never commits.
+fn decode(kind: Kind, data: &[u8]) -> Option<Decision> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Reply {
+        action: String,
+        paths: Vec<PathBuf>,
+    }
+    let Reply { action, paths } = serde_json::from_slice(data).ok()?;
+    match (kind, action.as_str()) {
+        (_, "cancel") if paths.is_empty() => Some(Decision::Cancel),
+        (Kind::Files, "open") | (Kind::Save, "save") | (Kind::Folder, "folder") => {
+            answer(kind, &paths).map(Decision::Confirm)
+        }
+        _ => None,
+    }
+}
+
+fn choose(program: &Path, dialog: &Dialog, signal: &str) -> Option<Decision> {
     let mut cmd = Command::new(program);
     cmd.arg("--browser-picker")
         .arg(match dialog.kind {
-            Kind::Files => "files",
-            Kind::Folder => "folder",
-            Kind::Save => "save",
+            Kind::Files => "open-confirm",
+            Kind::Folder => "folder-confirm",
+            Kind::Save => "save-confirm",
         })
         .arg("--owner")
         .arg(dialog.window.0.to_string())
@@ -240,7 +273,7 @@ fn choose(program: &Path, dialog: &Dialog, signal: &str) -> Option<Vec<PathBuf>>
     if !status.success() || data.len() == 512 * 1024 {
         return None;
     }
-    serde_json::from_slice(&data).ok()
+    decode(dialog.kind, &data)
 }
 
 /// Windows treats quotes as separators when the site accepts several files.
@@ -255,7 +288,10 @@ fn answer(kind: Kind, paths: &[PathBuf]) -> Option<String> {
         let text = path.to_str()?;
         if !path.is_absolute()
             || path.parent() != first.parent()
-            || text.contains(['"', '\0', '\n', '\r'])
+            || text.contains(['"', '\0', '\n', '\r', '*', '?'])
+            || path
+                .components()
+                .any(|part| matches!(part, std::path::Component::ParentDir))
             || (kind != Kind::Folder && path.file_name().is_none())
         {
             return None;
@@ -277,6 +313,34 @@ fn answer(kind: Kind, paths: &[PathBuf]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_matching_final_answer_can_submit_or_cancel() {
+        let open = br#"{"action":"open","paths":["C:\\a.txt"]}"#;
+        assert_eq!(
+            decode(Kind::Files, open),
+            Some(Decision::Confirm(r"C:\a.txt".into()))
+        );
+        assert_eq!(decode(Kind::Save, open), None);
+        assert_eq!(decode(Kind::Folder, open), None);
+        for kind in [Kind::Files, Kind::Save, Kind::Folder] {
+            assert_eq!(
+                decode(kind, br#"{"action":"cancel","paths":[]}"#),
+                Some(Decision::Cancel)
+            );
+            for bad in [
+                "",
+                r#"["C:\\a.txt"]"#,
+                r#"{"action":"open","paths":[]}"#,
+                r#"{"action":"cancel","paths":["C:\\a.txt"]}"#,
+                r#"{"action":"cancel","paths":[],"unexpected":1}"#,
+                r#"{"action":"open","paths":["C:\\*.txt"]}"#,
+                r#"{"action":"open","paths":["C:\\a\\..\\b.txt"]}"#,
+            ] {
+                assert_eq!(decode(kind, bad.as_bytes()), None);
+            }
+        }
+    }
 
     #[test]
     fn file_selection_preserves_full_paths_across_folders_and_languages() {

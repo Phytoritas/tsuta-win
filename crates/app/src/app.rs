@@ -149,6 +149,7 @@ pub enum Command {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     SaveName,
+    UseWindows,
     Property(crate::properties::Button),
     Names(crate::names::Button),
     /// Covers what lies below it.

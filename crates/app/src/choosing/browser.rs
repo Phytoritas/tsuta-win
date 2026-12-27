@@ -1,5 +1,5 @@
-//! The native file dialog stays in charge of opening, saving and confirming.
-//! This short-lived Trellis process only gives it the paths picked by the user.
+//! Only an explicit choice asks the browser's native dialog to finish. Returning
+//! to Windows or losing the caller leaves the dialog alone.
 
 use super::{Choosing, Question};
 use crate::app::{App, Chosen, Purpose, Request};
@@ -35,10 +35,11 @@ pub struct BrowserRequest {
 impl BrowserRequest {
     /// This entry point must not fall through to the usual window on malformed input.
     pub fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Self> {
+        // Older hosts used a non-final "Continue" action. Do not mix protocols.
         let mode = match args.next()?.to_str()? {
-            "files" => Mode::Files,
-            "save" => Mode::Save,
-            "folder" => Mode::Folder,
+            "open-confirm" => Mode::Files,
+            "save-confirm" => Mode::Save,
+            "folder-confirm" => Mode::Folder,
             _ => return None,
         };
         let (mut owner, mut start, mut name) = (None, None, None);
@@ -62,18 +63,37 @@ impl BrowserRequest {
 pub(crate) struct Browser {
     pub mode: Mode,
     name: String,
-    files: Option<Vec<PathBuf>>,
+    decision: Option<BrowserReply>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum BrowserReply {
+    Open(Vec<PathBuf>),
+    Save(PathBuf),
+    Folder(PathBuf),
+    Cancel,
 }
 
 /// Serialize before touching the pipe. The parent discards even a complete
 /// looking reply if writing or flushing failed.
-pub fn reply(answer: windows::core::Result<Option<Vec<PathBuf>>>, mut pipe: impl Write) -> u8 {
-    let paths = match answer {
+pub fn reply(answer: windows::core::Result<Option<BrowserReply>>, mut pipe: impl Write) -> u8 {
+    #[derive(serde::Serialize)]
+    struct Packet<'a> {
+        action: &'static str,
+        paths: &'a [PathBuf],
+    }
+    let packet = match &answer {
         Ok(None) => return 1,
-        Ok(Some(paths)) if !paths.is_empty() && paths.iter().all(|path| path.is_absolute()) => paths,
+        Ok(Some(BrowserReply::Cancel)) => Packet { action: "cancel", paths: &[] },
+        Ok(Some(BrowserReply::Open(paths))) if !paths.is_empty() => Packet { action: "open", paths },
+        Ok(Some(BrowserReply::Save(path))) => Packet { action: "save", paths: std::slice::from_ref(path) },
+        Ok(Some(BrowserReply::Folder(path))) => Packet { action: "folder", paths: std::slice::from_ref(path) },
         _ => return 2,
     };
-    let Ok(bytes) = serde_json::to_vec(&paths) else { return 2 };
+    if !packet.paths.iter().all(|path| path.is_absolute()) || !fits(packet.paths) {
+        return 2;
+    }
+    let Ok(bytes) = serde_json::to_vec(&packet) else { return 2 };
     if pipe.write_all(&bytes).and_then(|()| pipe.flush()).is_ok() { 0 } else { 2 }
 }
 
@@ -117,23 +137,21 @@ impl Choosing {
         self.answer = None;
         self.wanted = None;
         if let Some(browser) = &mut self.browser {
-            browser.files = None;
+            browser.decision = None;
         }
     }
 
-    pub(crate) fn picked_paths(self) -> Option<Vec<PathBuf>> {
+    pub(crate) fn browser_reply(self) -> Option<BrowserReply> {
         let browser = self.browser?;
-        if browser.mode == Mode::Files {
-            return browser.files;
+        if browser.decision.is_some() {
+            return browser.decision;
         }
-        let mut path = self.answer.filter(|path| path.is_absolute() && path.to_str().is_some())?;
-        if browser.mode == Mode::Save {
-            if !valid_name(&browser.name) {
-                return None;
-            }
-            path.push(browser.name);
+        let folder = self.answer.filter(|path| path.is_absolute() && path.to_str().is_some())?;
+        match browser.mode {
+            Mode::Save if valid_name(&browser.name) => Some(BrowserReply::Save(folder.join(browser.name))),
+            Mode::Folder => Some(BrowserReply::Folder(folder)),
+            _ => None,
         }
-        Some(vec![path])
     }
 }
 
@@ -149,9 +167,16 @@ impl App {
             (Mode::Save, true) => "다운로드 위치 선택",
             (Mode::Save, false) => "Save download as",
         };
-        let button = if korean { "계속" } else { "Continue" };
+        let button = match (mode, korean) {
+            (Mode::Files, true) => "열기",
+            (Mode::Files, false) => "Open",
+            (Mode::Save, true) => "저장",
+            (Mode::Save, false) => "Save",
+            (Mode::Folder, true) => "폴더 선택",
+            (Mode::Folder, false) => "Select folder",
+        };
         let question = Question { start, title: Some(title.into()), button: Some(button.into()), ..Question::default() };
-        let browser = Browser { mode, name, files: None };
+        let browser = Browser { mode, name, decision: None };
         let mut app = Self::picker(engine, settings, question, Some(browser), now);
         if mode == Mode::Save {
             app.edit_save_name();
@@ -161,6 +186,19 @@ impl App {
 
     pub(crate) fn browser_mode(&self) -> Option<Mode> {
         Some(self.choosing.as_ref()?.browser.as_ref()?.mode)
+    }
+
+    /// Discard any pending directory read before returning an explicit decision
+    /// or handing control back to Windows without an action.
+    pub(crate) fn leave_browser(&mut self, decision: Option<BrowserReply>) {
+        if let Some(choice) = &mut self.choosing
+            && let Some(browser) = &mut choice.browser
+        {
+            choice.wanted = None;
+            choice.answer = None;
+            browser.decision = decision;
+            self.requests.push(Request::Close);
+        }
     }
 
     pub(crate) fn folders_only(&self) -> bool {
@@ -214,10 +252,7 @@ impl App {
                 self.say(message, None, true);
                 return;
             }
-            if let Some(browser) = self.choosing.as_mut().and_then(|choice| choice.browser.as_mut()) {
-                browser.files = Some(paths);
-                self.requests.push(Request::Close);
-            }
+            self.leave_browser(Some(BrowserReply::Open(paths)));
         } else {
             let message = match Language::current() {
                 Language::Korean => "같은 폴더에 있는 파일만 선택하세요.",

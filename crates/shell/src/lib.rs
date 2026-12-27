@@ -11,6 +11,7 @@ pub mod desktop;
 pub mod desktops;
 mod errands;
 mod explorer;
+mod file_window;
 mod geometry;
 mod keys;
 mod mailbox;

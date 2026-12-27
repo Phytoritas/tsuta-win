@@ -94,16 +94,19 @@ impl App {
         let y = area.y + if mode == Mode::Save { 30.0 } else { 11.0 };
         let row = Rect::new(area.x + 20.0, y, area.w - 38.0, 36.0);
         let next = if opens { words().open.to_owned() } else { self.choosing.as_ref().unwrap().button.clone() };
-        let back = if ko { "Windows로 돌아가기" } else { "Use Windows" };
+        let back = if ko { "Windows로 전환" } else { "Use Windows" };
         let (colors, action) = if ready {
             ((theme.accent, theme.on_accent()), Target::Command(Command::GiveFolder))
         } else {
             ((theme.hover, theme.ink_faint), Target::Blank)
         };
         let mut left = row;
-        for (name, colors, target, hint) in
-            [(next.as_str(), colors, action, "Enter"), (back, (theme.hover, theme.ink), Target::Command(Command::Quit), "Esc")]
-        {
+        let quiet = (theme.hover, theme.ink);
+        for (name, colors, target, hint) in [
+            (next.as_str(), colors, action, "Enter"),
+            (words().cancel, quiet, Target::Command(Command::Quit), "Esc"),
+            (back, quiet, Target::UseWindows, "Alt+W"),
+        ] {
             let button = self.paint_button(canvas, left, name, colors, target);
             self.hint(button, hint);
             if target != Target::Blank {
@@ -138,8 +141,16 @@ impl App {
             self.hint(label, &caption);
         }
         let below = Rect { y: row.bottom() + 3.0, h: 20.0, ..row };
-        let confirm =
-            if ko { "마지막 확인은 Windows 창에서 합니다." } else { "Confirm your choice in the Windows dialog." };
+        let confirm = match (mode, ko) {
+            (Mode::Files, true) if opens => "폴더를 열어 업로드할 파일을 선택하세요.",
+            (Mode::Files, false) if opens => "Open this folder to choose files to upload.",
+            (Mode::Files, true) => "열기를 누르면 사이트에 파일이 바로 업로드될 수 있습니다.",
+            (Mode::Files, false) => "The site may upload your files as soon as you choose Open.",
+            (Mode::Save, true) => "같은 이름의 파일이 있으면 Windows에서 덮어쓸지 확인합니다.",
+            (Mode::Save, false) => "Windows will ask before replacing an existing file.",
+            (Mode::Folder, true) => "선택한 폴더를 브라우저에 전달합니다.",
+            (Mode::Folder, false) => "The browser will receive the selected folder.",
+        };
         let (note, color) = if let Some(notice) = &self.notice {
             (notice.text.as_str(), if notice.bad { theme.danger } else { theme.ink_soft })
         } else if mode == Mode::Save && !valid_name(self.save_name()) {

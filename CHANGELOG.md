@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.5
+
+### Changed
+
+- Trellis now appears on its own in supported browser file dialogs. **Open**, **Save** and **Select folder** confirm the choice directly. Opening a file can start an upload immediately. Press **Esc** to cancel, or choose **Use Windows** (Alt+W) to work with the original dialog.
+- Windows still handles file restrictions, errors and overwrite prompts. If a dialog changes while you choose, Trellis returns control without confirming it.
+
+### Fixed
+
+- When a browser shows a download in its folder, Tsuta Win now covers the new Explorer window during the handoff to reduce flicker. It closes that window only after Trellis confirms the location and selection.
+
 ## 0.3.4
 
 ### New
