@@ -19,7 +19,7 @@ pub use watch::watch;
 use crate::explorer::{explorer, taskbar};
 use crate::windows::{Process, process_of};
 use crate::workspace::link::Identity;
-use probe::note;
+pub(crate) use probe::note;
 use std::io;
 use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;

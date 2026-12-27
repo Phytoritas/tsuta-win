@@ -21,7 +21,7 @@ static LOG: LazyLock<Option<File>> = LazyLock::new(|| {
         .ok()
 });
 
-pub(super) fn note(event: impl std::fmt::Display) {
+pub(crate) fn note(event: impl std::fmt::Display) {
     if let Some(mut file) = LOG.as_ref() {
         let millis = SystemTime::now()
             .duration_since(UNIX_EPOCH)
