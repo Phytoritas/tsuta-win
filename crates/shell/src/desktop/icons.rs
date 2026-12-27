@@ -106,7 +106,7 @@ fn arrangement() -> u32 {
     (FWF_AUTOARRANGE | FWF_SNAPTOGRID).0 as u32
 }
 
-fn name(view: &IFolderView2, index: i32) -> Option<String> {
+pub(super) fn name(view: &IFolderView2, index: i32) -> Option<String> {
     unsafe {
         let item: IShellItem = view.GetItem(index).ok()?;
         taken(item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING).ok()?)
