@@ -62,6 +62,7 @@ fn top(window: HWND) -> bool {
 }
 
 /// A folder can belong to another Explorer than the taskbar. Never keep the process open.
+#[derive(Clone, Copy)]
 pub(super) struct Owner {
     id: u32,
     born: u64,

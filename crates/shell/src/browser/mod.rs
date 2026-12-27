@@ -174,16 +174,24 @@ fn offer(
     let began = Instant::now();
     let process = browser(id, pid, registered)?;
     let born = process.started()?;
-    let dialog = loop {
-        // The initial foreground event can arrive before the shell view.
+    let (dialog, clip) = loop {
+        // A browser can change focus or finish decorating the window
+        // during creation. Allow the original window to settle, but never
+        // restart a chooser after it was actually offered.
         if key.strong_count() == 0
-            || !dialog::announced(id)
+            || process_of(id.handle()) != pid
             || began.elapsed() > Duration::from_secs(2)
         {
             return None;
         }
-        if let Some(dialog) = Dialog::read(id) {
-            break dialog;
+        if let Some(dialog) = Dialog::read(id)
+            && dialog.process == pid
+            && dialog.present()
+            && process.started()? == born
+            && began.elapsed() <= Duration::from_secs(2)
+            && let Some(clip) = Clip::new(id)
+        {
+            break (dialog, clip);
         }
         thread::sleep(Duration::from_millis(
             if began.elapsed().as_millis() < 250 {
@@ -194,15 +202,7 @@ fn offer(
         ));
     };
     let signal = key.upgrade()?.as_ref().clone();
-    if dialog.process != pid
-        || !dialog.present()
-        || process.started()? != born
-        || began.elapsed() > Duration::from_secs(2)
-    {
-        return None;
-    }
-    let clip = Clip::new(id)?;
-    if !dialog.present() || key.strong_count() == 0 {
+    if !dialog.present() || began.elapsed() > Duration::from_secs(2) {
         return None;
     }
     let decision = choose(program, &dialog, &signal)?;

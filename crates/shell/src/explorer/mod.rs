@@ -139,8 +139,11 @@ struct Pending {
 // Never hold up the shell pump on another program's window procedure. Even
 // if a shell extension stalls the COM lookup, give the original back. A
 // dropped sender (navigation, failure, disabled integration) restores it now.
-fn cover(id: WindowId, began: Instant) -> Option<Sender<()>> {
-    let until = began + Duration::from_secs(2);
+fn cover(id: WindowId, owner: Owner, began: Instant) -> Option<Sender<()>> {
+    // The first Explorer view can take several seconds to initialise.
+    // Never reveal it halfway through a still-valid transfer. This is the
+    // same absolute deadline as the last permitted acknowledgement.
+    let until = began + LIMIT;
     if Instant::now() >= until || lock(&EXPECTED).iter().any(|(_, end)| *end > began) {
         return None;
     }
@@ -149,7 +152,9 @@ fn cover(id: WindowId, began: Instant) -> Option<Sender<()>> {
         .name("folder handoff".into())
         .spawn(move || {
             let w = id.handle();
-            if Instant::now() >= until || Owner::of(w).is_none() {
+            // Check the exact process already verified by the opener. Do not
+            // repeat image, session and token queries on the first frame.
+            if Instant::now() >= until || !owner.still_owns(w) {
                 return;
             }
             let Some(clip) = Clip::new(id) else { return };
@@ -239,7 +244,7 @@ impl Explorer {
                 address: None,
                 view: New::at(began),
                 sent: None,
-                closing: cover(id, began),
+                closing: cover(id, owner, began),
             },
         );
         self.check(id, trellis);
