@@ -112,7 +112,8 @@ $env:TSUTA_TOOL_PREVIEWS = $folder
 $testsFound = @(& $Tests --list --format terse)
 foreach ($test in @(
     'notepad::tests::multi_gib_open', 'notepad::tests::preview', 'calculator::preview',
-    'player::preview', 'player::engine::inspect_sources', 'player::engine::silent_playback', 'notepad::printing::virtual_pdf'
+    'player::preview', 'player::engine::inspect_sources', 'player::engine::silent_playback', 'player::engine::video_playback',
+    'notepad::printing::virtual_pdf'
 )) {
     if (($test + ': test') -notin $testsFound) { throw "Missing test $test" }
 }
@@ -232,6 +233,6 @@ if ((Get-Command Get-Printer -ErrorAction Ignore) -and (Get-Printer -Name 'Micro
 } else {
     Write-Host 'Printing not tested. The hosted image lacks Microsoft Print to PDF.'
 }
-& $Tests --ignored --exact player::engine::silent_playback --nocapture
+& $Tests --ignored --exact player::engine::video_playback player::engine::silent_playback --test-threads=1 --nocapture
 if ($LASTEXITCODE) { throw 'Playback check failed. See the source, endpoint and renderer results above.' }
 Write-Host 'Frame, recovery and video playback checks passed. See PCM output results above.'
