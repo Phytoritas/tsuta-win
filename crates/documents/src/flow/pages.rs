@@ -15,11 +15,16 @@ pub struct Book {
     paper: bool,
 }
 impl Book {
+    #[cfg(feature = "formats")]
     pub fn open(
         blocks: Vec<Block>,
         section: Section,
         paper: bool,
     ) -> Result<Box<dyn Document>, Trouble> {
+        Ok(Box::new(Self::new(blocks, section, paper)?))
+    }
+
+    pub(crate) fn new(blocks: Vec<Block>, section: Section, paper: bool) -> Result<Self, Trouble> {
         if blocks.is_empty() {
             return Err(Trouble::Broken);
         }
@@ -33,7 +38,13 @@ impl Book {
             paper,
         };
         book.advance();
-        Ok(Box::new(book))
+        Ok(book)
+    }
+    pub(crate) fn page(&mut self, index: usize) -> Option<(&Page, (f32, f32))> {
+        while self.pages.len() <= index && !self.blocks.is_empty() {
+            self.advance()
+        }
+        Some((self.pages.get(index)?, *self.sizes.get(index)?))
     }
     fn advance(&mut self) {
         if self.pages.len() >= 5000 {
@@ -341,7 +352,7 @@ fn split(p: &mut Paragraph, mut count: usize) -> Paragraph {
     }
     tail
 }
-fn paragraph(page: &mut Page, p: &Paragraph, layout: Layout, r: Rect) {
+fn paragraph(page: &mut Page, p: &Paragraph, mut layout: Layout, r: Rect) {
     if let Some(fill) = p.fill {
         page.box_fill(Rect::new(r.x - 4., r.y, r.w + 8., r.h), fill)
     }
@@ -349,7 +360,9 @@ fn paragraph(page: &mut Page, p: &Paragraph, layout: Layout, r: Rect) {
         page.marks
             .push(Mark::Line(Rect::new(r.x - 7., r.y, 0., r.h), rule, 2.))
     }
-    page.words(&p.text());
+    let text = p.text();
+    layout.bytes = text.len();
+    page.words(&text);
     page.add_layout(r, layout, 0.);
 }
 impl Renderer {

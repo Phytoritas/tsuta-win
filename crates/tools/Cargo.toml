@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Windows tools in the look of Tsuta Trellis"
 
 [dependencies]
+trellis-documents = { path = "../documents", default-features = false, features = ["markdown"] }
 trellis-words = { path = "../words" }
 tsuta-index = { path = "../index" }
 tsuta-shell = { path = "../shell" }

@@ -4,11 +4,11 @@ mod archive;
 mod filter;
 pub use filter::available as has_filter;
 pub use filter::text as filter_text;
-#[cfg(feature = "formats")]
+#[cfg(feature = "markdown")]
 pub mod flow;
 #[cfg(feature = "formats")]
 mod hwp;
-#[cfg(feature = "formats")]
+#[cfg(feature = "markdown")]
 pub mod markup;
 mod pdf;
 #[cfg(feature = "formats")]

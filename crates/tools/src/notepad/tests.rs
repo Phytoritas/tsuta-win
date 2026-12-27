@@ -1,15 +1,28 @@
 use super::*;
 
 #[test]
+#[ignore = "one process per sample, isolated LOCALAPPDATA required"]
+fn blank_first_frame() {
+    let base = std::env::var_os("TSUTA_STARTUP_FIXTURE").unwrap();
+    assert_eq!(std::env::var_os("LOCALAPPDATA"), Some(base));
+    let start = std::time::Instant::now();
+    let mut tool = open(&[]).unwrap().unwrap();
+    let frame = crate::frame::snapshot(tool.as_mut(), 870, 620, 1., false).unwrap();
+    let elapsed = start.elapsed();
+    assert_eq!(frame.len(), 870 * 620 * 4);
+    println!("blank first frame {} us", elapsed.as_micros());
+}
+
+#[test]
 fn incomplete_print_commands_never_restore_or_print_an_unrelated_tab() {
     assert!(open(&[OsString::from("/P")]).is_err());
     assert!(open(&[OsString::from("/PT"), OsString::from("input.txt")]).is_err());
     assert!(open(&[OsString::from("/P"), OsString::from("invalid\0name")]).is_err());
 }
 
-struct Temp(PathBuf);
+pub(super) struct Temp(pub(super) PathBuf);
 impl Temp {
-    fn file(label: &str) -> Self {
+    pub(super) fn file(label: &str) -> Self {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tools-fixtures");
         std::fs::create_dir_all(&folder).unwrap();
         Self(folder.join(format!("{label}-{}.txt", std::process::id())))

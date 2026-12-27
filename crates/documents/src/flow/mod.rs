@@ -1,8 +1,12 @@
 //! A point-based display list shared by paginated text and fixed-layout slides.
+pub(crate) mod measures;
+#[cfg(feature = "formats")]
 pub(crate) mod odf;
+#[cfg(feature = "formats")]
 pub(crate) mod package;
 mod pages;
 mod paint;
+#[cfg(feature = "formats")]
 use package::Package;
 pub(crate) use pages::Book;
 pub(crate) use paint::{Layout, Renderer};
@@ -20,6 +24,7 @@ pub struct Font {
     pub color: u32,
     pub highlight: Option<u32>,
     pub script: i8,
+    pub href: Option<std::sync::Arc<str>>,
 }
 impl Default for Font {
     fn default() -> Self {
@@ -34,6 +39,7 @@ impl Default for Font {
             color: 0,
             highlight: None,
             script: 0,
+            href: None,
         }
     }
 }
@@ -110,12 +116,14 @@ impl Paragraph {
 }
 #[derive(Clone)]
 pub enum Source {
+    #[cfg(feature = "formats")]
     Part(Package, String),
     Bytes(Rc<[u8]>),
 }
 impl Source {
     pub fn bytes(&self) -> Option<Rc<[u8]>> {
         match self {
+            #[cfg(feature = "formats")]
             Source::Part(pkg, key) => Some(pkg.read(key, 48 << 20).ok()?.into()),
             Source::Bytes(data) => Some(data.clone()),
         }
@@ -272,5 +280,5 @@ impl Page {
         self.marks.push(Mark::Text(r, layout, skip));
     }
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "formats"))]
 pub(crate) mod tests;

@@ -9,7 +9,7 @@ use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify
 
 const WINLOGON: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
 const SHELL: &str = "Shell";
-const TEXT: &[&str] = &[".txt", ".log", ".md", ".ini", ".cfg", ".json", ".xml", ".csv"];
+const TEXT: &[&str] = &[".txt", ".md", ".markdown", ".log", ".ini", ".cfg", ".json", ".xml", ".csv"];
 const MEDIA: &[&str] = &[".mp3", ".flac", ".m4a", ".wav", ".wma", ".mp4", ".m4v", ".wmv", ".avi", ".mkv", ".mov", ".webm"];
 
 type Values = Vec<(String, String, Value)>;
@@ -47,9 +47,17 @@ fn handlers(values: &mut Values, installed: &Installed, tool: Tool, name: &str, 
     let classes = format!(r"Software\Classes\{prog}");
     let file = installed.folder.join("tsuta-tools.exe");
     let command = format!(r#""{}" {} "%1""#, file.display(), tool.name());
+    let icon = format!(r#""{}",-{}"#, file.display(), tool.icon_id());
     values.push((classes.clone(), "".into(), Value::text(name)));
+    values.push((format!(r"{classes}\DefaultIcon"), "".into(), Value::text(&icon)));
+    values.push((format!(r"{classes}\Application"), "ApplicationName".into(), Value::text(name)));
+    values.push((format!(r"{classes}\Application"), "ApplicationIcon".into(), Value::text(&icon)));
     values.push((format!(r"{classes}\shell\open\command"), "".into(), Value::text(&command)));
+    if tool == Tool::Notepad {
+        values.push((format!(r"{classes}\shell\open"), "MultiSelectModel".into(), Value::text("Document")));
+    }
     values.push((capabilities.clone(), "ApplicationName".into(), Value::text(name)));
+    values.push((capabilities.clone(), "ApplicationIcon".into(), Value::text(&icon)));
     values.push((capabilities.clone(), "ApplicationDescription".into(), Value::text(name)));
     for ext in extensions {
         values.push((format!(r"{capabilities}\FileAssociations"), (*ext).into(), Value::text(&prog)));
@@ -61,7 +69,7 @@ fn handlers(values: &mut Values, installed: &Installed, tool: Tool, name: &str, 
 fn registrations(machine: Option<&Installed>) -> Values {
     let mut values = Values::new();
     if let Some(installed) = machine {
-        handlers(&mut values, installed, Tool::Notepad, "Tsuta Notepad", TEXT);
+        handlers(&mut values, installed, Tool::Notepad, super::settings::NOTEPAD_NAME, TEXT);
         handlers(&mut values, installed, Tool::Player, "Tsuta Player", MEDIA);
         handlers(&mut values, installed, Tool::Registry, "Tsuta Registry Editor", &[".reg"]);
     }
@@ -116,4 +124,40 @@ pub(crate) fn update(shell: Option<bool>, machine: Option<&Installed>, refresh_h
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_handlers_advertise_only_enabled_tools_without_selecting_a_default() {
+        let mut installed = Installed { state: Default::default(), folder: r"C:\Program Files\츠타 도구".into() };
+        assert!(registrations(Some(&installed)).is_empty());
+        installed.state.set(Part::Tool(Tool::Notepad), true);
+        let values = registrations(Some(&installed));
+        let has = |path: &str, name: &str, value: Value| values.contains(&(path.to_owned(), name.to_owned(), value));
+        let prog = "Tsuta.Win.notepad";
+        for ext in crate::settings::NOTEPAD_EXTENSIONS {
+            assert!(has(r"Software\Tsuta Win\notepad\Capabilities\FileAssociations", ext, Value::text(prog)));
+            assert!(has(&format!(r"Software\Classes\{ext}\OpenWithProgids"), prog, Value::empty()));
+        }
+        assert!(has(
+            r"Software\RegisteredApplications",
+            "Tsuta Notepad",
+            Value::text(r"Software\Tsuta Win\notepad\Capabilities")
+        ));
+        assert!(has(
+            r"Software\Classes\Tsuta.Win.notepad\shell\open\command",
+            "",
+            Value::text(r#""C:\Program Files\츠타 도구\tsuta-tools.exe" notepad "%1""#)
+        ));
+        assert!(has(
+            r"Software\Classes\Tsuta.Win.notepad\DefaultIcon",
+            "",
+            Value::text(r#""C:\Program Files\츠타 도구\tsuta-tools.exe",-101"#)
+        ));
+        assert!(values.iter().all(|(path, _, _)| !path.contains("UserChoice")
+            && (!path.starts_with(r"Software\Classes\.") || path.ends_with(r"\OpenWithProgids"))));
+    }
 }
