@@ -48,11 +48,6 @@ fn main() -> ExitCode {
     {
         return ended(pid.parse().is_ok_and(|pid| desktop::watch(pid, &settings::home()).is_ok()));
     }
-    if let [command, pid] = given.as_slice()
-        && command == "--immersive-shell"
-    {
-        return ended(pid.parse().is_ok_and(|pid| desktop::immersive(pid).is_ok()));
-    }
     if has(SET_UP_FOLDER_ICONS) {
         return ended(value(SET_UP_FOLDER_ICONS).is_some_and(|user| set_up_folder_icons(user)));
     }

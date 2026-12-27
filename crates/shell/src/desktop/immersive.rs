@@ -1,43 +1,14 @@
-//! The per-user Shell setting doesn't run Shell Launcher's CustomShellHost.
-//! Keep the optional, version-dependent Windows immersive controller in its
-//! own process. A rejected Start or a crash here must not lose the desktop.
-use super::watch;
+//! The controller must run in the process which owns GetShellWindow. A
+//! private STA keeps its COM work and shell hooks off the desktop thread.
+use super::virtual_keys::VirtualKeys;
+use crate::pump::{Ear, Listener, Pump};
 use crate::windows::process_of;
-use std::ffi::c_void;
 use std::io;
-use std::os::windows::io::AsRawHandle;
-use std::process::{Child, Command};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
-use windows::Win32::System::Threading::{INFINITE, SetEvent, WaitForSingleObject};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
-
-pub(super) struct Services {
-    stop: watch::Event,
-    child: Child,
-}
-
-impl Services {
-    pub fn start() -> io::Result<Self> {
-        let pid = std::process::id();
-        let stop = watch::create(pid, "immersive-stop")?;
-        let child = Command::new(std::env::current_exe()?)
-            .arg("--immersive-shell")
-            .arg(pid.to_string())
-            .spawn()?;
-        Ok(Self { stop, child })
-    }
-}
-
-impl Drop for Services {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = SetEvent(*self.stop);
-            WaitForSingleObject(HANDLE(self.child.as_raw_handle()), 2000);
-        }
-    }
-}
 
 const BUILDER: GUID = GUID::from_u128(0xc71c41f1_ddad_42dc_a8fc_f5bfc61df957);
 const IMMERSIVE: GUID = GUID::from_u128(0xc2f03a33_21f5_47fa_b4bb_156362a2f239);
@@ -45,13 +16,13 @@ const SHELL_HOOKS: GUID = GUID::from_u128(0x4624bd39_5fc3_44a8_a809_163a836e9031
 
 #[interface("1c56b3e4-e6ea-4ced-8a74-73b72c6bd435")]
 unsafe trait IImmersiveShellBuilder: IUnknown {
-    fn controller(&self, result: *mut *mut c_void) -> HRESULT;
+    fn controller(&self, result: *mut Option<IImmersiveShellController>) -> HRESULT;
 }
 
-#[repr(C)]
-struct ControllerVtable {
-    base: IUnknown_Vtbl,
-    start: unsafe extern "system" fn(*mut c_void) -> HRESULT,
+#[interface("d6948331-eaf5-4365-86ac-d8d1d03b4600")]
+unsafe trait IImmersiveShellController: IUnknown {
+    fn start(&self) -> HRESULT;
+    fn stop(&self) -> HRESULT;
 }
 
 #[interface("914d9b3a-5e53-4e14-bbba-46062acb35a4")]
@@ -61,110 +32,164 @@ unsafe trait IImmersiveShellHookService: IUnknown {
     fn post(&self, w: WPARAM, l: LPARAM) -> HRESULT;
 }
 
-fn connect() -> Result<IUnknown> {
-    // The builder hands out an owned controller, not the published
-    // IServiceProvider. Only the first method after IUnknown is needed.
+/// Opaque integers, not pointers. One means success, zero no response.
+pub(super) fn report(name: PCWSTR, status: u32) {
+    let desktop = unsafe { GetShellWindow() };
+    if !desktop.is_invalid() && process_of(desktop) == std::process::id() {
+        let _ = unsafe { SetPropW(desktop, name, Some(HANDLE(status as usize as _))) };
+    }
+}
+
+pub(super) fn record<T>(name: PCWSTR, result: Result<T>) -> Result<T> {
+    report(name, result.as_ref().err().map_or(1, |e| e.code().0 as u32));
+    result
+}
+
+fn connect() -> Result<IImmersiveShellController> {
+    let desktop = unsafe { GetShellWindow() };
+    if !super::running() || process_of(desktop) != std::process::id() {
+        return Err(E_ACCESSDENIED.into());
+    }
     unsafe {
-        let builder: IImmersiveShellBuilder =
-            CoCreateInstance(&BUILDER, None, CLSCTX_INPROC_SERVER)?;
-        let mut ptr = std::ptr::null_mut();
-        builder.controller(&mut ptr).ok()?;
-        if ptr.is_null() {
-            return Err(E_POINTER.into());
-        }
-        let controller = IUnknown::from_raw(ptr);
-        let methods = ptr.cast::<*const ControllerVtable>().read_unaligned();
-        ((*methods).start)(ptr).ok()?;
+        let builder: IImmersiveShellBuilder = record(
+            w!("Tsuta.Win.Builder"),
+            CoCreateInstance(&BUILDER, None, CLSCTX_INPROC_SERVER),
+        )?;
+        let mut controller = None;
+        record(
+            w!("Tsuta.Win.Controller"),
+            builder.controller(&mut controller).ok(),
+        )?;
+        let controller = controller.ok_or(E_POINTER)?;
+        controller.start().ok()?;
         Ok(controller)
     }
 }
 
-fn hooks() -> Result<IImmersiveShellHookService> {
-    unsafe {
-        let shell: IServiceProvider = CoCreateInstance(&IMMERSIVE, None, CLSCTX_LOCAL_SERVER)?;
-        shell.QueryService(&SHELL_HOOKS)
+fn provider() -> Result<IServiceProvider> {
+    unsafe { CoCreateInstance(&IMMERSIVE, None, CLSCTX_LOCAL_SERVER) }
+}
+
+type GetWindow = unsafe extern "system" fn() -> HWND;
+type SetWindow = unsafe extern "system" fn(HWND) -> BOOL;
+
+/// Only claim the vacant task manager slot during a real shell session.
+/// The task manager program is unrelated to this shell hook destination.
+struct Taskman {
+    window: HWND,
+    get: GetWindow,
+    set: SetWindow,
+}
+
+impl Taskman {
+    fn claim(window: HWND) -> Result<Self> {
+        unsafe {
+            let user = GetModuleHandleW(w!("user32.dll"))?;
+            let get = GetProcAddress(user, s!("GetTaskmanWindow")).ok_or(E_NOTIMPL)?;
+            let set = GetProcAddress(user, s!("SetTaskmanWindow")).ok_or(E_NOTIMPL)?;
+            let get = std::mem::transmute::<unsafe extern "system" fn() -> isize, GetWindow>(get);
+            let set = std::mem::transmute::<unsafe extern "system" fn() -> isize, SetWindow>(set);
+            if !get().is_invalid() || !set(window).as_bool() || get() != window {
+                return Err(E_ACCESSDENIED.into());
+            }
+            Ok(Self { window, get, set })
+        }
     }
 }
 
-pub fn serve(pid: u32) -> io::Result<()> {
-    let parent = watch::parent(pid)?;
-    let stop = watch::open(pid, "immersive-stop")?;
-    let window = unsafe { GetShellWindow() };
-    if process_of(window) != pid || !super::running() {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    let _apartment = crate::system::clipboard::drag::Apartment::enter()?;
-    let controller = connect();
-    // Diagnostics on our own Progman. 1 means Start succeeded. Failure
-    // HRESULTs are opaque 32-bit values, not pointers.
-    let status = controller
-        .as_ref()
-        .err()
-        .map_or(1, |error| error.code().0 as u32);
-    unsafe {
-        let _ = SetPropW(
-            window,
-            w!("Tsuta.Win.Immersive"),
-            Some(HANDLE(status as usize as _)),
-        );
-    }
-    let _controller = controller?;
-    unsafe {
-        let relay = CreateWindowExW(
-            WS_EX_TOOLWINDOW,
-            w!("STATIC"),
-            None,
-            WS_POPUP,
-            0,
-            0,
-            0,
-            0,
-            None,
-            None,
-            None,
-            None,
-        )?;
-        let registered = RegisterShellHookWindow(relay).as_bool();
-        let message = RegisterWindowMessageW(w!("SHELLHOOK"));
-        let sink = registered.then(|| hooks().ok()).flatten();
-        let mut msg = MSG::default();
-        'serve: while MsgWaitForMultipleObjectsEx(
-            Some(&[parent.0, *stop]),
-            INFINITE,
-            QS_ALLINPUT,
-            MWMO_INPUTAVAILABLE,
-        ) == WAIT_EVENT(WAIT_OBJECT_0.0 + 2)
-        {
-            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                if msg.message == WM_QUIT {
-                    break 'serve;
-                }
-                if msg.hwnd == relay && message != 0 && msg.message == message {
-                    if let Some(sink) = &sink
-                        && matches!(
-                            msg.wParam.0 as u32 & !HSHELL_HIGHBIT,
-                            HSHELL_WINDOWCREATED
-                                | HSHELL_WINDOWDESTROYED
-                                | HSHELL_WINDOWACTIVATED
-                                | HSHELL_REDRAW
-                                | HSHELL_WINDOWREPLACED
-                                | HSHELL_WINDOWREPLACING
-                                | HSHELL_MONITORCHANGED
-                        )
-                    {
-                        let _ = sink.post(msg.wParam, msg.lParam);
-                    }
-                } else {
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
+impl Drop for Taskman {
+    fn drop(&mut self) {
+        unsafe {
+            if (self.get)() == self.window {
+                let _ = (self.set)(HWND::default());
             }
         }
-        if registered {
-            let _ = DeregisterShellHookWindow(relay);
-        }
-        let _ = DestroyWindow(relay);
-        let _ = RemovePropW(window, w!("Tsuta.Win.Immersive"));
     }
-    Ok(())
+}
+
+pub(super) struct Services {
+    window: HWND,
+    message: u32,
+    keys: Option<VirtualKeys>,
+    sink: Option<IImmersiveShellHookService>,
+    controller: IImmersiveShellController,
+    _taskman: Option<Taskman>,
+}
+
+impl Services {
+    pub fn start() -> io::Result<Pump<Self>> {
+        Pump::start("immersive shell", Ear::Broadcasts, Self::open, |e| {
+            report(w!("Tsuta.Win.Immersive"), e.code().0 as u32)
+        })
+    }
+
+    fn open(window: HWND) -> Result<Self> {
+        let taskman = record(w!("Tsuta.Win.Taskman"), Taskman::claim(window)).ok();
+        let message = unsafe { RegisterWindowMessageW(w!("SHELLHOOK")) };
+        let controller = connect()?;
+        let registered = unsafe { RegisterShellHookWindow(window).ok() };
+        let mut keys = None;
+        let mut sink = None;
+        if let Ok(provider) = record(w!("Tsuta.Win.Provider"), provider()) {
+            let hooks = registered.and_then(|_| unsafe { provider.QueryService(&SHELL_HOOKS) });
+            sink = record(w!("Tsuta.Win.Hooks"), hooks).ok();
+            keys = record(
+                w!("Tsuta.Win.DesktopManager"),
+                VirtualKeys::register(window, &provider),
+            )
+            .ok();
+        }
+        report(w!("Tsuta.Win.Immersive"), 1);
+        Ok(Self {
+            window,
+            message,
+            keys,
+            sink,
+            controller,
+            _taskman: taskman,
+        })
+    }
+}
+
+impl Listener for Services {
+    fn message(&mut self, _: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
+        if message == WM_HOTKEY {
+            return self.keys.as_ref()?.press(w, l);
+        }
+        if self.message == 0 || message != self.message {
+            return None;
+        }
+        // Forward only notifications carrying values, never borrowed addresses.
+        let code = w.0 as u32 & !HSHELL_HIGHBIT;
+        let sink = self.sink.as_ref()?;
+        if matches!(
+            code,
+            HSHELL_WINDOWCREATED
+                | HSHELL_WINDOWDESTROYED
+                | HSHELL_WINDOWACTIVATED
+                | HSHELL_REDRAW
+                | HSHELL_WINDOWREPLACED
+                | HSHELL_WINDOWREPLACING
+                | HSHELL_MONITORCHANGED
+                | HSHELL_ACTIVATESHELLWINDOW
+                | HSHELL_ENDTASK
+                | HSHELL_LANGUAGE
+        ) {
+            unsafe {
+                let _ = sink.post(w, l);
+            }
+        }
+        Some(LRESULT(0))
+    }
+}
+
+impl Drop for Services {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DeregisterShellHookWindow(self.window);
+            self.keys.take();
+            self.sink.take();
+            let _ = self.controller.stop();
+        }
+    }
 }

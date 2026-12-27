@@ -2047,6 +2047,9 @@ fn apply_switches(wishes: &[(tsuta_takeover::Part, bool)]) -> std::io::Result<()
 }
 
 fn shell_open(address: &HSTRING) -> bool {
+    if tsuta_shell::desktop::active() && address == "ms-settings:" {
+        return tsuta_shell::desktop::open_settings().is_ok();
+    }
     match tsuta_takeover::redirect(&address.to_os_string(), &[]) {
         Ok(true) => return true,
         Err(_) => return false,

@@ -4,10 +4,11 @@ mod icons;
 mod immersive;
 mod keys;
 mod monitor;
+mod virtual_keys;
 mod watch;
 pub(crate) use browser::current;
-pub use immersive::serve as immersive;
 pub(crate) use keys::open as open_tool;
+pub use keys::open_settings;
 pub use watch::watch;
 
 use crate::explorer::{explorer, taskbar};
@@ -25,13 +26,39 @@ use windows::Win32::Foundation::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{Owned, w};
+use windows::core::{Owned, PCWSTR, w};
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static ENDING: AtomicBool = AtomicBool::new(false);
 
 pub fn active() -> bool {
     ACTIVE.load(Ordering::Acquire)
+}
+
+/// Hosted diagnostics use only handles and status codes, never titles or typed text.
+pub(crate) fn trace(name: PCWSTR, value: u32) {
+    static PROBE: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("TSUTA_SHELL_PROBE").is_some());
+    if active() && *PROBE {
+        immersive::report(name, value);
+    }
+}
+
+#[doc(hidden)]
+pub fn switch_probe(
+    session: u32,
+    origin: Option<crate::WindowId>,
+    choice: Option<crate::WindowId>,
+) {
+    trace(w!("Tsuta.Win.AltSession"), session);
+    trace(
+        w!("Tsuta.Win.AltOrigin"),
+        origin.map_or(0, |id| id.0 as u32),
+    );
+    trace(
+        w!("Tsuta.Win.AltChoice"),
+        choice.map_or(0, |id| id.0 as u32),
+    );
 }
 
 /// Either the bar or Progman can receive WM_ENDSESSION first.
@@ -126,7 +153,7 @@ pub fn start_bar() -> io::Result<()> {
 
 pub struct Session {
     desktop: Option<thread::JoinHandle<()>>,
-    services: Option<immersive::Services>,
+    services: Option<crate::pump::Pump<immersive::Services>>,
     ready: Vec<Owned<HANDLE>>,
     stop: Arc<OwnedHandle>,
     guard: watch::Guard,
