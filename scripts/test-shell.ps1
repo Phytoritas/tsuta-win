@@ -200,15 +200,20 @@ public static class ShellProbe {
         int value;
         return SystemParametersInfoW(130,0,out value,0) ? value : -1;
     }
-    public static void Chord(byte modifier, byte key) {
+    public static void Chord(byte modifier, byte key, int hold = 120) {
         keybd_event(modifier,0,0,UIntPtr.Zero);
         System.Threading.Thread.Sleep(100);
         keybd_event(key,0,0,UIntPtr.Zero);
         keybd_event(key,0,2,UIntPtr.Zero);
-        System.Threading.Thread.Sleep(120);
+        System.Threading.Thread.Sleep(hold);
         keybd_event(modifier,0,2,UIntPtr.Zero);
     }
-    public static Task<bool> Switch() => Task.Run(() => { Chord(0x12,0x09); return true; });
+    public static Task<bool> Switch(bool explorer) => Task.Run(() => {
+        // Explorer initializes its XAML switcher on the first invocation.
+        // Let it receive Alt-up after opening. Keep Tsuta's quick chord.
+        Chord(0x12,0x09,explorer ? 650 : 120);
+        return true;
+    });
     public static void DesktopKey(byte key) {
         uint ext = key==0x25 || key==0x27 ? 1u : 0u;
         keybd_event(0x5b,0,1,UIntPtr.Zero);
@@ -520,7 +525,7 @@ function Test-Switch($Data, [string]$Name, $From, $To) {
             $move.session = [ShellProbe]::Value('AltSession')
             # Both target windows live on this STA. Keep it handling foreground
             # notifications while the keyboard chord is held on another thread.
-            [void](Receive-Probe ([ShellProbe]::Switch()))
+            [void](Receive-Probe ([ShellProbe]::Switch($Data.phase -eq 'before')))
             Wait-Probe { [ShellProbe]::GetForegroundWindow() -eq $To.Handle } 3
         } finally {
             $move.after = [ShellProbe]::GetForegroundWindow().ToInt64()
