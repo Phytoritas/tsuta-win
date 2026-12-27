@@ -110,8 +110,6 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupA
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#Name}"; ValueData: """{app}\{#Program}"""; Tasks: startup
 
 [Run]
-Filename: "{app}\{#Trellis}"; Parameters: "--tray --last-tabs"; Flags: nowait; Check: RestoreTrellis
-Filename: "{app}\{#Program}"; Parameters: "{code:BarOptions}"; Flags: nowait; Check: RestoreWin
 Filename: "{app}\{#Program}"; Parameters: "{code:BarOptions}"; Description: "{cm:LaunchProgram,{#Name}}"; Flags: nowait postinstall skipifsilent; Check: OfferWin
 
 [UninstallDelete]
@@ -148,18 +146,6 @@ end;
 function Installed(ProgramName: String): String;
 begin
   Result := ExpandConstant('{app}\') + ProgramName;
-end;
-
-function RestoreTrellis: Boolean;
-begin
-  Result := HadTrellis;
-end;
-
-function RestoreWin: Boolean;
-begin
-  { Return the live desktop even on an interactive upgrade. If refreshing the
-    protected programs failed, keep Explorer until the repair succeeds. }
-  Result := HadWin and not RefreshFailed and (WizardSilent or (Options = '--shell-live'));
 end;
 
 function OfferWin: Boolean;
@@ -310,13 +296,31 @@ begin
   end;
 end;
 
+procedure ResumeProgram(ProgramName, Argument: String);
+var
+  Code: Integer;
+begin
+  Log('Resuming ' + ProgramName + ' ' + Argument);
+  if not Exec(Installed(ProgramName), Argument, ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, Code) then
+    Log('Could not resume ' + ProgramName + ': ' + SysErrorMessage(Code));
+end;
+
 procedure CurStepChanged(Step: TSetupStep);
 begin
-  if (Step = ssPostInstall) and not Ask('{#Program}', '--refresh-components') then
+  if Step <> ssPostInstall then
+    Exit;
+  { Ordinary [Run] entries run before this step. Resume the live shell only
+    after the new protected programs and per-user handlers are in place. }
+  RefreshFailed := not Ask('{#Program}', '--refresh-components');
+  if HadTrellis then
+    ResumeProgram('{#Trellis}', '--tray --last-tabs');
+  if RefreshFailed then
   begin
-    RefreshFailed := True;
     SuppressibleMsgBox(CustomMessage('Refresh'), mbError, MB_OK, IDOK);
+    Exit;
   end;
+  if HadWin and (WizardSilent or (Options = '--shell-live')) then
+    ResumeProgram('{#Program}', Options);
 end;
 
 function GetCustomSetupExitCode: Integer;
