@@ -37,7 +37,7 @@ fn register() -> Option<HWND> {
         )
         .ok()?;
         if current().is_invalid() {
-            set(task);
+            let _ = set(task);
             if current() == task {
                 super::note("task window registered");
                 return Some(task);
