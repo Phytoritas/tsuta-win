@@ -22,6 +22,7 @@ $sid = $identity.User.Value
 $record = 'SOFTWARE\Tsuta Win\Components'
 $protected = Join-Path $env:ProgramFiles "Tsuta Win\Components\$sid"
 $task = "Tsuta Win - File tables - $sid"
+$pipe = "\\.\pipe\Tsuta.Win.FileTables.1.$sid"
 $policy = 'SOFTWARE\Policies\Microsoft\Windows\Windows Search'
 $service = 'SYSTEM\CurrentControlSet\Services\WSearch'
 $classes = 'SOFTWARE\Classes\Tsuta.Win.notepad\shell\open\command'
@@ -30,15 +31,57 @@ $default = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.txt\Use
 $ifeo = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options'
 $logon = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
 
+# No request is sent. Only the authenticated Rust client may ask for table data.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class TsutaReaderProbe {
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true, ExactSpelling=true)]
+    static extern bool WaitNamedPipeW(string name, uint wait);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true, ExactSpelling=true)]
+    static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security,
+                                              uint create, uint flags, IntPtr template);
+    public static int Listen(string name) {
+        return WaitNamedPipeW(name, 500) ? 0 : Marshal.GetLastWin32Error();
+    }
+    public static int Connect(string name) {
+        // Match crates/index/src/pipe.rs, including identification-only impersonation.
+        using (var file = CreateFileW(name, 0x120083, 0, IntPtr.Zero, 3, 0x110000, IntPtr.Zero))
+            return file.IsInvalid ? Marshal.GetLastWin32Error() : 0;
+    }
+}
+'@
+
 function Invoke-Checked([string] $File, [string[]] $Arguments, [switch] $ExpectFailure) {
     $start = [Diagnostics.ProcessStartInfo]::new($File)
     $start.UseShellExecute = $false
     foreach ($arg in $Arguments) { $start.ArgumentList.Add($arg) }
-    $job = [Diagnostics.Process]::Start($start)
-    if (!$job.WaitForExit(120000)) { throw "Timed out running $(Split-Path -Leaf $File)" }
-    if (($job.ExitCode -eq 0) -eq [bool]$ExpectFailure) {
-        throw "$(Split-Path -Leaf $File) returned $($job.ExitCode)"
+    $start.Environment['TSUTA_COMPONENT_LOG'] = '1'
+    $name = Split-Path -Leaf $File
+    $log = $null
+    if ($File -in $setup, $package, $uninstall) {
+        $log = Join-Path $env:RUNNER_TEMP ("$name-" + [guid]::NewGuid() + '.log')
+        $start.ArgumentList.Add("/LOG=$log")
     }
+    $beforeLogs = @(Get-ChildItem -LiteralPath $env:TEMP -File -Filter 'Setup Log *.txt' | ForEach-Object FullName)
+    Write-Host "Running $name $Arguments"
+    $job = [Diagnostics.Process]::Start($start)
+    try {
+        if (!$job.WaitForExit(120000)) { throw "Timed out running $name" }
+        Write-Host "$name returned $($job.ExitCode)"
+        if (($job.ExitCode -eq 0) -eq [bool]$ExpectFailure) { throw "$name returned $($job.ExitCode)" }
+    } catch {
+        # A nested component setup uses its own Inno-generated name in TEMP.
+        if ($log -and (Test-Path -LiteralPath $log)) { Get-Content -LiteralPath $log -Tail 120 | Out-Host }
+        foreach ($fileLog in Get-ChildItem -LiteralPath $env:TEMP -File -Filter 'Setup Log *.txt') {
+            if ($fileLog.FullName -notin $beforeLogs -and
+                (Select-String -LiteralPath $fileLog.FullName -SimpleMatch 'tsuta-components.exe' -Quiet)) {
+                Get-Content -LiteralPath $fileLog.FullName -Tail 100 | Out-Host
+            }
+        }
+        throw
+    } finally { $job.Dispose() }
 }
 
 function Get-Value([string] $Path, [string] $Name = '', [switch] $User) {
@@ -69,7 +112,60 @@ function Get-Untouched {
 }
 
 function Get-Reader {
-    Get-ScheduledTask -TaskName $task -ErrorAction Ignore
+    Get-ScheduledTask -TaskPath '\' -TaskName $task -ErrorAction Ignore
+}
+
+function Get-ReaderProcess {
+    Get-CimInstance Win32_Process -Filter "Name = 'tsuta-win.exe'" |
+        Where-Object { $_.ExecutablePath -like "$protected\*\tsuta-win.exe" -and $_.CommandLine -like "*--read-tables $sid" } |
+        Select-Object ProcessId, CommandLine
+}
+
+function Show-Reader([string] $Stage) {
+    $details = [ordered]@{ stage = $Stage; task = 'absent' }
+    try {
+        $reader = Get-Reader
+        if ($reader) {
+            $details.task = [string]$reader.State
+            $info = Get-ScheduledTaskInfo -InputObject $reader
+            $details.lastRun = $info.LastRunTime
+            $details.lastResult = '0x{0:X8}' -f $info.LastTaskResult
+        }
+        $details.processes = @(Get-ReaderProcess)
+        $details.search = Get-SearchState | ConvertFrom-Json
+        $details.package = Get-Value "$record\Packages" $sid
+        $details.machineRecord = $null -ne (Get-Value $record 'State')
+        $details.userRecord = $null -ne (Get-Value $record 'State' -User)
+    } catch { $details.error = $_.Exception.Message }
+    $details.WaitNamedPipeW = [TsutaReaderProbe]::Listen($pipe)
+    $details.CreateFileW = [TsutaReaderProbe]::Connect($pipe)
+    if ($details.CreateFileW -eq 0) {
+        # There is a single instance. Let the reader disconnect before the authenticated check.
+        $details.listeningAgain = [TsutaReaderProbe]::Listen($pipe)
+    }
+    Write-Host ($details | ConvertTo-Json -Depth 4 -Compress)
+}
+
+function Wait-Reader {
+    $until = [datetime]::UtcNow.AddSeconds(15)
+    do {
+        if ((Get-Reader).State -eq 'Running' -and [TsutaReaderProbe]::Listen($pipe) -eq 0) { return }
+        Start-Sleep -Milliseconds 200
+    } until ([datetime]::UtcNow -ge $until)
+    throw 'The scheduled reader did not enter the Running state and listen on its pipe.'
+}
+
+function Confirm-Removal {
+    if ((Get-SearchState) -ne $before -or (Get-Untouched) -cne $foreign -or (Get-Reader) -or
+        (Get-ReaderProcess) -or [TsutaReaderProbe]::Listen($pipe) -ne 2) { throw 'Settings or reader not restored.' }
+    if ((Test-Path -LiteralPath $protected) -or (Test-Path -LiteralPath $app) -or
+        (Test-Path -LiteralPath "HKLM:\$record") -or (Test-Path -LiteralPath "HKCU:\$record")) { throw 'Removal left components behind.' }
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($classes)
+    try {
+        if (!$key -or $key.GetValueKind('') -ne 'ExpandString' -or (Get-Value $classes -User) -cne $previous) {
+            throw 'Original value or registry type changed.'
+        }
+    } finally { if ($key) { $key.Dispose() } }
 }
 
 if ((Test-Path -LiteralPath $app) -or (Test-Path -LiteralPath $protected) -or (Get-Reader) -or
@@ -79,6 +175,8 @@ if ((Test-Path -LiteralPath $app) -or (Test-Path -LiteralPath $protected) -or (G
 }
 $before = Get-SearchState
 $foreign = Get-Untouched
+$indexFailure = $null
+$cleanup = $true
 try {
     Invoke-Checked $setup $quiet
     if ((Test-Path -LiteralPath $protected) -or (Get-Reader) -or (Get-SearchState) -ne $before -or
@@ -101,7 +199,8 @@ try {
     if (!$reader -or $reader.Actions.Count -ne 1 -or $reader.Actions[0].Arguments -cne "--read-tables $sid") { throw 'Wrong reader.' }
     $exe = $reader.Actions[0].Execute
     $dir = Split-Path $exe
-    if ((Split-Path $dir) -ine $protected -or (Split-Path -Leaf $dir) -notmatch '^[a-fA-F0-9]{64}$') { throw 'Unprotected reader path.' }
+    if ((Split-Path $dir) -ine $protected -or (Split-Path -Leaf $dir) -notmatch '^[a-fA-F0-9]{64}$' -or
+        $exe -ine (Join-Path $dir 'tsuta-win.exe')) { throw 'Unprotected reader path.' }
     foreach ($file in 'tsuta-win.exe', 'tsuta-tools.exe') {
         if ((Get-FileHash -LiteralPath (Join-Path $dir $file)).Hash -cne (Get-FileHash -LiteralPath (Join-Path $app $file)).Hash) {
             throw 'Installed program hash mismatch.'
@@ -109,12 +208,8 @@ try {
     }
     $line = '"' + (Join-Path $dir 'tsuta-tools.exe') + '" notepad "%1"'
     if ((Get-Value $classes -User) -cne $line) { throw 'Notepad registration is missing.' }
-    $until = [datetime]::UtcNow.AddSeconds(15)
-    do {
-        $live = (Get-Reader).State -eq 'Running'
-        if (!$live) { Start-Sleep -Milliseconds 200 }
-    } until ($live -or [datetime]::UtcNow -ge $until)
-    if (!$live) { throw 'Reader did not enter the Running state.' }
+    Wait-Reader
+    Show-Reader 'before index'
     $scheduler = New-Object -ComObject 'Schedule.Service'
     $scheduler.Connect()
     $access = $scheduler.GetFolder('\').GetTask($task).GetSecurityDescriptor(4)
@@ -129,6 +224,11 @@ try {
         try {
             pwsh -NoProfile -File crates/index/hosted.ps1
             if ($LASTEXITCODE -ne 0) { throw 'The index check failed.' }
+        } catch {
+            # Keep checking the independent switches and both removal paths. Fail the run below.
+            $indexFailure = $_
+            Write-Host "Index failed: $($_.Exception.Message)"
+            Show-Reader 'index failed'
         } finally { Pop-Location }
     }
     # Leave just file tables and Notepad. The shared service must be restored separately.
@@ -138,7 +238,7 @@ try {
         (Get-Reader).State -ne 'Running' -or (Get-Value $registered 'Tsuta Player' -User) -or
         (Get-Value $registered 'Tsuta Registry Editor' -User)) { throw 'Switches were not independent.' }
     Invoke-Checked $package ($quiet + @("/OWNER=$sid", '/PARTS=2046'))
-    Disable-ScheduledTask -TaskName $task | Out-Null
+    Disable-ScheduledTask -TaskPath '\' -TaskName $task | Out-Null
     Invoke-Checked $setup $quiet
     if ((Get-Value $classes -User) -cne $line -or !(Get-Reader).Settings.Enabled) { throw 'Update did not restore active choices.' }
     # Missing tooling must not block repair on the next update.
@@ -151,17 +251,47 @@ try {
         $held = Join-Path $dir 'tsuta-tools-held.exe'
         if (Test-Path -LiteralPath $held) { Remove-Item -LiteralPath $held }
     }
+    Wait-Reader
+    Show-Reader 'removing a running reader'
+    $cleanup = $false
     Invoke-Checked $uninstall $quiet
-    if ((Get-SearchState) -ne $before -or (Get-Untouched) -cne $foreign -or (Get-Reader)) { throw 'Settings not restored.' }
-    if ((Test-Path -LiteralPath $protected) -or (Test-Path -LiteralPath $app) -or
-        (Test-Path -LiteralPath "HKLM:\$record") -or (Test-Path -LiteralPath "HKCU:\$record")) { throw 'Removal left components behind.' }
-    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($classes)
-    try {
-        if (!$key -or $key.GetValueKind('') -ne 'ExpandString' -or (Get-Value $classes -User) -cne $previous) {
-            throw 'Original value or registry type changed.'
+    Confirm-Removal
+
+    # A damaged installation must be removable without a working task or pipe.
+    $cleanup = $true
+    Invoke-Checked $setup $quiet
+    Invoke-Checked $package ($quiet + @("/OWNER=$sid", '/PARTS=12'))
+    Invoke-Checked $win @('--refresh-components')
+    Wait-Reader
+    if ((Get-Reader).Actions[0].Execute -ine $exe -or (Get-Value $classes -User) -cne $line) {
+        throw 'Second install did not restore the test fixture.'
+    }
+    Stop-ScheduledTask -TaskPath '\' -TaskName $task
+    Disable-ScheduledTask -TaskPath '\' -TaskName $task | Out-Null
+    $until = [datetime]::UtcNow.AddSeconds(30)
+    while ((Get-ReaderProcess) -or [TsutaReaderProbe]::Listen($pipe) -ne 2) {
+        if ([datetime]::UtcNow -ge $until) { throw 'Cannot stop the fixture reader.' }
+        Start-Sleep -Milliseconds 100
+    }
+    if ((Get-Reader).State -ne 'Disabled') { throw 'Reader task was not disabled.' }
+    # Only the verified copy we installed on this disposable image.
+    if ((Get-FileHash -LiteralPath $exe).Hash -cne (Get-FileHash -LiteralPath $win).Hash) { throw 'Unexpected protected program.' }
+    Remove-Item -LiteralPath $exe
+    Show-Reader 'removing a disabled reader with a missing program'
+    $cleanup = $false
+    Invoke-Checked $uninstall $quiet
+    Confirm-Removal
+    Write-Output 'Checked untouched installation, search, registrations, upgrade, repair and removal with a running or damaged reader.'
+} catch {
+    Write-Host "Takeover check failed at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
+    Show-Reader 'takeover failed'
+    if ($cleanup -and (Test-Path -LiteralPath $uninstall)) {
+        try { Invoke-Checked $uninstall $quiet }
+        catch {
+            Write-Host "Cleanup failed separately: $($_.Exception.Message)"
+            Show-Reader 'cleanup failed'
         }
-    } finally { if ($key) { $key.Dispose() } }
-    Write-Output 'Checked untouched installation, protected reader, search, registrations, upgrade, repair and removal.'
-} finally {
-    if (Test-Path -LiteralPath $uninstall) { Invoke-Checked $uninstall $quiet }
+    }
+    throw
 }
+if ($indexFailure) { throw $indexFailure }

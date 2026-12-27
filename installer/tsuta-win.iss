@@ -214,7 +214,15 @@ begin
   Path := Installed(ProgramName);
   Result := not FileExists(Path);
   if not Result then
-    Result := Exec(Path, Argument, ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+  begin
+    Log('Requesting ' + ProgramName + ' ' + Argument);
+    Result := ExecAndLogOutput(Path, Argument, ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code, nil);
+    if Result then
+      Log(ProgramName + ' ' + Argument + ' returned ' + IntToStr(Code))
+    else
+      Log(ProgramName + ' failed to start: ' + SysErrorMessage(Code));
+    Result := Result and (Code = 0);
+  end;
 end;
 
 function CloseBoth: Boolean;
@@ -371,6 +379,7 @@ end;
 
 procedure StopRemoval(Message: String);
 begin
+  Log('Stopping removal: ' + Message);
   SuppressibleMsgBox(Message, mbError, MB_OK, IDOK);
   Abort;
 end;
@@ -412,6 +421,7 @@ begin
       StopRemoval(CustomMessage('CannotRestore'));
     if not CloseBoth then
       StopRemoval(CustomMessage('Busy'));
+    Log('Waiting for the installed programs to be released');
     if not ReadyToRemove then
       StopRemoval(CustomMessage('Busy'));
     if not Ask('{#Trellis}', '--forget') then

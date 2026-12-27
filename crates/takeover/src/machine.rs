@@ -118,7 +118,12 @@ pub(crate) fn setup(request: u16) -> io::Result<Option<Installed>> {
     if !package.is_file() {
         return Err(io::Error::new(io::ErrorKind::NotFound, "Tsuta Win components are missing"));
     }
-    let args = format!("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /OWNER={} /PARTS={request}", user()?);
+    let mut args = format!("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /OWNER={} /PARTS={request}", user()?);
+    // When troubleshooting an install, let Inno choose its own log file.
+    // Never forward a filename from the caller to an elevated process.
+    if std::env::var_os("TSUTA_COMPONENT_LOG").is_some_and(|value| value == "1") {
+        args.push_str(" /LOG");
+    }
     open(package.as_os_str(), args.as_ref(), package.parent(), true, true)?;
     let installed = installed()?;
     if installed.as_ref().map_or(request != 0, |i| i.state.bits != request || i.state.repair) || (request == 0 && remnants()?) {
@@ -171,7 +176,8 @@ pub(crate) fn apply(owner: &str, bits: u16) -> io::Result<()> {
     let had_reader = before & Part::FileTables.bit() != 0;
     let exe = std::env::current_exe()?;
     let wanted = reader.then_some(exe.as_path());
-    let task = reader::prepare(owner, wanted, had_reader)?;
+    let task =
+        reader::prepare(owner, wanted, had_reader).map_err(|e| io::Error::other(format!("Inspecting the file reader: {e}")))?;
     let had_search = before & Part::WindowsSearch.bit() != 0;
     let another = record.another_search_owner(owner);
     if search {
@@ -186,13 +192,13 @@ pub(crate) fn apply(owner: &str, bits: u16) -> io::Result<()> {
     if let Some(saved) = &record.search
         && (search || (had_search && !another))
     {
-        saved.set(search)?;
+        saved.set(search).map_err(|e| io::Error::other(format!("Changing Windows Search: {e}")))?;
         if !search {
             record.search = None;
         }
     }
     if let Some(task) = task {
-        task.set(owner, wanted)?;
+        task.set(owner, wanted).map_err(|e| io::Error::other(format!("Changing the file reader: {e}")))?;
     }
     if bits == 0 {
         record.accounts.remove(owner);

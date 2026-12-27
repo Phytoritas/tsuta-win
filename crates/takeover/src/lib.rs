@@ -164,7 +164,13 @@ pub fn serve() -> Option<ExitCode> {
         "--refresh-components" if args.next().is_none() => apply(&[], true),
         _ => return None,
     };
-    Some(if result.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+    Some(match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Windows components: {error}");
+            ExitCode::FAILURE
+        }
+    })
 }
 
 pub fn forget() -> io::Result<()> {
