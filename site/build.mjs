@@ -166,7 +166,7 @@ function features(list, language, root) {
     const { clip } = feature;
     const [width, height] = clip.startsWith("win-") ? [1600, 1000] : CLIPS[clip];
     return {
-      formats: null, listenHere: clip === "win-sound",
+      note: null, formats: null, listenHere: clip === "win-sound",
       ...feature, index, width, height, last: index === list.length - 1,
       poster: picture({
         name: (look) => "clips/" + clip + "-" + look + "-" + language,
@@ -179,58 +179,42 @@ function features(list, language, root) {
 
 // Data ---------------------------------------------------------------------
 
-function winSpeeds(data, words) {
-  const labels = words.speed.win;
-  const number = new Intl.NumberFormat(words.locale.replace("_", "-"), { maximumFractionDigits: 4 });
-  const time = new Intl.NumberFormat(words.locale.replace("_", "-"), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-  // A megabyte is 2^20 bytes, as Windows counts it.
-  const [percent, seconds] = words.lang === "ko" ? ["%", "초"] : [" %", " s"];
-  const units = { startMiB: " MB", afterScreensMiB: " MB", idleCpuPercent: percent, programBytes: " MB", firstIndexSeconds: seconds, firstIndexPeakMiB: " MB" };
-  const figures = Object.entries(units).filter(([key]) => data[key] != null).map(([key, unit]) => {
-    const value = key === "programBytes" ? Math.round(data[key] / 2 ** 20) : data[key];
-    return { label: labels.labels[key], value: number.format(value) + unit };
-  });
-  const panels = Object.entries(data.screens).filter(([, row]) => row.firstMs != null || row.againP95Ms != null);
-  const columns = ["firstMs", "againP95Ms"].filter((key) => panels.some(([, row]) => row[key] != null));
-  const times = panels.length ? {
-    headings: columns.map((key) => key === "firstMs" ? labels.first : labels.again),
-    rows: panels.map(([key, row]) => ({
-      name: labels.panels[key],
-      values: columns.map((k) => row[k] == null ? "" : time.format(row[k]) + " ms"),
-    })),
-  } : null;
-  return {
-    ...labels, times, results: figures.length ? { figures } : null,
-    method: data.method[words.lang] || (times ? labels.method : null),
-    tools: REPOSITORY + "/blob/main/crates/win/examples/bench_win.rs",
-    indexTools: REPOSITORY + "/blob/main/crates/index/examples/measure_index.rs",
-  };
-}
-
 function speeds(data, words) {
-  const longest = Math.max(...data.folders.flatMap((folder) => [folder.explorer, folder.trellis]));
-  const number = new Intl.NumberFormat(words.locale.replace("_", "-"));
-  const run = (kind, value) => ({
-    kind,
-    who: words.speed[kind],
-    value: number.format(value),
-    // The bars grow at one common pace, so the shorter time arrives first.
+  const labels = words.speed;
+  const locale = words.locale.replace("_", "-");
+  const number = new Intl.NumberFormat(locale);
+  const ms = new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1, roundingMode: "trunc" });
+  const launch = (row) => ({
+    name: labels.win.labels[row.case],
+    cells: [row.windowsMs, row.tsutaMs].map((value) => ({
+      value: ms.format(value),
+      shorter: value === Math.min(row.windowsMs, row.tsutaMs) && ms.format(row.windowsMs) !== ms.format(row.tsutaMs),
+    })),
+  });
+  const longest = Math.max(...data.tasks.flatMap((row) => [row.windowsMs, row.tsutaMs]));
+  const bar = (kind, value) => ({
+    kind, who: labels[kind], value: ms.format(value),
     share: round(value / longest * 100),
-    seconds: round((value / longest) * 1.8),
+    seconds: round(value / longest * 1.8),
   });
   return {
-    folders: data.folders.map((folder) => ({
-      path: escape(folder.path).replaceAll("\\", "\\<wbr>"),
-      entries: fill(words.ui.items, { n: number.format(folder.entries) }),
-      runs: [run("trellis", folder.trellis), run("explorer", folder.explorer)],
-    })),
-    figures: data.figures.map((figure) => ({ value: figure.value[words.lang], label: figure.label[words.lang] })),
-    machine: data.machine[words.lang],
     version: data.version,
     measured: day(data.date, words.locale),
-    win: winSpeeds(data.win, words),
-    method: data.method[words.lang],
-    tools: data.tools,
+    machine: data.machine[words.lang],
+    method: fill(labels.method, { runs: data.trials }),
+    tools: REPOSITORY + "/blob/main/scripts/benchmark.ps1",
+    launches: data.tools.map(launch),
+    files: fill(labels.files, { files: number.format(data.files), bytes: number.format(data.bytesPerFile) }),
+    shortcut: data.tasks.some((row) => row.case === "shortcut") ? labels.shortcut : null,
+    operations: data.tasks.map((row) => ({
+      name: labels.tasks[row.case],
+      runs: [bar("trellis", row.tsutaMs), bar("explorer", row.windowsMs)],
+    })),
+    find: data.find ? fill(labels.find, {
+      first: ms.format(data.find.firstMs),
+      repeats: data.find.repeats,
+      median: ms.format(data.find.repeatMs),
+    }) : null,
   };
 }
 

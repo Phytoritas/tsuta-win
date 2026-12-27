@@ -187,36 +187,38 @@
     ]
   },
   "speed": {
-    "title": "Windows 탐색기와 나란히 재 본 속도",
-    "text": "폴더를 연 순간부터 이름이 화면에 보일 때까지 걸린 시간입니다. 짧을수록 좋습니다.",
+    "title": "폴더 열기와 파일 작업",
+    "lead": "Win+E로 열 때, 같은 폴더를 열 때, 같은 파일로 작업할 때 걸린 시간을 쟀습니다. 막대가 짧을수록 시간이 덜 걸립니다.",
     "trellis": "Tsuta Trellis",
     "explorer": "Windows 탐색기",
     "win": {
-      "title": "Tsuta Win을 열 때와 쉴 때",
-      "lead": "Tsuta Win은 Direct2D와 Windows Composition으로 유리와 글자를 직접 그립니다. 창은 밀리초 단위로 열리고, 화면이 그대로면 아무것도 다시 그리지 않습니다.",
-      "method": "화면을 여는 명령부터 첫 화면을 Windows에 넘길 때까지 쟀습니다. 다시 열기는 측정값의 95%가 이 시간 안에 들어옵니다.",
-      "screen": "화면",
-      "first": "첫 열기",
-      "again": "다시 열기 (p95)",
-      "panels": {
-        "sheet": "가득 펼침",
-        "sound": "풍경 소리",
-        "find": "한 줄 찾기",
-        "tidy": "창 정리",
-        "resume": "작업 이어하기",
-        "drawer": "모음 서랍",
-        "moments": "그때그때"
-      },
+      "title": "Windows와 나란히 재 본 시간",
+      "lead": "도구를 실행한 뒤 내용이 나타나 120 ms 동안 유지된 첫 화면까지 쟀습니다. 더 짧은 시간을 굵게 표시했습니다.",
+      "screen": "도구",
+      "windows": "Windows",
+      "tsuta": "Tsuta",
       "labels": {
-        "startMiB": "시작 직후 메모리",
-        "afterScreensMiB": "모든 화면을 연 뒤 메모리",
-        "idleCpuPercent": "쉴 때 CPU 한 코어 사용률",
-        "programBytes": "Tsuta Win 실행 파일",
-        "firstIndexSeconds": "첫 파일 색인 시간",
-        "firstIndexPeakMiB": "첫 색인 중 최대 메모리"
-      },
-      "index": "파일 색인"
-    }
+        "notepad": "메모장",
+        "registry": "레지스트리 편집기",
+        "tasks": "작업 관리자",
+        "calculator": "계산기",
+        "events": "이벤트 뷰어",
+        "devices": "장치 관리자",
+        "disks": "디스크 관리",
+        "player": "미디어 플레이어"
+      }
+    },
+    "method": "같은 컴퓨터에서 양쪽 모두 {runs}번씩 측정을 마친 항목만 비교했습니다. 중앙값은 밀리초 단위로 소수점 첫째 자리까지만 남겼습니다.",
+    "files": "같은 폴더를 열 때는 그 안에 든 파일 하나의 이름이 보일 때까지 쟀습니다. 복사와 ZIP 작업에는 {bytes}바이트짜리 파일 {files}개를 쓰고 결과를 원본과 바이트 단위로 대조했습니다.",
+    "shortcut": "Win+E를 누른 뒤 첫 항목의 이름이 보일 때까지 쟀습니다. Windows 바탕 화면에서는 탐색기가, Tsuta Win 바탕 화면에서는 Trellis가 각자의 기본 위치를 열었습니다.",
+    "tasks": {
+      "folder": "같은 폴더 열기",
+      "shortcut": "Win+E로 열기",
+      "copy": "폴더 복사",
+      "zip": "ZIP으로 압축",
+      "unzip": "ZIP 압축 풀기"
+    },
+    "find": "색인이 준비된 뒤 Tsuta Win에서 처음 Win+S를 눌러 검색 결과가 보이기까지 {first} ms가 걸렸습니다. 같은 파일을 {repeats}번 더 찾았을 때 가운데 두 값 중 작은 쪽은 {median} ms였습니다."
   },
   "download": {
     "title": "Tsuta Win 내려받기",
@@ -282,7 +284,8 @@
       "clip": "win-find",
       "title": "파일 이름도 계산도 한 줄에",
       "text": "[[Alt+Space]]를 누르고 파일 이름의 일부나 앱 이름, 계산식을 입력하세요. ‘내용:화방’이라고 쓰면 텍스트 파일과 PDF, Office 문서 안에서 ‘화방’을 찾습니다. 시간과 할 일을 함께 적으면 일정에 넣을 수 있습니다.",
-      "alt": "한 줄 찾기에 입력한 글 아래로 결과가 나타나는 모습."
+      "alt": "한 줄 찾기에 입력한 글 아래로 결과가 나타나는 모습.",
+      "note": "모든 NTFS 드라이브에서 찾도록 설정하면 Tsuta Win이 백그라운드에서 색인을 만듭니다. 처음에는 몇 분이 걸릴 수 있고, 그동안 일부 파일은 검색 결과에 나타나지 않습니다."
     },
     {
       "clip": "win-walls",
@@ -323,8 +326,9 @@
     {
       "clip": "win-instead",
       "title": "Windows 대신",
-      "text": "잎을 오른쪽 버튼으로 눌러 ‘Windows 대신’을 여세요. 바탕화면과 작업 표시줄을 Tsuta Win에 맡기거나 NTFS 파일 테이블로 검색할 수 있습니다. Windows 검색을 끄면 이 PC의 모든 계정에 적용됩니다. 여기서 고른 도구는 Tsuta Win과 Trellis에서 열 때만 바뀝니다.",
-      "alt": "바탕화면과 작업 표시줄, NTFS 검색, 메모장, 작업 관리자 스위치를 켜고 확인 문구를 읽은 뒤 모두 끄는 모습."
+      "text": "잎을 오른쪽 버튼으로 눌러 ‘Windows 대신’을 여세요. 첫 스위치를 켜면 Tsuta Win이 바탕화면과 작업 표시줄을 맡습니다. 이때는 가상 데스크톱과 일부 Store 앱을 쓸 수 없습니다. [[Win+I]]를 누르거나 메뉴에서 Windows 설정을 고르면 탐색기로 전환할지 묻습니다. 동의하면 설정이 열리고, 마친 뒤 Tsuta Win으로 돌아올 수 있습니다. 소리나 마우스는 전환 없이 제어판에서 설정해도 됩니다.",
+      "alt": "첫 스위치 아래에 가상 데스크톱과 Store 앱에 관한 안내가 보입니다. 바탕화면과 작업 표시줄, NTFS 검색, 메모장, 작업 관리자를 켜고 확인 단계에서 모두 끕니다.",
+      "note": "NTFS 파일 테이블로 검색할 수 있습니다. Windows 검색을 끄면 이 PC의 모든 계정에 적용됩니다. 도구는 Tsuta Win과 Trellis에서 열 때만 바뀝니다."
     },
     {
       "clip": "win-tools",

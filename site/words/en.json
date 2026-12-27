@@ -187,36 +187,38 @@
     ]
   },
   "speed": {
-    "title": "Side by side with Windows Explorer",
-    "text": "The time from opening a folder until its names are on the screen. Shorter is better.",
+    "title": "Working with files",
+    "lead": "We timed Win+E, opening the same folder and working on the same files. Shorter bars mean less time.",
     "trellis": "Tsuta Trellis",
     "explorer": "Windows Explorer",
     "win": {
-      "title": "Tsuta Win in motion and at rest",
-      "lead": "Tsuta Win draws its glass and text with Direct2D and Windows Composition. Panels open in milliseconds and the bar rests between changes.",
-      "method": "The benchmark times each panel from the open command to the first frame handed to Windows. The 95th percentile covers 95 out of every 100 repeat openings.",
-      "screen": "Panel",
-      "first": "First opening",
-      "again": "Open again (p95)",
-      "panels": {
-        "sheet": "Full sheet",
-        "sound": "Scenery sounds",
-        "find": "Find in one line",
-        "tidy": "Tidy windows",
-        "resume": "Pick up work",
-        "drawer": "Drawer",
-        "moments": "Moments"
-      },
+      "title": "Tsuta and Windows side by side",
+      "lead": "We timed each tool from launch to the first screen with content that stayed steady for 120 ms. The shorter time is in bold.",
+      "screen": "Tool",
+      "windows": "Windows",
+      "tsuta": "Tsuta",
       "labels": {
-        "startMiB": "Memory after startup",
-        "afterScreensMiB": "Memory after all panels",
-        "idleCpuPercent": "Idle CPU, one core",
-        "programBytes": "Tsuta Win executable",
-        "firstIndexSeconds": "First file index",
-        "firstIndexPeakMiB": "Peak memory during indexing"
-      },
-      "index": "File index"
-    }
+        "notepad": "Notepad",
+        "registry": "Registry Editor",
+        "tasks": "Task Manager",
+        "calculator": "Calculator",
+        "events": "Event Viewer",
+        "devices": "Device Manager",
+        "disks": "Disk Management",
+        "player": "Media Player"
+      }
+    },
+    "method": "We show medians from {runs} trials per program on the same machine. We include only comparisons with all trials complete on both sides. Times are truncated to tenths of a millisecond.",
+    "files": "For the same-folder test we waited for the name of its only file. For copying and ZIP operations we used {files} files of {bytes} bytes each and checked every byte.",
+    "shortcut": "We timed Win+E until the first item name appeared, with Explorer on the Windows desktop and Trellis on the Tsuta Win desktop. Each opened its default location.",
+    "tasks": {
+      "folder": "Open the same folder",
+      "shortcut": "Open with Win+E",
+      "copy": "Copy a folder",
+      "zip": "Create a ZIP",
+      "unzip": "Extract a ZIP"
+    },
+    "find": "With the index ready, Tsuta Win took {first} ms from the first Win+S to a visible match. We searched for the same file {repeats} more times. The lower of the two middle times was {median} ms."
   },
   "download": {
     "title": "Download Tsuta Win",
@@ -282,7 +284,8 @@
       "clip": "win-find",
       "title": "A name, a sum, a date",
       "text": "Press [[Alt+Space]] to find a file by name, open an app or work out a sum. Type “text:truss” to find the word inside text files, PDFs and Office documents. Write a time and a few words to add an appointment.",
-      "alt": "A single search line with results underneath it."
+      "alt": "A single search line with results underneath it.",
+      "note": "To search all NTFS drives, Tsuta Win builds its first index in the background. This can take several minutes. Results are incomplete until it finishes."
     },
     {
       "clip": "win-walls",
@@ -323,8 +326,9 @@
     {
       "clip": "win-instead",
       "title": "In place of Windows",
-      "text": "Right-click the leaf and choose In place of Windows. Let Tsuta Win draw the desktop and taskbar, search NTFS file tables or turn off Windows Search for everyone on this PC. Choose which tools Tsuta Win and Trellis open. Other apps still open the Windows tools.",
-      "alt": "The desktop, NTFS search, Notepad and Task Manager switches turn on. The pane asks for confirmation, then all four switches turn off."
+      "text": "Right-click the leaf and choose In place of Windows. The first switch replaces the Explorer desktop and taskbar. While it’s on, virtual desktops and some Store apps won’t work. Press [[Win+I]] or choose Settings in the menu. Tsuta Win asks to switch to Explorer, opens Settings and offers a way back. You can use Control Panel for sound or mouse settings without switching.",
+      "alt": "The first switch warns about virtual desktops and Store apps. Desktop, NTFS search, Notepad and Task Manager turn on, then all four switches turn off at the confirmation step.",
+      "note": "Search NTFS file tables or turn off Windows Search for everyone on this PC. Tool choices apply only in Tsuta Win and Trellis."
     },
     {
       "clip": "win-tools",

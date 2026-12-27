@@ -26,7 +26,7 @@ Click the leaf to see your clipboard, notes, calendar and media controls at a gl
 
 Tsuta Trellis opens folders in connected columns and shows PDF, Office and HWP documents beside them. Save a desk, arrange windows or gather files into a drawer. Small prompts let you file downloads, follow transfers, read text on screen and undo a single action.
 
-Direct2D and Windows Composition keep the interface light. Panels open in milliseconds, and drawing rests between changes. [See the measurements](https://phytoritas.github.io/tsuta-win/#speed)
+Tsuta Win draws with Direct2D and Windows Composition and redraws only when something changes. [See the measurements](https://phytoritas.github.io/tsuta-win/#speed)
 
 Install everything for your account without administrator rights. On a new install, every switch that changes Windows is off. Your files and settings stay on your PC.
 
@@ -48,12 +48,12 @@ Install everything for your account without administrator rights. On a new insta
 | Switch windows | Hold <kbd>Alt</kbd> and press <kbd>Tab</kbd>. The windows stand together by app, with live previews and the monitor each one is on. |
 | Split the screen | While Tsuta Win replaces the taskbar, hover over the maximize button or drag a window to the top of the screen. Pick a space, then choose another window from the live previews. Drag a shared edge to resize both windows. Right-click the leaf to turn off **Split the screen with Tsuta Win**. |
 | Desktop menu | While Tsuta Win replaces the taskbar, right-click the desktop or an icon for a menu in the same theme. Sort icons, create files or change the wallpaper. Hold <kbd>Shift</kbd> as you right-click to open the Windows menu. Right-click the leaf to turn off **Use Tsuta Win for the desktop menu**. |
-| Find in one line | Press <kbd>Alt</kbd>+<kbd>Space</kbd> to search for a file, launch an app, open a page of Windows Settings, calculate a result or add an appointment. Type text: before a word to look inside documents. |
+| Find in one line | Press <kbd>Alt</kbd>+<kbd>Space</kbd> to search for a file, launch an app, open a page of Windows Settings, calculate a result or add an appointment. Type text: before a word to look inside documents. To search all NTFS drives, Tsuta Win builds its first index in the background. This can take several minutes. Results are incomplete until it finishes. |
 | App icons | Right-click an app on the bar for its recent files and its tasks. Drop a file on the icon to open it in that app. |
 | Pick up work | Save the current desk with a note and reopen its folders and windows later. An optional record helps you retrace the day. |
-| In place of Windows | Right-click the leaf and open **In place of Windows**. Let Tsuta Win draw the desktop and taskbar instead of Explorer, turn off Windows Search for everyone on this PC, search NTFS file tables or choose which tools Tsuta Win and Trellis open. To go back, choose **Turn all off**, then **Apply** and **Confirm**. |
+| In place of Windows | Right-click the leaf and open **In place of Windows**. The first switch lets Tsuta Win replace the Explorer desktop and taskbar. While it’s on, virtual desktops and some Store apps won’t work because they need a service that starts with Explorer. Other switches let you search NTFS file tables, turn off Windows Search for everyone on this PC or choose which tools Tsuta Win and Trellis open. |
 | Tools | Notepad, Task Manager, Registry Editor, Event Viewer, Device Manager, Disk Management, Calculator and Media Player in the look of Trellis. |
-| Tidy windows | Right-click the leaf to place windows in halves or columns, on one monitor or on all of them. Change the width of your main window or undo the layout. Switch virtual desktops in the same pane. |
+| Tidy windows | Right-click the leaf to place windows in halves or columns, on one monitor or on all of them. Change the width of your main window or undo the layout. With the Explorer desktop, you can also switch virtual desktops here. |
 | Quick settings | Click the network or Bluetooth icon to join Wi-Fi and connect devices, a VPN or a hotspot. Set the brightness of each monitor and the volume. |
 | Notifications | Click the bell to read your notifications by app, with a calendar of the month below. Choose a day to see its appointments. |
 | Volume | Turn the mouse wheel over the bar to make the whole PC louder or quieter. |
@@ -203,16 +203,35 @@ Tsuta Trellis is a glass file manager for Windows 11. Each folder opens in the n
 - **A color for every folder.** Give a local folder one of eight colors and restore its original icon at any time.
 - **Properties in Trellis.** Press <kbd>Alt</kbd>+<kbd>Enter</kbd> to check sizes and dates, rename an item or change read-only and hidden attributes. Choose **Windows properties** for security and sharing.
 
-## Side by side with Windows Explorer
+## Tsuta and Windows side by side
 
-The time from opening a folder until its names are on the screen. Shorter is better.
+27 December 2026 · Tsuta Win 0.3.0 · GitHub-hosted Windows Server 2025, 2 cores
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/speed-dark-en.webp">
-  <img src="assets/speed-light-en.webp" alt="Bars for five Windows folders. WinSxS with 25,942 items takes Tsuta Trellis 68 ms and Explorer 162 ms, System32 takes 15 and 135 ms, INF 12 and 25 ms, drivers 16 and 29 ms, Cursors 10 and 33 ms.">
-</picture>
+We show medians from 7 trials per program on the same machine. We include only comparisons with all trials complete on both sides. Times are truncated to tenths of a millisecond.
 
-Measured on 23 December 2026 with Tsuta Trellis 0.1.0. The bars are medians of fifteen alternating runs on a PC with an AMD Ryzen 9 7950X3D, 64 GB of memory, an NVMe SSD and Windows 11 26H2. The folders had been read before, and a few other programs ran in the background. For Explorer the time covers its file list only, and for Trellis it runs from the click to the drawn names. Your numbers will differ with the drive and the folder, and the [measuring tools](crates/app/examples) let you try your own.
+We timed each tool from launch to the first screen with content that stayed steady for 120 ms. The shorter time is in bold.
+
+| Tool | Windows | Tsuta |
+| --- | ---: | ---: |
+| Notepad | **128.3 ms** | 131.1 ms |
+| Registry Editor | **145.3 ms** | 148.6 ms |
+| Event Viewer | 734.4 ms | **149.4 ms** |
+| Device Manager | 336.2 ms | **147.8 ms** |
+| Disk Management | 288.2 ms | **209.5 ms** |
+
+We timed Win+E until the first item name appeared, with Explorer on the Windows desktop and Trellis on the Tsuta Win desktop. Each opened its default location. For the same-folder test we waited for the name of its only file. For copying and ZIP operations we used 512 files of 4,096 bytes each and checked every byte.
+
+| Task | Windows Explorer | Tsuta Trellis |
+| --- | ---: | ---: |
+| Open with Win+E | 855.6 ms | **82.5 ms** |
+| Open the same folder | 971.4 ms | **187.1 ms** |
+| Copy a folder | 935.5 ms | **87.1 ms** |
+| Create a ZIP | 150.4 ms | **28.8 ms** |
+| Extract a ZIP | 837.4 ms | **78.1 ms** |
+
+With the index ready, Tsuta Win took 148.6 ms from the first Win+S to a visible match. We searched for the same file 6 more times. The lower of the two middle times was 17.8 ms.
+
+[Measuring tools](scripts/benchmark.ps1)
 
 ## Download
 
@@ -239,6 +258,7 @@ Keep `tsuta-trellis.exe`, `tsuta-tools.exe` and the other files beside `tsuta-wi
 
 - **Taskbar.** Right-click the leaf. Turn off **Replace the Windows taskbar** to bring it back, or choose **Quit Tsuta Win**. The taskbar returns when Tsuta Win exits. Windows Explorer draws the desktop until you choose otherwise. **Start with Windows** is in the same menu. While the taskbar is replaced, the <kbd>Win</kbd> key opens At a glance, <kbd>Win</kbd>+<kbd>N</kbd> the notifications and <kbd>Win</kbd>+<kbd>A</kbd> the quick settings. <kbd>Alt</kbd>+<kbd>Tab</kbd> groups the windows by app. The same menu turns both off.
 - **In place of Windows.** Each switch in this pane starts off, and Windows asks an administrator where one is needed. To restore your previous settings, choose **Turn all off**, then **Apply** and **Confirm**. Removing Tsuta Win does the same. If you replace the Explorer desktop, hold <kbd>Shift</kbd> while you sign in to start Explorer for that session. When Tsuta Win ends unexpectedly twice within a minute, Explorer comes back by itself. The tools open from Tsuta Win and Trellis, and other programs keep opening those of Windows.
+- **Windows Settings.** Only while Tsuta Win replaces the desktop, <kbd>Win</kbd>+<kbd>I</kbd> and Settings links in Tsuta ask before switching to Explorer. Tsuta Win opens the page and offers to bring you back. For sound or mouse settings, you can open Control Panel without switching.
 - **Theme.** **Use this theme in Windows** in the same menu gives Explorer, Settings and title bars the colors of Tsuta Win. Apps that draw their own title bar keep their look. Your previous colors return when you turn it off or quit Tsuta Win.
 - **Folder icons.** Windows asks an administrator once when you choose a color. Each folder on the desktop gets a hidden `desktop.ini` file, and folders with a picture of their own keep it. The last choice in the wallpaper pane brings the original icons back. The color you chose stays after you quit Tsuta Win.
 - **Folders.** In Trellis, press <kbd>Ctrl</kbd>+<kbd>,</kbd> and go to **Startup and exit**. Turn off **Open folders in Trellis** and **Open Trellis with Win+E** separately. Trellis restores the previous settings for entries that still point to it.
@@ -375,7 +395,7 @@ Tsuta Win uses `%LOCALAPPDATA%\Tsuta Win` by default.
 | `clipboard\pinned.json`, `clipboard\*.png` | Pinned clips and their pictures |
 | `drawer.json`, `drawer\` | Items in Drawer and local copies of dropped content |
 | `desks\`, `days\` | Saved desks and the optional activity record |
-| `index.bin`, `index-tables.bin` | The local search index, of your folders or of all NTFS drives |
+| `index.bin`, `index-tables.bin` | The local search index for your folders or all NTFS drives. The first full index can take several minutes to build in the background. Until then, results are incomplete. |
 | `weather.json`, `download-folders.json` | Cached forecast and recent destinations |
 | `icons\`, `folder-icons.json`, `desktop-folders.json` | Pictures for the folder icons and the original values to restore |
 | `taskbar.json` | What to restore while the Windows taskbar is hidden |

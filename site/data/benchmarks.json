@@ -1,115 +1,70 @@
 {
-  "version": "0.1.0",
-  "date": "2026-12-23",
-  "folders": [
-    {
-      "path": "C:\\Windows\\WinSxS",
-      "entries": 25942,
-      "explorer": 162,
-      "trellis": 68
-    },
-    {
-      "path": "C:\\Windows\\System32",
-      "entries": 4927,
-      "explorer": 135,
-      "trellis": 15
-    },
-    {
-      "path": "C:\\Windows\\INF",
-      "entries": 1311,
-      "explorer": 25,
-      "trellis": 12
-    },
-    {
-      "path": "C:\\Windows\\System32\\drivers",
-      "entries": 482,
-      "explorer": 29,
-      "trellis": 16
-    },
-    {
-      "path": "C:\\Windows\\Cursors",
-      "entries": 206,
-      "explorer": 33,
-      "trellis": 10
-    }
-  ],
-  "figures": [
-    {
-      "value": {
-        "en": "0.1 s",
-        "ko": "0.1초"
-      },
-      "label": {
-        "en": "from start to a visible window",
-        "ko": "실행부터 창이 보일 때까지"
-      }
-    },
-    {
-      "value": {
-        "en": "60 MB",
-        "ko": "60 MB"
-      },
-      "label": {
-        "en": "of memory while waiting in the tray",
-        "ko": "트레이에서 기다릴 때 쓰는 메모리"
-      }
-    },
-    {
-      "value": {
-        "en": "0 %",
-        "ko": "0%"
-      },
-      "label": {
-        "en": "processor time while nothing happens",
-        "ko": "가만히 있을 때 쓰는 프로세서"
-      }
-    }
-  ],
   "machine": {
-    "en": "AMD Ryzen 9 7950X3D, 64 GB of DDR5 memory, NVMe SSD, Windows 11 26H2",
-    "ko": "AMD Ryzen 9 7950X3D, DDR5 메모리 64 GB, NVMe SSD, Windows 11 26H2"
+    "en": "GitHub-hosted Windows Server 2025, 2 cores",
+    "ko": "GitHub에서 제공한 Windows Server 2025, 코어 2개"
   },
-  "method": {
-    "en": "Median of fifteen alternating runs, with folders that had been read before and a few other programs in the background. For Explorer the time covers its file list only, for Trellis it runs from the click to the drawn names. Your numbers will differ with the drive and the folder.",
-    "ko": "한 번 읽은 적이 있는 폴더를 번갈아 열다섯 번씩 재서 가운데 값을 골랐습니다. 다른 프로그램 몇 개가 함께 돌고 있었습니다. 탐색기는 파일 목록만, Trellis는 클릭부터 이름을 그릴 때까지의 시간입니다. 드라이브와 폴더에 따라 달라집니다."
-  },
-  "tools": "https://github.com/Phytoritas/tsuta-win/tree/main/crates/app/examples",
-  "win": {
-    "screens": {
-      "sheet": {
-        "firstMs": 13.1,
-        "againP95Ms": 5.3
-      },
-      "sound": {
-        "firstMs": 12.0,
-        "againP95Ms": 4.9
-      },
-      "tidy": {
-        "firstMs": 17.3,
-        "againP95Ms": 8.6
-      },
-      "resume": {
-        "firstMs": 15.3,
-        "againP95Ms": 7.7
-      },
-      "drawer": {
-        "firstMs": 12.4,
-        "againP95Ms": 4.7
-      },
-      "moments": {
-        "firstMs": 8.0,
-        "againP95Ms": 4.7
-      }
+  "version": "0.3.0",
+  "date": "2026-12-27",
+  "trials": 7,
+  "files": 512,
+  "bytesPerFile": 4096,
+  "tools": [
+    {
+      "case": "notepad",
+      "windowsMs": 128.3487,
+      "tsutaMs": 131.1232
     },
-    "startMiB": 20.8,
-    "afterScreensMiB": 26.2,
-    "idleCpuPercent": 0.28,
-    "programBytes": 26348544,
-    "firstIndexSeconds": 139,
-    "firstIndexPeakMiB": 19.0,
-    "method": {
-      "en": "Middle of three runs of the release build on the same PC on December 26, 2026. Each panel was opened again ten times while other work kept about 55 to 65 % of the processor busy. The times run from the open command to the first frame handed to Windows, and 95 % of the repeat openings stay within the second column. The first index read 630,000 names in the background and took 85 to 259 seconds, depending on what else used the drive. Later starts open the saved index in 0.03 seconds.",
-      "ko": "2026년 12월 26일에 같은 PC에서 배포용 빌드로 세 번 재고 가운데 값을 적었습니다. 화면마다 열 번씩 다시 열었고, 그동안 다른 작업이 프로세서의 55~65%를 쓰고 있었습니다. 여는 명령부터 첫 화면을 Windows에 넘길 때까지의 시간이며, 다시 열기의 95%가 둘째 열의 시간 안에 들어옵니다. 첫 색인은 뒤에서 조용히 이름 63만 개를 읽는 시간이고, 드라이브를 함께 쓰는 작업에 따라 85초에서 259초까지 걸렸습니다. 다음부터는 저장한 색인을 0.03초 만에 엽니다."
+    {
+      "case": "registry",
+      "windowsMs": 145.3387,
+      "tsutaMs": 148.6569
+    },
+    {
+      "case": "events",
+      "windowsMs": 734.4411,
+      "tsutaMs": 149.4051
+    },
+    {
+      "case": "devices",
+      "windowsMs": 336.259,
+      "tsutaMs": 147.8444
+    },
+    {
+      "case": "disks",
+      "windowsMs": 288.2728,
+      "tsutaMs": 209.5183
     }
+  ],
+  "tasks": [
+    {
+      "case": "shortcut",
+      "windowsMs": 855.6766,
+      "tsutaMs": 82.5472
+    },
+    {
+      "case": "folder",
+      "windowsMs": 971.4369,
+      "tsutaMs": 187.1107
+    },
+    {
+      "case": "copy",
+      "windowsMs": 935.5826000000001,
+      "tsutaMs": 87.1494
+    },
+    {
+      "case": "zip",
+      "windowsMs": 150.47740000000002,
+      "tsutaMs": 28.8092
+    },
+    {
+      "case": "unzip",
+      "windowsMs": 837.4062,
+      "tsutaMs": 78.1612
+    }
+  ],
+  "find": {
+    "firstMs": 148.6532,
+    "repeats": 6,
+    "repeatMs": 17.8407
   }
 }

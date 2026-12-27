@@ -121,52 +121,47 @@
       <h2>{{speed.win.title}}</h2>
       <p class="lead">{{speed.win.lead}}</p>
     </header>
-    {{#speed.win.times}}
     <table>
-      <thead><tr><th scope="col">{{speed.win.screen}}</th>{{#headings}}<th scope="col">{{.}}</th>{{/headings}}</tr></thead>
+      <thead><tr><th scope="col">{{speed.win.screen}}</th><th scope="col">{{speed.win.windows}}</th><th scope="col">{{speed.win.tsuta}}</th></tr></thead>
       <tbody>
-        {{#rows}}<tr><th scope="row">{{name}}</th>{{#values}}<td>{{.}}</td>{{/values}}</tr>{{/rows}}
+        {{#speed.launches}}
+        <tr>
+          <th scope="row">{{name}}</th>
+          {{#cells}}<td>{{#shorter}}<strong>{{value}} ms</strong>{{/shorter}}{{^shorter}}{{value}} ms{{/shorter}}</td>{{/cells}}
+        </tr>
+        {{/speed.launches}}
       </tbody>
     </table>
-    {{/speed.win.times}}
     <div class="method">
-      {{#speed.win.method}}<p>{{.}}</p>{{/speed.win.method}}
-      <p><a href="{{speed.win.tools}}">{{ui.tools}} · Tsuta Win</a><br><a href="{{speed.win.indexTools}}">{{ui.tools}} · {{speed.win.index}}</a></p>
+      <p>{{speed.measured}} · Tsuta Win {{speed.version}}</p>
+      <p>{{speed.machine}}</p>
+      <p>{{speed.method}}</p>
+      <p><a href="{{speed.tools}}">{{ui.tools}}</a></p>
     </div>
-    {{#speed.win.results}}
-    <ul class="figures">
-      {{#figures}}<li><b>{{value}}</b> <span>{{label}}</span></li>{{/figures}}
-    </ul>
-    {{/speed.win.results}}
   </div>
   <div class="comparison">
-  <div class="truss" aria-hidden="true"></div>
-  <div class="speed-in">
-    <header>
-      <h2>{{speed.title}}</h2>
-      <p class="lead">{{speed.text}}</p>
-    </header>
-    <div class="chart">
-      {{#speed.folders}}
-      <div class="folder">
-        <h3><code>{{{path}}}</code> <span>{{entries}}</span></h3>
-        {{#runs}}
-        <p class="run {{kind}}" style="--share:{{share}}%;--seconds:{{seconds}}s"><span class="who">{{who}}</span> <span class="track"><span class="line"></span><b>{{value}} ms</b></span></p>
-        {{/runs}}
+    <div class="truss" aria-hidden="true"></div>
+    <div class="speed-in">
+      <header>
+        <h2>{{speed.title}}</h2>
+        <p class="lead">{{speed.lead}}</p>
+      </header>
+      <div class="chart">
+        {{#speed.operations}}
+        <div class="folder">
+          <h3>{{name}}</h3>
+          {{#runs}}
+          <p class="run {{kind}}" style="--share:{{share}}%;--seconds:{{seconds}}s"><span class="who">{{who}}</span> <span class="track"><span class="line"></span><b>{{value}} ms</b></span></p>
+          {{/runs}}
+        </div>
+        {{/speed.operations}}
       </div>
-      {{/speed.folders}}
+      <div class="method">
+        {{#speed.shortcut}}<p>{{.}}</p>{{/speed.shortcut}}
+        <p>{{speed.files}}</p>
+        {{#speed.find}}<p>{{.}}</p>{{/speed.find}}
+      </div>
     </div>
-    <div class="method">
-      <p>{{speed.measured}} · Tsuta Trellis {{speed.version}}</p>
-      <p>{{speed.method}}</p>
-      <p>{{speed.machine}}</p>
-      <p><a href="{{speed.tools}}">{{ui.tools}} · Tsuta Trellis</a></p>
-    </div>
-    <ul class="figures">
-      {{#speed.figures}}<li><b>{{value}}</b> <span>{{label}}</span></li>
-      {{/speed.figures}}
-    </ul>
-  </div>
   </div>
 </section>
 
