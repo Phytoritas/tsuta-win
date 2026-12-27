@@ -1,11 +1,12 @@
 # Called only from test-shell.ps1 on the disposable hosted Windows desktop.
 if (!$Hosted -or $env:RUNNER_OS -ne 'Windows' -or $env:GITHUB_ACTIONS -ne 'true' -or
     $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted shell test required.' }
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing.Common
-Add-Type -TypeDefinition @'
+Add-Type -AssemblyName Accessibility, System.Drawing.Common
+Add-Type -ReferencedAssemblies ([Accessibility.IAccessible].Assembly.Location) -CompilerOptions '/nowarn:1701' -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
+using Accessibility;
 
 public static class DesktopPixels {
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int left,top,right,bottom; }
@@ -17,6 +18,11 @@ public static class DesktopPixels {
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
     [DllImport("user32.dll")] static extern void mouse_event(uint flags,int x,int y,uint data,UIntPtr info);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr window, int cmd);
+    [DllImport("user32.dll")] public static extern IntPtr GetTaskmanWindow();
+    [DllImport("shell32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)] public static extern void SHChangeNotify(int kind,uint flags,string first,IntPtr second);
+    [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr window, uint id, ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out IAccessible items);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window,out Rect bounds);
     [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(long point);
@@ -35,13 +41,37 @@ public static class DesktopPixels {
         return path.ToString();
     }
     public static void Change(string path) {
-        if (!SystemParametersInfoW(20,0,path,3)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        if (!SystemParametersInfoW(20,0,path,3)) throw new Exception("SETDESKWALLPAPER failed "+Marshal.GetLastWin32Error());
     }
     public static int Count(IntPtr list) {
         IntPtr count;
         if (SendMessageTimeoutW(list,0x1004,IntPtr.Zero,IntPtr.Zero,2,2000,out count)==IntPtr.Zero)
             throw new Exception("LVM_GETITEMCOUNT failed");
         return (int)count;
+    }
+    public class Icon {
+        public string Name;
+        public int Left, Top, Width, Height;
+        public override string ToString() => $"{Name} ({Left},{Top}) {Width}x{Height}";
+    }
+    public static Icon[] Items(IntPtr list) {
+        Guid id = typeof(IAccessible).GUID;
+        IAccessible items;
+        Marshal.ThrowExceptionForHR(AccessibleObjectFromWindow(list, 0xfffffffc, ref id, out items));
+        try {
+            int n = items.accChildCount;
+            var icons = new Icon[n];
+            for(int i=1; i<=n; ++i) {
+                var item = new Icon { Name = items.get_accName(i) };
+                items.accLocation(out item.Left,out item.Top,out item.Width,out item.Height,i);
+                icons[i-1] = item;
+            }
+            return icons;
+        } finally { Marshal.ReleaseComObject(items); }
+    }
+    public static string Position(IntPtr window) {
+        if(!GetWindowRect(window,out Rect rect)) return "missing";
+        return $"{rect.left},{rect.top} / {rect.right},{rect.bottom}";
     }
     public static bool Outside(IntPtr window) {
         Rect area;
@@ -70,11 +100,31 @@ function Get-IconList {
 }
 
 function Get-TestIcon([IntPtr]$List) {
-    $element = [System.Windows.Automation.AutomationElement]::FromHandle($List)
-    $match = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::NameProperty, $fixture.name)
-    $item = $element.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$match)
-    if ($item -and !$item.Current.BoundingRectangle.IsEmpty) { return $item.Current.BoundingRectangle }
+    foreach ($entry in [DesktopPixels]::Items($List)) {
+        if ($entry.Name -eq $fixture.name -and $entry.Width -gt 0 -and $entry.Height -gt 0) { return $entry }
+    }
+}
+
+function Hide-TestTerminal {
+    foreach ($app in [ShellProbe]::Windows()) {
+        if (!$app.visible -or $app.iconic -or $app.process -notin 'WindowsTerminal','conhost' -or
+            $app.cls -notin 'CASCADIA_HOSTING_WINDOW_CLASS','ConsoleWindowClass') { continue }
+        $window = [IntPtr]$app.hwnd
+        $process = Get-Process -Id $app.pid -ErrorAction Ignore
+        if (!$process -or $process.SessionId -ne $session -or [ShellProbe]::Owner($window) -ne $app.pid) { continue }
+        $fixture.terminals.Add($app)
+        [void][DesktopPixels]::ShowWindowAsync($window,0)
+        if (!(Wait-Probe { ![DesktopPixels]::IsWindowVisible($window) } 4)) { throw 'Runner terminal did not hide.' }
+    }
+}
+
+function Restore-TestTerminal {
+    foreach ($app in $fixture.terminals) {
+        $window = [IntPtr]$app.hwnd
+        if ([ShellProbe]::Owner($window) -eq $app.pid) {
+            [void][DesktopPixels]::ShowWindowAsync($window,4)
+        }
+    }
 }
 
 function New-Pattern([string]$Name, [string[]]$Colours) {
@@ -97,6 +147,7 @@ function New-PixelFixture {
     if (!(Test-Owner 'explorer')) { throw 'The baseline desktop is not Explorer.' }
     $bounds = [Windows.Forms.Screen]::PrimaryScreen.Bounds
     $script:fixture = @{
+        terminals = [Collections.Generic.List[object]]::new()
         name = 'Tsuta-pixels-' + [Guid]::NewGuid().ToString('N').Substring(0,6)
         width = $bounds.Width
         height = $bounds.Height
@@ -107,8 +158,15 @@ function New-PixelFixture {
         first = @('#3A86C9','#EAC776')
         second = @('#8646C9','#76C7AC')
     }
+    $homeDir = Join-Path $env:LOCALAPPDATA 'Tsuta Win'
+    [void][IO.Directory]::CreateDirectory($homeDir)
+    $settingsFile = Join-Path $homeDir 'settings.json'
+    if (Test-Path -LiteralPath $settingsFile) { throw 'Expected a fresh runner profile.' }
+    [IO.File]::WriteAllText($settingsFile,'{"welcomed":true}')
+    Hide-TestTerminal
     $fixture.folder = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) $fixture.name
     [void][IO.Directory]::CreateDirectory($fixture.folder)
+    [DesktopPixels]::SHChangeNotify(8,0x1005,$fixture.folder,[IntPtr]::Zero)
     $fixture.registry = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($fixture.key)
     $fixture.oldBin = $fixture.registry.GetValue($fixture.bin)
     $fixture.registry.SetValue($fixture.bin,0,[Microsoft.Win32.RegistryValueKind]::DWord)
@@ -121,13 +179,15 @@ function New-PixelFixture {
     $fixture.form.WindowState = 'Minimized'
     if (!(Wait-Probe { [DesktopPixels]::IsIconic($fixture.form.Handle) } 4)) { throw 'Test window did not minimize.' }
     $oldList = Get-IconList
-    if (!(Wait-Probe { $fixture.oldIcon = Get-TestIcon $oldList; $null -ne $fixture.oldIcon } 10)) {
-        throw 'Explorer did not show the test folder.'
-    }
+    $found = Wait-Probe { $fixture.oldIcon = Get-TestIcon $oldList; $null -ne $fixture.oldIcon } 10
+    $fixture.baseline = [DesktopPixels]::Items($oldList)
+    Write-Host "[Explorer] $($fixture.baseline -join ' | ')"
+    if (!$found) { throw "Explorer did not show the test folder $($fixture.name)." }
 }
 
 function Restore-PixelFixture {
     if (!$fixture) { return }
+    Restore-TestTerminal
     if ($fixture.form) { $fixture.form.Dispose() }
     if ($fixture.registry) {
         try {
@@ -283,6 +343,8 @@ function Test-DesktopPixels($Data) {
     $list = Get-IconList
     Test-Feature $Data 'wallpaper' { Test-Pattern 'picture' $fixture.first }
     Test-Feature $Data 'positions' {
+        $shown = [DesktopPixels]::Items($list)
+        Write-Host "[Tsuta] $($shown -join ' | ')"
         if (!$fixture.oldIcon) { throw 'No Explorer position available.' }
         if (!(Wait-Probe { $null -ne (Get-TestIcon $list) } 6)) { throw 'No desktop folder after takeover.' }
         Start-Sleep -Milliseconds 500
@@ -294,7 +356,7 @@ function Test-DesktopPixels($Data) {
     }
     Test-Feature $Data 'minimizedExisting' {
         $bits = [DesktopPixels]::Arrange()
-        Write-Host "[minimized] arrangement=$bits"
+        Write-Host "[minimized] arrangement=$bits task=$([DesktopPixels]::GetTaskmanWindow()) old=$([DesktopPixels]::Position($fixture.form.Handle))"
         ($bits -band 8) -ne 0 -and [DesktopPixels]::Outside($fixture.form.Handle)
     }
     Test-Feature $Data 'minimizedNew' {
@@ -302,6 +364,7 @@ function Test-DesktopPixels($Data) {
         [Windows.Forms.Application]::DoEvents()
         $fixture.form.WindowState = 'Minimized'
         $ok = Wait-Probe { [DesktopPixels]::Outside($fixture.form.Handle) } 4
+        Write-Host "[minimized] new=$([DesktopPixels]::Position($fixture.form.Handle))"
         $image = Get-DesktopPicture 'minimized'
         $image.Dispose()
         return $ok

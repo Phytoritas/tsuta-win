@@ -83,14 +83,116 @@ fn a_clipped_erase_restores_only_the_damaged_rows_and_margins() {
         assert!(frame.paint(dc));
         assert_eq!(GetPixel(dc, 6, 3), COLORREF(0x5b0102));
         let _ = PatBlt(dc, 0, 0, 10, 8, BLACKNESS);
+        let saved = SaveDC(dc);
         let _ = IntersectClipRect(dc, 5, 3, 10, 7);
         assert!(frame.paint(dc));
+        let _ = RestoreDC(dc, saved);
         assert_eq!(GetPixel(dc, 4, 3), COLORREF(0));
         assert_eq!(GetPixel(dc, 5, 3), COLORREF(0x5b0101));
         assert_eq!(GetPixel(dc, 8, 5), COLORREF(0x5b0304));
         assert_eq!(GetPixel(dc, 9, 3), frame.colour);
         assert_eq!(GetPixel(dc, 6, 6), frame.colour);
     });
+}
+
+#[test]
+#[ignore = "Uses an invisible native list and a memory DC only"]
+fn transparent_list_erases_its_parent_background() {
+    use windows::Win32::System::LibraryLoader::GetProcAddress;
+    use windows::Win32::UI::Controls::*;
+    let colour = COLORREF(0x1765b2);
+    CURRENT.replace(Frame {
+        colour,
+        pictures: vec![],
+        slide: 0,
+    });
+    unsafe {
+        InitCommonControlsEx(&INITCOMMONCONTROLSEX {
+            dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_LISTVIEW_CLASSES,
+        })
+        .ok()
+        .unwrap();
+        let parent = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            w!("STATIC"),
+            None,
+            WS_POPUP,
+            0,
+            0,
+            160,
+            120,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let list = CreateWindowExW(
+            WS_EX_TRANSPARENT,
+            WC_LISTVIEWW,
+            None,
+            WS_CHILD | WINDOW_STYLE(LVS_NOSCROLL | LVS_ICON),
+            0,
+            0,
+            160,
+            120,
+            Some(parent),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(!IsWindowVisible(parent).as_bool());
+        assert!(!IsWindowVisible(list).as_bool());
+        for (window, kind) in [(parent, 1), (list, 2)] {
+            SetWindowSubclass(window, Some(background), kind, 0)
+                .ok()
+                .unwrap();
+        }
+        let flags = LVS_EX_DOUBLEBUFFER | LVS_EX_TRANSPARENTBKGND | LVS_EX_TRANSPARENTSHADOWTEXT;
+        SendMessageW(list, LVM_SETBKCOLOR, None, Some(LPARAM(-1)));
+        SendMessageW(
+            list,
+            LVM_SETEXTENDEDLISTVIEWSTYLE,
+            Some(WPARAM(flags as usize)),
+            Some(LPARAM(flags as isize)),
+        );
+        let check = |window, message| {
+            render(160, 120, |dc, _| {
+                let _ = PatBlt(dc, 0, 0, 160, 120, BLACKNESS);
+                let _ = IntersectClipRect(dc, 15, 20, 90, 95);
+                SendMessageW(
+                    window,
+                    message,
+                    Some(WPARAM(dc.0 as usize)),
+                    Some(LPARAM((PRF_CLIENT | PRF_ERASEBKGND) as isize)),
+                );
+                assert_eq!(GetPixel(dc, 15, 20), colour);
+                assert_eq!(GetPixel(dc, 89, 94), colour);
+            });
+        };
+        check(parent, WM_PRINTCLIENT);
+        check(list, WM_ERASEBKGND);
+        // Only the version 6 control from the application manifest forwards
+        // WM_PRINTCLIENT to its parent. Cargo's unit test host uses version 5.
+        let module = HMODULE(GetClassLongPtrW(list, GCLP_HMODULE) as _);
+        let proc = GetProcAddress(module, windows::core::s!("DllGetVersion"));
+        let version = std::mem::transmute::<FARPROC, DLLGETVERSIONPROC>(proc).unwrap();
+        let mut info = DLLVERSIONINFO {
+            cbSize: size_of::<DLLVERSIONINFO>() as u32,
+            ..Default::default()
+        };
+        version(&mut info).ok().unwrap();
+        println!(
+            "Common controls {}.{}",
+            info.dwMajorVersion, info.dwMinorVersion
+        );
+        if info.dwMajorVersion >= 6 {
+            check(list, WM_PRINTCLIENT);
+        }
+        DestroyWindow(parent).unwrap();
+    }
 }
 
 #[test]

@@ -135,7 +135,6 @@ impl Layout {
                 ));
             }
         }
-        layout.imported = true;
         Ok(layout)
     }
 
@@ -274,7 +273,9 @@ impl Layout {
         }
         Ok(Self {
             slots,
-            imported: self.imported,
+            // A layout first saved after signing in without Explorer belongs
+            // to this desktop too. A later live switch must not replace it.
+            imported: true,
             size: icon_size(view),
             arrange: unsafe { view.GetCurrentFolderFlags() }
                 .ok()
@@ -286,6 +287,29 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_switch_preserves_legacy_positions_and_applies_the_new_work_area() {
+        let original = r#"{"slots":{"example":{"offset":[12,10],"monitor":"primary","dpi":96}}}"#;
+        let mut layout = serde_json::from_str::<Layout>(original).unwrap();
+        assert!(!layout.imported);
+        assert!(layout.size.is_none());
+        let screen = Monitor {
+            name: "primary".into(),
+            primary: true,
+            handle: 0,
+            dpi: 192,
+            area: Rect::new(0, 0, 3840, 2160),
+            work: Rect::new(0, 90, 3840, 2070),
+        };
+        let slot = layout.slots.get_mut("example").unwrap();
+        slot.origin = Some((0, 0));
+        let at = slot
+            .at(Rect::new(-3840, 0, 11520, 2160), &[screen])
+            .unwrap();
+        assert_eq!((at.x, at.y), (3864, 110));
+    }
+
     #[test]
     fn position_follows_a_monitor_even_from_negative_coordinates_and_never_sits_under_a_bar() {
         let area = Rect::new(-1920, 0, 3840, 1080);
