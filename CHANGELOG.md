@@ -5,9 +5,9 @@
 ### New
 
 - Right-click the leaf and open **In place of Windows** to choose which parts of Windows Tsuta Win takes over. Every switch starts off, Windows asks an administrator where it is needed, and **Turn all off** followed by **Apply** brings everything back. Removing Tsuta Win does the same.
-- Replace the Explorer desktop and taskbar. Tsuta Win then starts at sign-in in place of Explorer and draws the desktop with your icons on every monitor. Hold Shift while you sign in to start Explorer for that session. If Tsuta Win ends unexpectedly twice within a minute, Explorer comes back by itself.
+- Replace the Explorer desktop and taskbar. Tsuta Win then starts at sign-in in place of Explorer and draws the desktop with your icons on every monitor. Hold Shift while you sign in to start Explorer for that session. If Tsuta Win ends unexpectedly twice within a minute, Explorer comes back by itself. Virtual desktops and some Store apps need Explorer, so they do not work while this is on. For Windows Settings, Tsuta Win switches to Explorer and offers to come back.
 - Turn off Windows Search. The search of Tsuta Win keeps working.
-- Search NTFS file tables to find files on every NTFS drive of the PC. The folders of other accounts stay out of the results.
+- Search NTFS file tables to find files on every NTFS drive of the PC. The folders of other accounts stay out of the results. The first index is built in the background and can take several minutes on a large drive.
 - Type text: or 내용: before a word to find it inside text, PDF and Office files.
 - Eight tools share the look of Trellis, in light and dark, in English and Korean. Choose the ones that open from Tsuta Win and Trellis in place of those of Windows. Other programs keep opening the tools of Windows.
 - Notepad opens files of several gigabytes, keeps encodings and line ends, brings back unsaved tabs and replaces with regular expressions.
@@ -21,6 +21,7 @@
 
 - The search answers sooner, and a large index is built with less work.
 - Trellis shows the names of a large folder sooner and draws thumbnails with far fewer reads.
+- On a hosted Windows Server 2025 machine with 2 cores, median of 7 runs each. Win+E to the first visible name took 83 ms with Tsuta Win and 856 ms with Explorer. Copying 512 small files took 87 ms against 936 ms, unpacking them 78 ms against 837 ms.
 
 ## 0.2.2
 
