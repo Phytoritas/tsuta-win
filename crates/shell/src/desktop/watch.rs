@@ -1,7 +1,7 @@
 //! Arm the watchdog before asking the old desktop to leave. An exit code alone
 //! cannot distinguish a sign-out from Task Manager ending a shell process.
 use super::probe::{self, note};
-use crate::windows::Process;
+use crate::windows::{Process, process_of};
 use std::io;
 use std::path::Path;
 use std::process::Command;
@@ -124,6 +124,7 @@ pub fn watch(pid: u32, home: &Path) -> io::Result<()> {
         }
     }
     let mut first = None;
+    let mut stopped = pid;
     loop {
         // The desktop never hides an Explorer taskbar, so its watcher
         // is also responsible for returning the borrowed snap setting.
@@ -134,10 +135,24 @@ pub fn watch(pid: u32, home: &Path) -> io::Result<()> {
         } {
             return Ok(());
         }
-        // A user who started a different shell in the meantime keeps it.
-        if !unsafe { GetShellWindow() }.is_invalid() {
-            note("another desktop is already present");
-            return Ok(());
+        // A dead process can signal before its final window is unregistered.
+        // Never confuse that HWND with a replacement desktop. If Windows or
+        // the user has already started a different shell, leave it alone.
+        let since_exit = Instant::now();
+        loop {
+            let shell = unsafe { GetShellWindow() };
+            if shell.is_invalid() {
+                break;
+            }
+            let owner = process_of(shell);
+            if owner != 0 && owner != stopped {
+                note(format_args!("desktop already owned by {owner}"));
+                return Ok(());
+            }
+            if since_exit.elapsed() >= Duration::from_secs(1) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
         // If a stalled extension or taskbar delayed a requested exit, try
         // Explorer now that all windows of the old process are gone.
@@ -162,7 +177,8 @@ pub fn watch(pid: u32, home: &Path) -> io::Result<()> {
         else {
             return super::restore();
         };
-        note(format_args!("started recovered shell {}", child.id()));
+        stopped = child.id();
+        note(format_args!("started recovered shell {stopped}"));
         let status = child.wait()?;
         note(format_args!("recovered shell exited {:?}", status.code()));
         if status.code() == Some(3) && first.is_some() {

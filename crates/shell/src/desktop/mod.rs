@@ -28,6 +28,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
+use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -120,6 +121,39 @@ fn wait_for(ready: impl Fn() -> bool) -> io::Result<()> {
     Ok(())
 }
 
+// Explorer publishes its taskbar before the XAML controls have finished
+// starting. An immediate exit during that work can tear down Taskbar.View
+// mid-initialization. Only sample a newly launched Explorer, never a normal
+// sign-in or an established desktop. Keep the old desktop usable throughout.
+fn settle_new_explorer(process: &Process) {
+    let Some((started, _, mut cpu)) = process.times() else {
+        return;
+    };
+    let now = unsafe { GetSystemTimeAsFileTime() };
+    let now = u64::from(now.dwHighDateTime) << 32 | u64::from(now.dwLowDateTime);
+    if now.saturating_sub(started) >= 10 * 10_000_000 {
+        return;
+    }
+    let begin = Instant::now();
+    let mut quiet = begin;
+    while begin.elapsed() < Duration::from_secs(3) && quiet.elapsed() < Duration::from_millis(400) {
+        if unsafe { WaitForSingleObject(process.0, 100) } != WAIT_TIMEOUT {
+            return;
+        }
+        let Some((_, _, used)) = process.times() else {
+            return;
+        };
+        if used != cpu {
+            cpu = used;
+            quiet = Instant::now();
+        }
+    }
+    note(format_args!(
+        "Explorer startup settled after {:?}",
+        begin.elapsed()
+    ));
+}
+
 fn give_room(partial: bool) -> io::Result<()> {
     let shell = unsafe { GetShellWindow() };
     if shell.is_invalid() && taskbar().is_none() {
@@ -137,11 +171,18 @@ fn give_room(partial: bool) -> io::Result<()> {
             pid,
         )?
     });
+    if !partial {
+        settle_new_explorer(&process);
+    }
+    // Recheck both HWNDs and their owners after any startup wait.
+    let current = unsafe { GetShellWindow() };
     if own.user.is_empty()
         || Identity::of(process.0)?.user != own.user
-        || (!shell.is_invalid() && pid != process_of(shell))
+        || (!current.is_invalid() && pid != process_of(current))
+        || pid != process_of(bar)
         || taskbar() != Some(bar)
-        || (partial && !unsafe { GetShellWindow() }.is_invalid())
+        || (partial && !current.is_invalid())
+        || unsafe { WaitForSingleObject(process.0, 0) } != WAIT_TIMEOUT
     {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
@@ -190,6 +231,15 @@ pub fn restore() -> io::Result<()> {
         return Ok(());
     }
     let path = explorer().ok_or(io::ErrorKind::NotFound)?;
+    // Windows can already be restarting Explorer after the old shell
+    // exits. A second invocation then opens an unwanted folder window.
+    let grace = Instant::now();
+    while unclaimed() && grace.elapsed() < Duration::from_millis(400) {
+        thread::sleep(Duration::from_millis(25));
+    }
+    if ENDING.load(Ordering::Acquire) || unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 } {
+        return Ok(());
+    }
     for retry in [false, true] {
         if unclaimed() {
             let child = Command::new(&path).spawn()?;
