@@ -272,6 +272,17 @@ impl Record {
 
 const RECORD: &str = "wallpaper.json";
 
+/// Seed the very first native frame before the desktop thread starts. Do not
+/// open the Windows wallpaper server or write the Explorer restoration record.
+pub fn prepare_desktop(home: &Path) {
+    let selected = fs::read(home.join(crate::settings::SETTINGS))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<crate::settings::Settings>(&bytes).ok())
+        .filter(|s| s.wallpaper)
+        .map(|s| assets::original(s.scenery.unwrap_or_default().scene));
+    tsuta_shell::desktop::set_scene(selected);
+}
+
 pub(super) fn pending(home: &Path) -> bool {
     home.join(RECORD).exists()
 }

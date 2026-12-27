@@ -57,6 +57,11 @@ pub fn exact(scene: Scene, width: u32, height: u32) -> Option<&'static [u8]> {
     ((width, height) == DRAWN).then(|| file(scene, false))
 }
 
+/// The shell can use the embedded full-size JPEG without exporting a file.
+pub(crate) fn original(scene: Scene) -> &'static [u8] {
+    file(scene, false)
+}
+
 /// The size of the pictures.
 const DRAWN: (u32, u32) = (3840, 2160);
 

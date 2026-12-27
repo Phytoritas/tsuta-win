@@ -1,6 +1,8 @@
 //! The window. It hands input to the state, shows the pictures and does what only a window can do.
 
 mod questions;
+#[cfg(test)]
+mod session;
 mod win;
 use crate::aloud;
 use crate::app::{App, Button, Command, Mods, Progress, Request, Target};
@@ -102,6 +104,8 @@ struct Window {
     first_show: Cell<Option<SHOW_WINDOW_CMD>>,
     /// The end has begun, so another start cannot hand its folder over any more.
     closing: Cell<bool>,
+    /// Windows asked about logoff. The writer already has the state from that moment.
+    session_noted: Cell<bool>,
 }
 
 struct State {
@@ -142,20 +146,11 @@ pub fn run(wish: Wish) -> Result<()> {
     if !is_first {
         engine.store.only_read(words().unresponsive);
     }
-    let mut settings = Settings::load(&mut engine.store);
-    let (placement, usual) = (settings.window, settings.beginning);
-    if wish.last_tabs {
-        settings.beginning = Beginning::Last;
-    }
-    let mut app = App::new(engine, settings, None, Instant::now());
-    app.settings.beginning = usual;
-    app.resident = is_first && !alone;
-    let hidden = wish.hidden && app.resident;
-    if !wish.selected.is_empty() {
-        app.select_files(wish.selected);
-    } else if let Some(place) = &wish.place {
-        app.open_at(place, wish.line);
-    }
+    let settings = Settings::load(&mut engine.store);
+    let placement = settings.window;
+    let resident = is_first && !alone;
+    let hidden = wish.hidden && resident;
+    let app = wish.start(engine, settings, resident);
     let area = first_area(USUAL, None);
     let opening = Opening { class: CLASS, style: WS_OVERLAPPEDWINDOW, owner: None, area, placement, hidden };
     live(app, opening, only, None).map(|_| ())
@@ -334,6 +329,7 @@ fn create(mut app: App, opening: Opening) -> Result<Rc<Window>> {
             taskbar_began: RegisterWindowMessageW(w!("TaskbarCreated")),
             first_show: Cell::new(None),
             closing: Cell::new(false),
+            session_noted: Cell::new(false),
         });
         SetWindowLongPtrW(handle, GWLP_USERDATA, Rc::as_ptr(&window) as isize);
         SetWindowPos(handle, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)?;
@@ -558,6 +554,30 @@ fn send_over(what: usize, text: &str) -> bool {
 }
 
 impl Wish {
+    fn start(self, engine: Engine, mut settings: Settings, resident: bool) -> App {
+        // A folder or Win+E can reach us before the login shortcut. Resume the same
+        // session in either order, without changing what an ordinary start opens.
+        let usual = settings.beginning;
+        let interrupted = resident && settings.tray && settings.resume_tabs;
+        if self.last_tabs || interrupted {
+            settings.beginning = Beginning::Last;
+        }
+        let mut app = App::new(engine, settings, None, Instant::now());
+        app.settings.beginning = usual;
+        app.resident = resident;
+        if !app.fresh && !interrupted && app.settings.tray {
+            app.tabs_changed();
+        }
+        if !self.selected.is_empty() {
+            app.select_files(self.selected);
+        } else if let Some(place) = &self.place {
+            app.open_at(place, self.line);
+        } else if self.new_tab && interrupted && !app.fresh {
+            app.run(Command::NewTab);
+        }
+        app
+    }
+
     /// As one text for the window that is there already. No path has a line break in it.
     fn write(&self) -> String {
         if !self.selected.is_empty() {
@@ -962,6 +982,11 @@ impl Window {
                 self.with(|state| state.app.close());
                 DONE
             }
+            WM_QUERYENDSESSION => {
+                // Start the asynchronous write while Windows still asks other applications.
+                self.session_noted.set(self.note());
+                Some(LRESULT(1))
+            }
             WM_ENDSESSION => {
                 if wparam.0 != 0 {
                     questions::cancel_all();
@@ -971,6 +996,7 @@ impl Window {
                         self.save();
                     }
                 }
+                self.session_noted.set(false);
                 DONE
             }
             WM_DESTROY => {
@@ -1572,9 +1598,9 @@ impl Window {
     }
 
     /// Keeps what the next start needs.
-    fn note(&self) {
-        if self.state.try_borrow().is_ok_and(|state| state.app.detached.is_some()) {
-            return;
+    fn note(&self) -> bool {
+        if !self.state.try_borrow().is_ok_and(|state| state.app.detached.is_none() && state.app.choosing.is_none()) {
+            return false;
         }
         let mut area = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
         // A window that waited in the tray since the start keeps the place it had the last time.
@@ -1587,13 +1613,19 @@ impl Window {
             if known {
                 app.settings.window = Some(Placement { left, top, right, bottom, maximized });
             }
-            app.keep();
-        });
+            app.keep_window(self.closing.get());
+        })
+        .is_some()
     }
 
     /// Returns false when something could not be written.
     fn save(&self) -> bool {
-        self.note();
+        let current = self.session_noted.take()
+            && !self.closing.get()
+            && self.state.try_borrow().is_ok_and(|state| state.app.save_due.is_none());
+        if !current {
+            self.note();
+        }
         if self.closing.get() {
             let _ = unsafe { ShowWindow(self.handle, SW_HIDE) };
         }

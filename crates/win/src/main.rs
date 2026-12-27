@@ -137,6 +137,7 @@ fn main() -> ExitCode {
     };
     let mut session = if desktop_mode {
         let quit = unsafe { BorrowedHandle::borrow_raw(only.quit.0) };
+        prepare_desktop(&home);
         match desktop::Session::start(&home, recovery, quit) {
             Ok(session) => Some(session),
             Err(error) => {

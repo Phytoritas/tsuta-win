@@ -114,6 +114,7 @@ pub fn restore(app: &mut App, tabs: Vec<TrellisTab>, active: usize) {
         }
     }
     app.tab = active.min(app.tabs.len() - 1);
+    app.tabs_changed();
     app.choice_changed(false);
     app.dirty = true;
 }

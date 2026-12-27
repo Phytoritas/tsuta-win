@@ -5,7 +5,7 @@ use crate::text::{taken, until_end};
 use crate::{Monitor, Rect, WindowId};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Imaging::*;
@@ -21,13 +21,39 @@ mod tests;
 
 pub(super) const LOADED: u32 = WM_APP + 105;
 pub(super) const CHANGED: u32 = WM_APP + 107;
+
+// Built-in images live in the executable. A change of scene is just a pointer
+// swap. The desktop worker decodes it once for each distinct panel size.
+#[derive(Clone, Copy)]
+struct Scene(&'static [u8]);
+
+impl PartialEq for Scene {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.0, other.0)
+    }
+}
+
+static SCENE: Mutex<Option<Scene>> = Mutex::new(None);
+
+/// Prime a sign-in desktop before it starts, or update the running one.
+/// None follows the Windows background without changing any of its settings.
+pub fn set_scene(jpeg: Option<&'static [u8]>) {
+    let mut current = crate::pump::lock(&SCENE);
+    let next = jpeg.map(Scene);
+    if *current != next {
+        *current = next;
+        drop(current);
+        super::wallpaper_changed();
+    }
+}
+
 thread_local! {
     static CURRENT: RefCell<Frame> = RefCell::new(Frame::plain());
 }
 
 pub(super) struct Loader {
     send: mpsc::Sender<(Rect, Vec<Monitor>)>,
-    receive: mpsc::Receiver<Frame>,
+    receive: mpsc::Receiver<(Option<Scene>, Frame)>,
 }
 
 impl Loader {
@@ -46,9 +72,14 @@ impl Loader {
                         request = latest;
                     }
                     let (area, screens) = request;
-                    let source = Source::read();
+                    let scene = *crate::pump::lock(&SCENE);
+                    let source = Source::for_desktop(scene);
                     let next = source.draw(area, &screens, previous.as_ref());
-                    if complete.send(next.clone()).is_err() {
+                    // Never replace the displayed picture with a stale completion.
+                    if *crate::pump::lock(&SCENE) != scene {
+                        continue;
+                    }
+                    if complete.send((scene, next.clone())).is_err() {
                         break;
                     }
                     previous = Some(next);
@@ -61,11 +92,20 @@ impl Loader {
     }
 
     pub fn load(&self, area: Rect, screens: &[Monitor]) {
+        // Reuse only an already displayed frame. A completion on its way to the
+        // desktop may still be discarded if the user changes scenes quickly.
+        let scene = *crate::pump::lock(&SCENE);
+        if CURRENT.with_borrow(|frame| unchanged(scene, frame, area, screens)) {
+            return;
+        }
         let _ = self.send.send((area, screens.to_vec()));
     }
 
     pub fn update(&self) -> Option<u32> {
-        let frame = self.receive.try_iter().last()?;
+        let (scene, frame) = self.receive.try_iter().last()?;
+        if scene != *crate::pump::lock(&SCENE) {
+            return None;
+        }
         let slide = frame.slide;
         CURRENT.replace(frame);
         Some(slide)
@@ -73,6 +113,7 @@ impl Loader {
 }
 
 struct Source {
+    scene: Option<Scene>,
     colour: COLORREF,
     position: DESKTOP_WALLPAPER_POSITION,
     paths: Vec<(Rect, String)>,
@@ -100,8 +141,23 @@ fn setting(name: PCWSTR) -> Option<String> {
 }
 
 impl Source {
+    fn for_desktop(scene: Option<Scene>) -> Self {
+        if let Some(scene) = scene {
+            return Self {
+                scene: Some(scene),
+                colour: COLORREF(unsafe { GetSysColor(COLOR_DESKTOP) }),
+                position: DWPOS_FILL,
+                paths: Vec::new(),
+                fallback: None,
+                slide: 0,
+            };
+        }
+        Self::read()
+    }
+
     fn read() -> Self {
         let mut source = Self {
+            scene: None,
             colour: COLORREF(unsafe { GetSysColor(COLOR_DESKTOP) }),
             position: match setting(w!("WallpaperStyle")).as_deref() {
                 Some("22") => DWPOS_SPAN,
@@ -189,11 +245,13 @@ impl Source {
                         .map(|dir| dir.join(format!("Transcoded_{index:03}"))),
                 )
                 .chain(cache.as_ref().map(|dir| dir.join("TranscodedWallpaper")));
-            for path in files {
-                let Ok(info) = path.metadata() else { continue };
+            let files = files.filter_map(|path| {
+                let info = path.metadata().ok()?;
+                Some(Input::File(path, info.modified().ok()))
+            });
+            for input in self.scene.map(Input::Scene).into_iter().chain(files) {
                 let key = Key {
-                    path,
-                    modified: info.modified().ok(),
+                    input,
                     target,
                     size: (panel.width(), panel.height()),
                     position: self.position,
@@ -221,9 +279,14 @@ impl Source {
 }
 
 #[derive(PartialEq)]
+enum Input {
+    File(PathBuf, Option<std::time::SystemTime>),
+    Scene(Scene),
+}
+
+#[derive(PartialEq)]
 struct Key {
-    path: PathBuf,
-    modified: Option<std::time::SystemTime>,
+    input: Input,
     target: Rect,
     size: (i32, i32),
     position: DESKTOP_WALLPAPER_POSITION,
@@ -263,13 +326,22 @@ struct Image {
 impl Image {
     fn open(factory: &IWICImagingFactory, key: Key) -> Result<Self> {
         unsafe {
-            let path = HSTRING::from(Path::new(&key.path));
-            let decoder = factory.CreateDecoderFromFilename(
-                &path,
-                None,
-                GENERIC_READ,
-                WICDecodeMetadataCacheOnDemand,
-            )?;
+            let decoder = match &key.input {
+                Input::File(path, _) => factory.CreateDecoderFromFilename(
+                    &HSTRING::from(Path::new(path)),
+                    None,
+                    GENERIC_READ,
+                    WICDecodeMetadataCacheOnDemand,
+                )?,
+                Input::Scene(scene) => {
+                    let stream = SHCreateMemStream(Some(scene.0)).ok_or(E_OUTOFMEMORY)?;
+                    factory.CreateDecoderFromStream(
+                        &stream,
+                        std::ptr::null(),
+                        WICDecodeMetadataCacheOnDemand,
+                    )?
+                }
+            };
             let mut source: IWICBitmapSource = decoder.GetFrame(0)?.cast()?;
             let (mut width, mut height) = (0, 0);
             source.GetSize(&mut width, &mut height)?;
@@ -387,6 +459,21 @@ struct Frame {
     colour: COLORREF,
     pictures: Vec<(Rect, Arc<Image>)>,
     slide: u32,
+}
+
+// A work-area change (for example reserving the top bar) doesn't change the
+// pixels behind it. Only successful full-size scene renders are reusable.
+fn unchanged(scene: Option<Scene>, frame: &Frame, span: Rect, screens: &[Monitor]) -> bool {
+    let Some(scene) = scene else { return false };
+    frame.pictures.len() == screens.len()
+        && frame
+            .pictures
+            .iter()
+            .zip(screens)
+            .all(|((area, image), screen)| {
+                image.key.input == Input::Scene(scene)
+                    && *area == screen.area.moved(-span.left, -span.top)
+            })
 }
 
 impl Frame {

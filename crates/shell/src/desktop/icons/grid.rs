@@ -132,6 +132,13 @@ pub(super) fn separate(area: Rect, step: POINT, fixed: &[POINT], targets: &mut [
         step,
         cells: HashMap::new(),
     };
+    let mut order: Vec<_> = targets
+        .iter_mut()
+        .filter(|v| v.is_some_and(|p| grid.contains(p)))
+        .collect();
+    if order.is_empty() {
+        return;
+    }
     let mut start = None;
     for &p in fixed {
         if grid.contains(p) {
@@ -139,10 +146,6 @@ pub(super) fn separate(area: Rect, step: POINT, fixed: &[POINT], targets: &mut [
             start.get_or_insert(p);
         }
     }
-    let mut order: Vec<_> = targets
-        .iter_mut()
-        .filter(|v| v.is_some_and(|p| grid.contains(p)))
-        .collect();
     order.sort_by_key(|point| point.map(|p| (p.x, p.y)));
     // Keep every healthy position before finding room for collisions.
     let mut displaced = Vec::new();

@@ -28,6 +28,48 @@ fn render(width: i32, height: i32, check: impl FnOnce(HDC, *mut u8)) {
 }
 
 #[test]
+fn native_scene_reuses_pixels_across_panels_but_not_scenes_or_resizes() {
+    let _com = crate::pump::Apartment::single();
+    let image = Picture {
+        width: 2,
+        height: 2,
+        pixels: [50, 130, 190, 255].repeat(4).into(),
+    };
+    let scene = Scene(image.to_png().unwrap().leak());
+    let source = Source::for_desktop(Some(scene));
+    let span = Rect::new(-160, 0, 480, 90);
+    let mut panels = [-160, 0, 160].map(|left| {
+        let area = Rect::new(left, 0, 160, 90);
+        Monitor {
+            area,
+            work: area,
+            name: left.to_string(),
+            handle: 0,
+            dpi: 192,
+            primary: left == 0,
+        }
+    });
+    let frame = source.draw(span, &panels, None);
+    assert_eq!(frame.pictures.len(), 3);
+    assert!(
+        frame
+            .pictures
+            .iter()
+            .all(|(_, p)| Arc::ptr_eq(p, &frame.pictures[0].1))
+    );
+    assert_eq!(frame.pictures[0].1.pixels[0..3], [50, 130, 190]);
+    panels[0].work.top += 38;
+    assert!(unchanged(Some(scene), &frame, span, &panels));
+    assert!(!unchanged(Some(Scene(b"another")), &frame, span, &panels));
+    assert!(!unchanged(None, &frame, span, &panels));
+    panels[2].area.right += 1;
+    assert!(!unchanged(Some(scene), &frame, span, &panels));
+    let updated = source.draw(span, &panels, Some(&frame));
+    assert!(Arc::ptr_eq(&updated.pictures[1].1, &frame.pictures[1].1));
+    assert!(!Arc::ptr_eq(&updated.pictures[2].1, &frame.pictures[2].1));
+}
+
+#[test]
 fn desktop_modes_place_the_picture_in_monitor_pixels() {
     let panel = Rect::new(0, 0, 400, 200);
     assert_eq!(
@@ -64,8 +106,7 @@ fn a_clipped_erase_restores_only_the_damaged_rows_and_margins() {
     }
     let image = Image {
         key: Key {
-            path: PathBuf::new(),
-            modified: None,
+            input: Input::File(PathBuf::new(), None),
             size: (10, 8),
             target: area,
             position: DWPOS_CENTER,
@@ -201,6 +242,72 @@ fn transparent_list_erases_its_parent_background() {
 }
 
 #[test]
+#[ignore = "Measure cached wallpaper refreshes on three 4K panels with the same image"]
+fn repeated_4k_scene_refresh() {
+    use std::hint::black_box;
+    use std::time::Instant;
+    let _com = crate::pump::Apartment::single();
+    let picture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../win/assets/alley.jpg");
+    let scene = Scene(std::fs::read(&picture).unwrap().leak());
+    let screens = [0, -3840, 3840].map(|left| {
+        let area = Rect::new(left, 0, 3840, 2160);
+        Monitor {
+            area,
+            work: area,
+            name: left.to_string(),
+            handle: 0,
+            dpi: 192,
+            primary: left == 0,
+        }
+    });
+    let span = Rect::new(-3840, 0, 11520, 2160);
+    // Give the file path a warm cache, even skipping the Windows settings query.
+    let source = Source {
+        scene: None,
+        fallback: Some(picture.display().to_string()),
+        ..Source::for_desktop(Some(scene))
+    };
+    let disk = source.draw(span, &screens, None);
+    let native = Source::for_desktop(Some(scene)).draw(span, &screens, None);
+    assert_eq!(disk.pictures.len(), 3);
+    assert_eq!(native.pictures.len(), 3);
+    for ((a, old), (b, new)) in disk.pictures.iter().zip(&native.pictures) {
+        assert_eq!(a, b);
+        assert!(old.pixels == new.pixels);
+        assert!(Arc::ptr_eq(new, &native.pictures[0].1));
+    }
+    let expected = Some(scene);
+    let prior = std::mem::replace(&mut *crate::pump::lock(&SCENE), expected);
+    let before = CURRENT.replace(native);
+    let (send, work) = mpsc::channel();
+    let (_, receive) = mpsc::channel();
+    let loader = Loader { send, receive };
+    let mut files = Vec::new();
+    let mut hits = Vec::new();
+    for _ in 0..11 {
+        let start = Instant::now();
+        for _ in 0..128 {
+            black_box(source.draw(black_box(span), black_box(&screens), Some(&disk)));
+        }
+        files.push(start.elapsed().as_nanos() / 128);
+        let start = Instant::now();
+        for _ in 0..16384 {
+            loader.load(black_box(span), black_box(&screens));
+        }
+        hits.push(start.elapsed().as_nanos() / 16384);
+    }
+    CURRENT.replace(before);
+    *crate::pump::lock(&SCENE) = prior;
+    assert!(work.try_recv().is_err());
+    files.sort_unstable();
+    hits.sort_unstable();
+    println!(
+        "Median per unchanged refresh (11 rounds, same pixels), cached file {} ns, native {} ns",
+        files[5], hits[5]
+    );
+}
+
+#[test]
 #[ignore = "Write a three-monitor WIC and GDI preview under target/desktop-preview"]
 fn three_4k_monitors() {
     let _com = crate::pump::Apartment::single();
@@ -219,6 +326,7 @@ fn three_4k_monitors() {
         }
     });
     let mut source = Source {
+        scene: None,
         colour: COLORREF(0xe3cc80),
         position: DWPOS_FILL,
         paths: Vec::new(),

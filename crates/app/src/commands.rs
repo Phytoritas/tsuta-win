@@ -66,6 +66,7 @@ impl App {
         keep_way_back(shown, folder);
         shown.from_drive = from_drive;
         shown.show(&self.engine.files, view, root, folder, self.now);
+        self.tabs_changed();
         self.show_end(pane);
     }
 
@@ -86,6 +87,7 @@ impl App {
         if shown.computer.is_none() {
             remember(shown);
             shown.show_computer(&self.engine.files, letter);
+            self.tabs_changed();
         }
         self.tab_mut().active = pane;
         self.engine.files.refresh_drives();
@@ -120,7 +122,8 @@ impl App {
             return;
         };
         let folder = from.path.join(&name);
-        if shown.folder() != Some(&folder) {
+        let changed = shown.folder() != Some(&folder);
+        if changed {
             self.visits[pane] += 1;
         }
         keep_way_back(shown, &folder);
@@ -128,6 +131,9 @@ impl App {
         if self.settings.tiles {
             shown.focus = column + 1;
             self.choice_changed(false);
+        }
+        if changed {
+            self.tabs_changed();
         }
         self.show_end(pane);
         self.dirty = true;
@@ -147,10 +153,12 @@ impl App {
         match folder {
             Some(row) => self.open_row(pane, column, row),
             None => {
-                if column + 1 < shown.columns.len() {
-                    self.visits[pane] += 1;
-                }
+                let changed = column + 1 < shown.columns.len();
                 shown.close_behind(&self.engine.files, column);
+                if changed {
+                    self.visits[pane] += 1;
+                    self.tabs_changed();
+                }
             }
         }
         self.tabs[self.tab].panes[pane].work_in(column);
@@ -208,6 +216,7 @@ impl App {
             }
         }
         self.tabs[self.tab].active = pane;
+        self.tabs_changed();
         self.show_end(pane);
         self.choice_changed(false);
     }
@@ -262,9 +271,13 @@ impl App {
             (None, None) => {}
         }
         self.visits[pane] += 1;
+        let changed = column + 2 < shown.columns.len();
         shown.close_behind(&self.engine.files, column + 1);
         if let Some(next) = shown.columns.get_mut(column + 1) {
             next.selection = Selection::default();
+        }
+        if changed {
+            self.tabs_changed();
         }
         self.show_column(pane, column);
         self.choice_changed(false);
@@ -297,6 +310,7 @@ impl App {
         if in_front {
             self.choice_changed(false);
         }
+        self.tabs_changed();
         self.dirty = true;
     }
 
@@ -307,6 +321,7 @@ impl App {
         self.leave_view();
         self.close_find();
         self.tab = tab;
+        self.tabs_changed();
         self.choice_changed(false);
         self.dirty = true;
     }
@@ -339,6 +354,7 @@ impl App {
             tab.panes.swap(0, 1);
             tab.active = 0;
         }
+        self.tabs_changed();
         self.choice_changed(false);
         self.dirty = true;
     }

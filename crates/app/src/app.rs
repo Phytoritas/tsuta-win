@@ -40,6 +40,7 @@ pub const BLINK: u64 = 530;
 const SURPRISE: Duration = Duration::from_millis(250);
 /// Work that began within this time is stopped and taken back without another word.
 pub const LATELY: Duration = Duration::from_secs(10);
+const SAVE_DELAY: Duration = Duration::from_millis(800);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Mods {
@@ -1073,10 +1074,28 @@ impl App {
 
     /// Keeps what the next start needs.
     pub fn keep(&mut self) {
-        if self.browser_mode().is_some() {
-            self.save_due = None;
-            return;
+        self.keep_window(false);
+    }
+
+    pub(crate) fn keep_window(&mut self, quitting: bool) {
+        if let Some(settings) = self.snapshot(quitting) {
+            self.settings.tabs.clone_from(&settings.tabs);
+            self.engine.store.write(settings::FILE, settings);
+            self.tags.keep(&self.engine.store);
         }
+    }
+
+    /// A timed checkpoint goes straight to the writer. It needs neither a second
+    /// copy of every path nor another copy of every tag.
+    fn snapshot(&mut self, quitting: bool) -> Option<Settings> {
+        self.save_due = None;
+        if self.choosing.is_some() || self.detached.is_some() {
+            return None;
+        }
+        self.settings.tabs.clear();
+        self.settings.tab = self.tab;
+        self.settings.resume_tabs = self.resident && self.settings.tray && !quitting;
+        let mut settings = self.settings.clone();
         let place = |pane: &Pane| {
             if pane.computer.is_some() {
                 return Some(OpenPane { computer: true, ..OpenPane::default() });
@@ -1088,19 +1107,24 @@ impl App {
                 from_drive: pane.from_drive,
             })
         };
-        let tabs = self
+        settings.tabs = self
             .tabs
             .iter()
-            .filter_map(|tab| Some(OpenTab { upper: place(&tab.panes[0])?, lower: place(&tab.panes[1]), split: tab.split }));
-        self.settings.tabs = tabs.collect();
-        self.settings.tab = self.tab;
-        self.save_due = None;
-        self.engine.store.write(settings::FILE, self.settings.clone());
-        self.tags.keep(&self.engine.store);
+            .filter_map(|tab| Some(OpenTab { upper: place(&tab.panes[0])?, lower: place(&tab.panes[1]), split: tab.split }))
+            .collect();
+        Some(settings)
+    }
+
+    /// Coalesce rapid navigation without postponing the checkpoint indefinitely.
+    pub(crate) fn tabs_changed(&mut self) {
+        if !self.resident || !(self.settings.tray || self.settings.beginning == Beginning::Last) {
+            return;
+        }
+        self.save_due.get_or_insert(self.now + SAVE_DELAY);
     }
 
     pub fn settings_changed(&mut self) {
-        self.save_due = Some(self.now + Duration::from_millis(800));
+        self.save_due = Some(self.now + SAVE_DELAY);
         self.dirty = true;
     }
 
@@ -1456,6 +1480,7 @@ impl App {
                 if vanished && index > 0 {
                     missing = choosing.then(|| column.path.clone());
                     shown.close_behind(&self.engine.files, index - 1);
+                    self.tabs_changed();
                 }
             }
         }
@@ -1728,6 +1753,7 @@ impl App {
             Ok(rest) => new.join(rest),
             Err(_) => path.to_owned(),
         };
+        let mut renamed = false;
         for pane in self.tabs.iter_mut().flat_map(|tab| &mut tab.panes) {
             let (Some(root), Some(folder)) = (pane.root().map(&moved), pane.folder().map(Path::to_owned)) else {
                 continue;
@@ -1736,7 +1762,11 @@ impl App {
                 let focus = pane.focus;
                 pane.show(&self.engine.files, view, &root, &moved(&folder), self.now);
                 pane.focus = focus.min(pane.columns.len().saturating_sub(1));
+                renamed = true;
             }
+        }
+        if renamed {
+            self.tabs_changed();
         }
         for favorite in &mut self.settings.favorites {
             if Path::new(&favorite.path).starts_with(old)
@@ -1871,8 +1901,10 @@ impl App {
         if due(self.find.as_ref().and_then(|find| find.due)) {
             self.start_find();
         }
-        if due(self.save_due) {
-            self.keep();
+        if due(self.save_due)
+            && let Some(settings) = self.snapshot(false)
+        {
+            self.engine.store.write(settings::FILE, settings);
         }
         if !self.postponed.is_empty() && self.may_go() {
             std::mem::take(&mut self.postponed).into_iter().for_each(|answer| self.looked_up(answer));

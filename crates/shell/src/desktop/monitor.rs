@@ -257,15 +257,16 @@ impl Desktop {
             return;
         }
         let displays = monitors();
-        self.wallpaper.load(area, &displays);
         if displays == self.monitors && area == self.area {
             if repaint_unchanged {
+                self.wallpaper.load(area, &displays);
                 self.repaint();
             }
             return;
         }
+        self.wallpaper.load(area, &displays);
         if !self.monitors.is_empty() {
-            self.layout = Layout::read(&self.file);
+            self.layout.reload(&self.file);
             self.restoring = true;
             unsafe {
                 SetTimer(Some(self.root.window), RESTORE, 250, None);
@@ -374,7 +375,7 @@ impl Desktop {
             SAVE => self.save(),
             VOLUMES | REFRESH => {
                 self.save();
-                self.layout = Layout::read(&self.file);
+                self.layout.reload(&self.file);
                 self.restoring = true;
                 let _ = unsafe { self.view.Refresh() };
                 unsafe {

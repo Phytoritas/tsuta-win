@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.8
+
+### Fixed
+
+- Trellis remembers open tabs, split views and the selected tab across a Windows restart when it stays in the tray. Quitting Trellis yourself still respects your startup preference.
+- When Tsuta Win runs the desktop, it draws the selected wallpaper directly, even if Windows Explorer is not running. Monitors of the same size share a single image. Repeated display notifications no longer reload an unchanged scene.
+- At sign-in, desktop icons with saved positions take priority over newly discovered icons. Moving an icon yourself still updates its position.
+- The weather display keeps its width as readings change, so nearby taskbar controls stay in place.
+
 ## 0.3.7
 
 ### Fixed

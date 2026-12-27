@@ -126,6 +126,9 @@ pub struct Settings {
     pub window: Option<Placement>,
     pub tabs: Vec<OpenTab>,
     pub tab: usize,
+    /// A tray session was still running when Windows stopped. An explicit Quit clears this.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub resume_tabs: bool,
 }
 
 impl Default for Settings {
@@ -151,6 +154,7 @@ impl Default for Settings {
             window: None,
             tabs: Vec::new(),
             tab: 0,
+            resume_tabs: false,
         }
     }
 }
@@ -357,6 +361,7 @@ mod tests {
         assert_eq!(settings.sidebar_width, 420.0);
         assert!(settings.preview);
         assert!(settings.tray);
+        assert!(!settings.resume_tabs);
         assert_eq!((settings.beginning, settings.group), (Beginning::First, Group::None));
         assert_eq!((settings.tabs[0].upper.folder.as_str(), settings.tabs[0].split), ("C:\\work", false));
         assert_eq!(settings.window, None);

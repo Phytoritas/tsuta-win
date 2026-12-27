@@ -134,12 +134,24 @@ fn write_orders(folder: &Path, orders: &Receiver<Order>, failed: impl Fn(&'stati
 
 fn write(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     std::fs::create_dir_all(folder)?;
-    let fresh = folder.join(format!("{name}.{}.new", std::process::id()));
-    let written = File::create(&fresh).and_then(|mut file| {
-        file.write_all(bytes)?;
-        // The new content has to be on the disk before it takes the place of the old one.
-        file.sync_all()
-    });
+    // A process ID can be reused after a reboot. Never truncate or remove a
+    // previous writer's interrupted save, even if it happens to have this ID.
+    let pid = std::process::id();
+    let mut fresh = folder.join(format!("{name}.{pid}.new"));
+    let mut number = 0;
+    let mut file = loop {
+        match File::create_new(&fresh) {
+            Ok(file) => break file,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists && number < 32 => {
+                number += 1;
+                fresh = folder.join(format!("{name}.{pid}.{number}.new"));
+            }
+            Err(error) => return Err(error),
+        }
+    };
+    // The new content has to be on the disk before it takes the place of the old one.
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
     let placed = written.and_then(|()| patiently(|| std::fs::rename(&fresh, folder.join(name))));
     if placed.is_err() {
         let _ = std::fs::remove_file(&fresh);
@@ -190,6 +202,24 @@ mod tests {
             assert!(flushed(&store));
             assert_eq!(open(folder).read::<Vec<u32>>(NAME), Some(vec![199]));
             assert_eq!(std::fs::read_dir(folder.join("own")).unwrap().count(), 1);
+        });
+    }
+
+    #[test]
+    fn an_interrupted_write_is_neither_loaded_nor_replaced_on_pid_reuse() {
+        with_folder("interrupted", |folder| {
+            let own = folder.join("own");
+            std::fs::create_dir(&own).unwrap();
+            let left = own.join(format!("{NAME}.{}.new", std::process::id()));
+            std::fs::write(&left, "[1, 2]").unwrap();
+            let mut store = open(folder);
+            assert_eq!(store.read::<Vec<u32>>(NAME), None);
+            store.write(NAME, vec![3u32]);
+            assert!(flushed(&store));
+            assert_eq!(open(folder).read::<Vec<u32>>(NAME), Some(vec![3]));
+            assert_eq!(std::fs::read(&left).unwrap(), b"[1, 2]");
+            std::fs::write(&left, "[4, 5, 6]").unwrap();
+            assert_eq!(open(folder).read::<Vec<u32>>(NAME), Some(vec![3]));
         });
     }
 

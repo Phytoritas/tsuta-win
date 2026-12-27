@@ -2,7 +2,7 @@
 //! The view may enumerate items after it returns from CreateViewWindow.
 use crate::{Monitor, Rect, store, text::taken};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
@@ -12,6 +12,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Interface, Result, w};
 
 mod grid;
+#[cfg(test)]
+mod restart_tests;
 
 pub(crate) fn explorer_view() -> Result<IShellView> {
     unsafe {
@@ -88,13 +90,20 @@ impl Slot {
     }
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(default)]
-pub(super) struct Layout {
+struct Snapshot {
     slots: BTreeMap<String, Slot>,
     imported: bool,
     size: Option<i32>,
     arrange: Option<u32>,
+}
+
+pub(super) struct Layout {
+    saved: Snapshot,
+    // Only unmatched slots are eligible on subsequent enumeration events.
+    pending: BTreeMap<String, Slot>,
+    first_batch: bool,
 }
 
 fn icon_size(view: &IFolderView2) -> Option<i32> {
@@ -115,7 +124,7 @@ pub(super) fn name(view: &IFolderView2, index: i32) -> Option<String> {
     }
 }
 
-impl Layout {
+impl Snapshot {
     fn explorer() -> Result<Self> {
         let _pixels = crate::monitors::TruePixels::new();
         let _com = crate::pump::Apartment::single();
@@ -130,9 +139,24 @@ impl Layout {
         Self::default().positions(&view, area.into(), &screens)
     }
 
+    fn write(&self, file: &Path) -> std::io::Result<()> {
+        // The first release included virtual objects that were never on the
+        // user's desktop. Retain the original file before replacing it.
+        let backup = file.with_file_name("desktop-icons.0.3.0.json");
+        if !backup.exists()
+            && file.is_file()
+            && store::load::<Self>(file).is_none_or(|layout| layout.size.is_none())
+        {
+            std::fs::copy(file, backup)?;
+        }
+        store::save(file, self)
+    }
+}
+
+impl Layout {
     pub fn take_over(home: &Path) {
         let file = home.join("desktop-icons.json");
-        let previous = Self::read(&file);
+        let previous = store::load::<Snapshot>(&file).unwrap_or_default();
         if previous.imported {
             return;
         }
@@ -142,7 +166,7 @@ impl Layout {
         if std::thread::Builder::new()
             .name("Explorer icons".into())
             .spawn(move || {
-                let _ = send.send(Self::explorer());
+                let _ = send.send(Snapshot::explorer());
             })
             .is_err()
         {
@@ -163,31 +187,39 @@ impl Layout {
         let _ = layout.write(&file);
     }
 
-    fn write(&self, file: &Path) -> std::io::Result<()> {
-        // The first release included virtual objects that were never on the
-        // user's desktop. Retain the original file before replacing it.
-        let backup = file.with_file_name("desktop-icons.0.3.0.json");
-        if !backup.exists() && file.is_file() && Self::read(file).size.is_none() {
-            std::fs::copy(file, backup)?;
-        }
-        store::save(file, self)
-    }
-
     pub fn apply(&self, view: &IFolderView2) {
         unsafe {
-            if let Some(size) = self.size
+            if let Some(size) = self.saved.size
                 && icon_size(view) != Some(size)
             {
                 let _ = view.SetViewModeAndIconSize(FVM_ICON, size);
             }
-            if let Some(flags) = self.arrange {
+            if let Some(flags) = self.saved.arrange {
                 let _ = view.SetCurrentFolderFlags(arrangement(), flags & arrangement());
             }
         }
     }
 
     pub fn read(file: &Path) -> Self {
-        store::load(file).unwrap_or_default()
+        let saved = store::load::<Snapshot>(file).unwrap_or_default();
+        Self::from_snapshot(saved)
+    }
+
+    fn from_snapshot(saved: Snapshot) -> Self {
+        Self {
+            pending: saved.slots.clone(),
+            saved,
+            first_batch: true,
+        }
+    }
+
+    pub fn reload(&mut self, file: &Path) {
+        // A work-area change can arrive before the first enumeration. A
+        // later refresh must not turn established neighbours into new ones.
+        if let Some(saved) = store::load(file) {
+            self.saved = saved;
+        }
+        self.pending.clone_from(&self.saved.slots);
     }
 
     fn align_legacy(&mut self, screens: &[Monitor]) {
@@ -196,14 +228,14 @@ impl Layout {
         for screen in screens {
             let top = screen.work.top - screen.area.top;
             if top > 0
-                && self.slots.values().any(|slot| {
+                && self.pending.values().any(|slot| {
                     slot.origin.is_none()
                         && slot.monitor == screen.name
                         && i64::from(slot.offset.1) * i64::from(screen.dpi)
                             < i64::from(top) * i64::from(slot.dpi)
                 })
             {
-                for slot in self.slots.values_mut() {
+                for slot in self.pending.values_mut() {
                     if slot.monitor == screen.name && slot.origin.is_none() {
                         slot.origin = Some((0, 0));
                     }
@@ -220,11 +252,13 @@ impl Layout {
     ) -> Result<bool> {
         // Return whether a visible item was positioned. DefView can add
         // another batch of items well after the first restore timer.
-        if self.slots.is_empty() {
+        if self.pending.is_empty() {
+            self.first_batch = false;
             return Ok(false);
         }
         let flags = unsafe { view.GetCurrentFolderFlags()? };
         if flags & FWF_AUTOARRANGE.0 as u32 != 0 {
+            self.first_batch = false;
             return Ok(false);
         }
         self.align_legacy(screens);
@@ -234,34 +268,15 @@ impl Layout {
             && unsafe { view.GetSpacing(&mut spacing) }.is_ok()
             && spacing.x > 1
             && spacing.y > 1;
-        let mut fixed = Vec::new();
-        let mut targets = Vec::new();
-        for index in 0..count {
-            if let Some(key) = name(view, index)
-                && let Some(at) = self.slots.get(&key).and_then(|s| s.at(area, screens))
-            {
-                targets.push((index, key, at));
-            } else if snap && let Some(at) = position(view, index) {
-                fixed.push(at);
-            }
-        }
-        if targets.is_empty() {
-            return Ok(false);
-        }
-        let mut points: Vec<_> = targets.iter().map(|t| Some(t.2)).collect();
-        if snap {
-            for screen in screens {
-                let work = screen.work.moved(-area.left, -area.top);
-                grid::separate(work, spacing, &fixed, &mut points);
-            }
-        }
+        let moves = self.plan(
+            area,
+            screens,
+            snap.then_some(spacing),
+            (0..count).map(|index| (index, name(view, index))),
+            |index| position(view, index),
+        );
         // Submit a single move, including swaps. Moving items one by one
         // allows the list to snap onto a cell its old occupant hasn't left.
-        let moves: Vec<_> = targets
-            .into_iter()
-            .zip(points)
-            .filter_map(|((index, key, _), point)| Some((index, key, point?)))
-            .collect();
         if moves.is_empty() {
             return Ok(false);
         }
@@ -271,25 +286,126 @@ impl Layout {
             moves.len()
         ));
         for (_, key, _) in moves {
-            self.slots.remove(&key);
+            self.pending.remove(&key);
         }
         Ok(true)
     }
 
+    fn plan(
+        &mut self,
+        area: Rect,
+        screens: &[Monitor],
+        spacing: Option<POINT>,
+        items: impl Iterator<Item = (i32, Option<String>)>,
+        mut position: impl FnMut(i32) -> Option<POINT>,
+    ) -> Vec<(i32, String, POINT)> {
+        let first = self.first_batch;
+        let mut targets = Vec::new();
+        let mut others = Vec::new();
+        for (index, key) in items {
+            self.first_batch = false;
+            let mut newcomer = None;
+            if let Some(key) = key {
+                if let Some(slot) = self.pending.get(&key) {
+                    if let Some(at) = slot.at(area, screens) {
+                        targets.push((index, key, at));
+                        continue;
+                    }
+                } else if first {
+                    newcomer = Some(key);
+                }
+            }
+            if spacing.is_some() {
+                others.push((index, newcomer));
+            }
+        }
+        let Some(step) = spacing else { return targets };
+        // An absent slot can stay pending throughout the session. Avoid
+        // resolving every other PIDL on each reorder when it hasn't arrived.
+        if targets.is_empty() {
+            return targets;
+        }
+        let mut points: Vec<_> = targets.iter().map(|t| Some(t.2)).collect();
+        let mut fixed = Vec::new();
+        let mut incoming = Vec::new();
+        // A new icon may have been auto-placed exactly on a returning
+        // icon's saved location. Only that first-batch tie is provisional.
+        let occupied = others.iter().any(|(_, key)| key.is_some()).then(|| {
+            targets
+                .iter()
+                .map(|t| (t.2.x, t.2.y))
+                .collect::<HashSet<_>>()
+        });
+        for (index, newcomer) in others {
+            let Some(at) = position(index) else { continue };
+            if let Some(key) = newcomer
+                && occupied
+                    .as_ref()
+                    .is_some_and(|cells| cells.contains(&(at.x, at.y)))
+            {
+                incoming.push((index, key, at));
+            } else {
+                fixed.push(at);
+            }
+        }
+        let separate = |fixed: &[POINT], points: &mut [Option<POINT>]| {
+            for screen in screens {
+                let work = screen.work.moved(-area.left, -area.top);
+                grid::separate(work, step, fixed, points);
+            }
+        };
+        let mut moves = Vec::with_capacity(targets.len() + incoming.len());
+        if !incoming.is_empty() {
+            let mut free: Vec<_> = incoming.iter().map(|t| Some(t.2)).collect();
+            let established = fixed.len();
+            fixed.extend(targets.iter().map(|t| t.2));
+            separate(&fixed, &mut free);
+            fixed.truncate(established);
+            for ((index, key, old), point) in incoming.into_iter().zip(free) {
+                // If the display is full, leave its occupant fixed and let
+                // the usual restore rule try the returning icon instead.
+                let to = point.unwrap_or(old);
+                fixed.push(to);
+                if to != old {
+                    moves.push((index, key, to));
+                }
+            }
+        }
+        separate(&fixed, &mut points);
+        moves.extend(
+            targets
+                .into_iter()
+                .zip(points)
+                .filter_map(|((index, key, _), point)| Some((index, key, point?))),
+        );
+        moves
+    }
+
     pub fn save(
-        &self,
+        &mut self,
         file: &Path,
         view: &IFolderView2,
         area: Rect,
         screens: &[Monitor],
     ) -> Result<()> {
-        let next = self.positions(view, area, screens)?;
-        if !next.slots.is_empty() {
-            next.write(file)?;
-        }
+        let next = self.saved.positions(view, area, screens)?;
+        self.save_snapshot(file, next)?;
         Ok(())
     }
 
+    fn save_snapshot(&mut self, file: &Path, next: Snapshot) -> std::io::Result<bool> {
+        // Selection and focus events can schedule a save without changing
+        // the layout. Compare names and preferences too, not just coordinates.
+        if next.slots.is_empty() || (next == self.saved && file.is_file()) {
+            return Ok(false);
+        }
+        next.write(file)?;
+        self.saved = next;
+        Ok(true)
+    }
+}
+
+impl Snapshot {
     fn positions(&self, view: &IFolderView2, area: Rect, screens: &[Monitor]) -> Result<Self> {
         let count = unsafe { view.ItemCount(SVGIO_ALLVIEW)? };
         let mut slots = BTreeMap::new();
@@ -305,10 +421,10 @@ impl Layout {
                 slots.insert(key, original.clone());
                 continue;
             }
-            let Some(point) = position(view, index) else {
-                continue;
-            };
-            if let Some(slot) = Slot::from(point, area, screens) {
+            if let Some(slot) = position(view, index)
+                .and_then(|point| Slot::from(point, area, screens))
+                .or_else(|| self.slots.get(&key).cloned())
+            {
                 slots.insert(key, slot);
             }
         }
@@ -317,10 +433,11 @@ impl Layout {
             // A layout first saved after signing in without Explorer belongs
             // to this desktop too. A later live switch must not replace it.
             imported: true,
-            size: icon_size(view),
+            size: icon_size(view).or(self.size),
             arrange: unsafe { view.GetCurrentFolderFlags() }
                 .ok()
-                .map(|flags| flags & arrangement()),
+                .map(|flags| flags & arrangement())
+                .or(self.arrange),
         })
     }
 }
@@ -385,9 +502,9 @@ mod tests {
     #[test]
     fn first_switch_preserves_legacy_positions_and_applies_the_new_work_area() {
         let original = r#"{"slots":{"example":{"offset":[12,10],"monitor":"primary","dpi":96}}}"#;
-        let mut layout = serde_json::from_str::<Layout>(original).unwrap();
-        assert!(!layout.imported);
-        assert!(layout.size.is_none());
+        let mut layout = Layout::from_snapshot(serde_json::from_str(original).unwrap());
+        assert!(!layout.saved.imported);
+        assert!(layout.saved.size.is_none());
         let screen = Monitor {
             name: "primary".into(),
             primary: true,
@@ -396,18 +513,18 @@ mod tests {
             area: Rect::new(0, 0, 3840, 2160),
             work: Rect::new(0, 90, 3840, 2070),
         };
-        let mut next_row = layout.slots["example"].clone();
+        let mut next_row = layout.pending["example"].clone();
         next_row.offset.1 += 85;
-        layout.slots.insert("next".into(), next_row);
+        layout.pending.insert("next".into(), next_row);
         layout.align_legacy(std::slice::from_ref(&screen));
-        let below = layout.slots["next"]
+        let below = layout.pending["next"]
             .at(
                 Rect::new(-3840, 90, 11520, 2070),
                 std::slice::from_ref(&screen),
             )
             .unwrap();
         assert_eq!((below.x, below.y), (3864, 190));
-        let at = layout.slots["example"]
+        let at = layout.pending["example"]
             .at(Rect::new(-3840, 0, 11520, 2160), &[screen])
             .unwrap();
         assert_eq!((at.x, at.y), (3864, 110));

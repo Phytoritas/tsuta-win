@@ -43,7 +43,7 @@ use tsuta_shell::workspace::day;
 use tsuta_shell::workspace::desks::{DeskChange, Outcome};
 use tsuta_shell::{Event, Mailbox, Options, Rect as Pixels, Service, Shell, WindowId};
 use tsuta_ui::icons::Icon;
-pub use wallpaper::{forget_wallpaper, former_wallpaper};
+pub use wallpaper::{forget_wallpaper, former_wallpaper, prepare_desktop};
 use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, WPARAM};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::GetSystemTimes;
@@ -626,6 +626,13 @@ impl Engines {
             return;
         }
         let scene = state.settings.wallpaper.then_some(state.scenery.scene);
+        if tsuta_shell::desktop::active() {
+            // Explorer's wallpaper server is usually absent in a sign-in shell.
+            // The desktop worker already follows display and work-area changes.
+            tsuta_shell::desktop::set_scene(scene.map(crate::assets::original));
+            self.wall_pending = false;
+            return;
+        }
         let (post, home, latest) = (self.post.clone(), self.home.clone(), self.wallpaper.clone());
         let number = latest.fetch_add(1, Ordering::Relaxed) + 1;
         self.wall_busy = true;
@@ -1111,7 +1118,9 @@ impl Engines {
                         reply.say(words::wallpaper_failed());
                     }
                     self.wall_pending = result.is_err();
-                    if state.settings.wallpaper && result != Ok(true) {
+                    // A failed COM call during logon does not mean that the user
+                    // picked another wallpaper. Retry without losing their choice.
+                    if state.settings.wallpaper && result == Ok(false) {
                         reply.commands.push(Command::Wallpaper(false));
                     }
                 }
@@ -1402,7 +1411,11 @@ impl Engine for Engines {
         if personal::allowed(self.keeps_room) {
             self.windows_choices(None);
         }
-        self.desktop_changed(state);
+        if tsuta_shell::desktop::active() {
+            self.wall(state);
+        } else {
+            self.desktop_changed(state);
+        }
         if self.keeps_room {
             self.shell.start(Service::Bars);
         } else {
@@ -1907,7 +1920,7 @@ impl Engine for Engines {
     }
 
     fn desktop_changed(&mut self, state: &State) {
-        if state.settings.wallpaper || self.wall_pending {
+        if self.wall_pending || (state.settings.wallpaper && !tsuta_shell::desktop::active()) {
             self.wall(state);
         }
     }
@@ -2619,6 +2632,22 @@ mod tests {
         assert!(matches!(&reply.commands[..], [Command::Say(_)]));
         assert!(!state.settings.windows_colours);
         assert!(engines.end_colours().is_none());
+        drop(engines);
+        away(&home);
+    }
+
+    #[test]
+    fn unavailable_wallpaper_server_does_not_clear_the_saved_choice() {
+        let (mut engines, mut state, home) = quiet();
+        state.settings.wallpaper = true;
+        let mut reply = Reply::default();
+        engines.other_news(&mut state, News::Wallpaper(0, Err(())), &mut reply);
+        assert!(engines.wall_pending);
+        assert!(!reply.commands.iter().any(|c| matches!(c, Command::Wallpaper(false))));
+        // An actual change of background by the user must still win.
+        engines.other_news(&mut state, News::Wallpaper(0, Ok(false)), &mut reply);
+        assert!(!engines.wall_pending);
+        assert!(reply.commands.iter().any(|c| matches!(c, Command::Wallpaper(false))));
         drop(engines);
         away(&home);
     }

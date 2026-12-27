@@ -14,6 +14,7 @@ mod watch;
 pub(crate) use browser::current;
 pub(crate) use icons::explorer_view;
 pub(crate) use keys::open as open_tool;
+pub use wallpaper::set_scene;
 pub use watch::watch;
 
 use crate::explorer::{explorer, taskbar};
@@ -422,6 +423,7 @@ impl Session {
             }
         }
         ACTIVE.store(false, Ordering::Release);
+        set_scene(None);
     }
 }
 
