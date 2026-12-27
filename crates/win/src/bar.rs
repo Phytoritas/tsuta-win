@@ -104,6 +104,7 @@ const UPPER: f32 = 16.5;
 const LOWER: f32 = 29.5;
 /// The most that weather and song may take for their words.
 const WEATHER: f32 = 64.0;
+const TEMPERATURE: f32 = 40.0;
 const TITLE: f32 = 108.0;
 const COVER: f32 = 22.0;
 const PLAY: f32 = 24.0;
@@ -795,7 +796,7 @@ impl Bar {
                     return;
                 };
                 let small = plain(10.0, state.dark);
-                canvas.text(&degrees, on(UPPER, x, 40.0, bold(11.5)), bold(11.5), desk.ink);
+                canvas.text(&degrees, on(UPPER, x, TEMPERATURE, bold(11.5)), bold(11.5), desk.ink);
                 canvas.text(&name, on(LOWER, x, body.right() - x + 3.0, small), small, desk.ink_soft);
             }
             Piece::Song => {
@@ -1239,12 +1240,14 @@ fn tray<'a>(state: &'a State, id: &str) -> Option<&'a TrayIcon> {
 
 /// Weather, music and the tools. Without a song its place is free.
 fn left(canvas: &mut Canvas, state: &State, less: usize) -> Vec<(Piece, Rect)> {
-    let weather = match weather_words(state) {
-        (Some(degrees), name) => {
-            let name = canvas.width(&name, plain(10.0, state.dark)).min(WEATHER);
-            canvas.width(&degrees, bold(11.5)).max(name)
-        }
-        (None, name) => canvas.width(&name, bold(12.0)),
+    // Keep a configured city's slot through loading, updates and outages.
+    // A bar without a city only needs room for the setup label.
+    let weather = if less >= LEAST {
+        TEMPERATURE
+    } else if state.settings.city.is_some() {
+        WEATHER
+    } else {
+        canvas.width(words::weather(), bold(12.0))
     };
     // Each with its width and the space behind it.
     let mut sizes = vec![(Piece::Weather, 24.0 + weather, APART)];
@@ -1733,6 +1736,31 @@ mod tests {
         }
         state.graphics_available = false;
         assert!(positions(&state).iter().all(|(piece, ..)| *piece != Piece::Graphics));
+    }
+
+    #[test]
+    fn forecast_updates_do_not_shift_the_left_tools_or_their_hit_targets() {
+        let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
+        for &language in Language::ALL {
+            let _turn = words::speak(language);
+            for width in [800.0, 1280.0, 1920.0] {
+                let mut state = demo::state(false);
+                let mut weather = state.weather.take().unwrap();
+                let mut positions = |state: &State| {
+                    let (spots, _) = laid_out(state, width, false, &mut canvas);
+                    spots.into_iter().map(|s| (s.piece, s.body, s.area)).collect::<Vec<_>>()
+                };
+                let waiting = positions(&state);
+                for (city, degrees) in [("A", 7), ("A much longer city name", -12)] {
+                    weather.city = city.into();
+                    weather.now.degrees = degrees;
+                    state.weather = Some(weather);
+                    assert_eq!(waiting, positions(&state));
+                    weather = state.weather.take().unwrap();
+                }
+                assert_eq!(waiting, positions(&state));
+            }
+        }
     }
 
     #[test]
