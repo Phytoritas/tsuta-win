@@ -52,7 +52,10 @@ impl Slot {
             monitor: screen.name.clone(),
             offset: (point.left - screen.area.left, point.top - screen.area.top),
             dpi: screen.dpi,
-            origin: None,
+            origin: Some((
+                screen.work.left - screen.area.left,
+                screen.work.top - screen.area.top,
+            )),
         })
     }
 
@@ -126,16 +129,7 @@ impl Layout {
             GetWindowRect(list, &mut area)?;
         }
         let screens = crate::monitors();
-        let mut layout = Self::default().positions(&view, area.into(), &screens)?;
-        for slot in layout.slots.values_mut() {
-            if let Some(screen) = screens.iter().find(|m| m.name == slot.monitor) {
-                slot.origin = Some((
-                    screen.work.left - screen.area.left,
-                    screen.work.top - screen.area.top,
-                ));
-            }
-        }
-        Ok(layout)
+        Self::default().positions(&view, area.into(), &screens)
     }
 
     pub fn take_over(home: &Path) {
@@ -198,6 +192,28 @@ impl Layout {
         store::load(file).unwrap_or_default()
     }
 
+    fn align_legacy(&mut self, screens: &[Monitor]) {
+        // 0.3.0 saved coordinates from the full screen. If the first row
+        // would land under the bar, carry the whole group down together.
+        for screen in screens {
+            let top = screen.work.top - screen.area.top;
+            if top > 0
+                && self.slots.values().any(|slot| {
+                    slot.origin.is_none()
+                        && slot.monitor == screen.name
+                        && i64::from(slot.offset.1) * i64::from(screen.dpi)
+                            < i64::from(top) * i64::from(slot.dpi)
+                })
+            {
+                for slot in self.slots.values_mut() {
+                    if slot.monitor == screen.name && slot.origin.is_none() {
+                        slot.origin = Some((0, 0));
+                    }
+                }
+            }
+        }
+    }
+
     pub fn restore(
         &mut self,
         view: &IFolderView2,
@@ -207,6 +223,7 @@ impl Layout {
         if self.slots.is_empty() || !manual(view)? {
             return Ok(true);
         }
+        self.align_legacy(screens);
         let count = unsafe { view.ItemCount(SVGIO_ALLVIEW)? };
         for index in 0..count {
             let Some(key) = name(view, index) else {
@@ -302,9 +319,18 @@ mod tests {
             area: Rect::new(0, 0, 3840, 2160),
             work: Rect::new(0, 90, 3840, 2070),
         };
-        let slot = layout.slots.get_mut("example").unwrap();
-        slot.origin = Some((0, 0));
-        let at = slot
+        let mut next_row = layout.slots["example"].clone();
+        next_row.offset.1 += 85;
+        layout.slots.insert("next".into(), next_row);
+        layout.align_legacy(std::slice::from_ref(&screen));
+        let below = layout.slots["next"]
+            .at(
+                Rect::new(-3840, 90, 11520, 2070),
+                std::slice::from_ref(&screen),
+            )
+            .unwrap();
+        assert_eq!((below.x, below.y), (3864, 190));
+        let at = layout.slots["example"]
             .at(Rect::new(-3840, 0, 11520, 2160), &[screen])
             .unwrap();
         assert_eq!((at.x, at.y), (3864, 110));
@@ -333,8 +359,13 @@ mod tests {
         screen.dpi = 144;
         let area = Rect::new(0, 0, 3840, 1080);
         let at = slot.at(area, std::slice::from_ref(&screen)).unwrap();
-        assert_eq!((at.x, at.y), (2220, 150));
+        assert_eq!((at.x, at.y), (2220, 75));
         screen.work.top = 200;
+        assert_eq!(slot.at(area, std::slice::from_ref(&screen)).unwrap().y, 275);
+        let slot = Slot {
+            origin: None,
+            ..slot
+        };
         assert!(slot.at(area, &[screen]).is_none());
     }
 }

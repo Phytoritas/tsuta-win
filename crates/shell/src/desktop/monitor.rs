@@ -101,6 +101,37 @@ fn span() -> Rect {
     }
 }
 
+// DefView can reset LVM_SETWORKAREAS as it finishes enumerating icons.
+// Keep even the default grid below the bar, not just the restored items.
+fn icon_area(area: Rect, monitors: &[Monitor]) -> Rect {
+    monitors
+        .iter()
+        .map(|screen| screen.work.shared(&area))
+        .filter(|work| !work.is_empty())
+        .reduce(|a, b| Rect {
+            left: a.left.min(b.left),
+            top: a.top.min(b.top),
+            right: a.right.max(b.right),
+            bottom: a.bottom.max(b.bottom),
+        })
+        .unwrap_or(area)
+}
+
+#[test]
+fn three_monitors_share_an_inset_icon_grid_but_not_a_cropped_background() {
+    let screens = [0, -3840, 3840].map(|left| Monitor {
+        handle: 0,
+        name: left.to_string(),
+        area: Rect::new(left, 0, 3840, 2160),
+        work: Rect::new(left, 92, 3840, 2068),
+        dpi: 192,
+        primary: left == 0,
+    });
+    let full = Rect::new(-3840, 0, 11520, 2160);
+    assert_eq!(icon_area(full, &screens), Rect::new(-3840, 92, 11520, 2068));
+    assert_eq!(icon_area(full, &[]), full);
+}
+
 pub(super) struct Desktop {
     shared: Option<Shared>,
     view: IShellView,
@@ -112,6 +143,8 @@ pub(super) struct Desktop {
     _changes: Option<Owned<HWINEVENTHOOK>>,
     monitors: Vec<Monitor>,
     area: Rect,
+    view_area: Rect,
+    restoring: bool,
     wallpaper: wallpaper::Loader,
     keys: Keys,
     _minimized: Minimized,
@@ -181,6 +214,8 @@ impl Desktop {
             monitors: Vec::new(),
             wallpaper: wallpaper::Loader::new(window),
             area,
+            view_area: area,
+            restoring: true,
             keys: Keys::register(window),
             _minimized: Minimized::hide(),
             root,
@@ -205,19 +240,26 @@ impl Desktop {
             return;
         }
         let displays = monitors();
-        if !self.monitors.is_empty() && displays != self.monitors {
+        self.wallpaper.load(area, &displays);
+        if displays == self.monitors && area == self.area {
+            return;
+        }
+        if !self.monitors.is_empty() {
             self.layout = Layout::read(&self.file);
+            self.restoring = true;
             unsafe {
                 SetTimer(Some(self.root.window), RESTORE, 250, None);
             }
         }
         self.monitors = displays;
         self.area = area;
-        self.wallpaper.load(area, &self.monitors);
+        let surface = icon_area(area, &self.monitors);
+        self.view_area = surface;
+        super::note(format_args!("desktop {area:?}, icon grid {surface:?}"));
         let zones: Vec<RECT> = self
             .monitors
             .iter()
-            .map(|screen| screen.work.moved(-area.left, -area.top).into())
+            .map(|screen| screen.work.moved(-surface.left, -surface.top).into())
             .collect();
         unsafe {
             let _ = SetWindowPos(
@@ -232,10 +274,10 @@ impl Desktop {
             let _ = SetWindowPos(
                 self.surface,
                 None,
-                0,
-                0,
-                area.width(),
-                area.height(),
+                surface.left - area.left,
+                surface.top - area.top,
+                surface.width(),
+                surface.height(),
                 SWP_NOACTIVATE | SWP_NOZORDER,
             );
             SendMessageW(
@@ -265,10 +307,13 @@ impl Desktop {
     }
 
     fn save(&mut self) {
+        if self.restoring {
+            return;
+        }
         let _ = unsafe { self.view.SaveViewState() };
         let _ = self
             .layout
-            .save(&self.file, &self.icons, self.area, &self.monitors);
+            .save(&self.file, &self.icons, self.view_area, &self.monitors);
     }
 
     fn timer(&mut self, timer: usize) {
@@ -278,12 +323,16 @@ impl Desktop {
             SLIDE => self.wallpaper.load(self.area, &self.monitors),
             RESIZE => self.place(),
             RESTORE => {
-                let _ = self.layout.restore(&self.icons, self.area, &self.monitors);
+                self.restoring = false;
+                let _ = self
+                    .layout
+                    .restore(&self.icons, self.view_area, &self.monitors);
             }
             SAVE => self.save(),
             VOLUMES | REFRESH => {
                 self.save();
                 self.layout = Layout::read(&self.file);
+                self.restoring = true;
                 let _ = unsafe { self.view.Refresh() };
                 unsafe {
                     SetTimer(Some(window), RESTORE, 250, None);
@@ -420,6 +469,10 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             WM_ENDSESSION if w.0 != 0 => {
                 super::session_ends();
                 PostQuitMessage(0);
+            }
+            WM_SETTINGCHANGE if w.0 == SPI_SETDESKWALLPAPER.0 as usize => {
+                SetTimer(Some(window), SLIDE, USER_TIMER_MINIMUM, None);
+                return LRESULT(0);
             }
             WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED | WM_THEMECHANGED
             | WM_SYSCOLORCHANGE => {
