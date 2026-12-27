@@ -124,19 +124,31 @@ fn our_page(id: &str, icon: &str) -> bool {
     if id == "tsuta.win.notepad" || icon.starts_with("@{microsoft.windowsnotepad_") {
         return true;
     }
-    if !matches!(id, "" | "unknown" | "compressedfolder" | "txtfile" | "txtfilelegacy" | "applications\\notepad.exe")
-        && !id.starts_with("windows.compressedfolder.")
+    if !matches!(
+        id,
+        "" | "unknown"
+            | "compressedfolder"
+            | "txtfile"
+            | "txtfilelegacy"
+            | "applications\\notepad.exe"
+    ) && !id.starts_with("windows.compressedfolder.")
     {
         return false;
     }
     if icon.is_empty() {
         return true;
     }
-    let path = icon.rsplit_once(',').map_or(icon, |(file, _)| file).trim_matches('"');
-    let system = std::env::var("SystemRoot").unwrap_or_default().to_ascii_lowercase();
+    let path = icon
+        .rsplit_once(',')
+        .map_or(icon, |(file, _)| file)
+        .trim_matches('"');
+    let system = std::env::var("SystemRoot")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     ["%systemroot%", "%windir%", &system].iter().any(|root| {
         matches!(
-            path.strip_prefix(root).and_then(|file| file.strip_prefix(r"\system32\")),
+            path.strip_prefix(root)
+                .and_then(|file| file.strip_prefix(r"\system32\")),
             Some("shell32.dll" | "imageres.dll" | "zipfldr.dll" | "notepad.exe")
         )
     })
@@ -147,7 +159,10 @@ fn other_editors_keep_their_own_pictures() {
     assert!(our_page("tsuta.win.notepad", ""));
     assert!(our_page("appx1", "@{microsoft.windowsnotepad_11.0}"));
     assert!(our_page("compressedfolder", ""));
-    assert!(our_page("txtfile", r"%systemroot%\system32\imageres.dll,-102"));
+    assert!(our_page(
+        "txtfile",
+        r"%systemroot%\system32\imageres.dll,-102"
+    ));
     assert!(!our_page("txtfile", r"c:\apps\mine.ico,0"));
     assert!(!our_page("compressedfolder", r"c:\apps\archive.exe,-1"));
     assert!(!our_page("antigravityide.md", "editor.ico"));
