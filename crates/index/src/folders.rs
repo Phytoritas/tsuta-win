@@ -72,7 +72,7 @@ impl Folders {
         if self.tables {
             let start = std::time::Instant::now();
             loop {
-                self.profiles = crate::tables::drives(&mut places);
+                self.profiles = crate::tables::drives(&mut places).ok();
                 if self.profiles.is_some() || start.elapsed() > std::time::Duration::from_secs(5) {
                     break;
                 }

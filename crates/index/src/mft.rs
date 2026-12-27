@@ -5,7 +5,7 @@
 use crate::{
     disk::{Owned, join, open_folder},
     index::Wide,
-    pipe::invalid,
+    pipe::{at, invalid},
     profiles::Profiles,
 };
 use std::{
@@ -94,7 +94,7 @@ impl Tree {
                 if error.code() == ERROR_HANDLE_EOF.to_hresult() {
                     break;
                 }
-                return Err(error.into());
+                return Err(at("FSCTL_ENUM_USN_DATA")(error));
             }
             let data = buffer.get(..length as usize).ok_or_else(invalid)?;
             let (cursor, mut records) = data.split_first_chunk::<8>().ok_or_else(invalid)?;
@@ -107,7 +107,7 @@ impl Tree {
                 let len =
                     u32::from_le_bytes(*records.first_chunk::<4>().ok_or_else(invalid)?) as usize;
                 let (record, rest) = records.split_at_checked(len).ok_or_else(invalid)?;
-                tree.record(record)?;
+                tree.record(record).map_err(at("decode MFT record"))?;
                 records = rest;
             }
         }
@@ -159,21 +159,25 @@ pub(crate) fn send(owner: &Profiles, letter: u8, out: impl Write) -> io::Result<
         return Err(invalid());
     }
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    let folder = open_folder(&drive, FILE_FLAGS_AND_ATTRIBUTES(0))?;
-    unsafe { GetFileInformationByHandle(folder.0, &mut info) }?;
+    let folder =
+        open_folder(&drive, FILE_FLAGS_AND_ATTRIBUTES(0)).map_err(at("open drive root"))?;
+    unsafe { GetFileInformationByHandle(folder.0, &mut info) }.map_err(at("read drive root ID"))?;
     let root = u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow);
     let device = [92, 92, 46, 92, u16::from(letter), 58, 0];
-    let volume = Owned(unsafe {
-        CreateFileW(
-            PCWSTR(device.as_ptr()),
-            GENERIC_READ.0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            None,
-            OPEN_EXISTING,
-            FILE_FLAGS_AND_ATTRIBUTES(0),
-            None,
-        )
-    }?);
+    let volume = Owned(
+        unsafe {
+            CreateFileW(
+                PCWSTR(device.as_ptr()),
+                GENERIC_READ.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAGS_AND_ATTRIBUTES(0),
+                None,
+            )
+        }
+        .map_err(at("open NTFS volume"))?,
+    );
     Tree::read(volume)?.write(owner, root, drive, out)
 }
 
