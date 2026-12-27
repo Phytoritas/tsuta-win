@@ -4,6 +4,7 @@ if ($env:RUNNER_OS -ne 'Windows' -or $env:GITHUB_ACTIONS -ne 'true') {
     throw 'This notification belongs on a disposable Windows Actions runner.'
 }
 $result = [ordered]@{ submitted = $false; history = 'unavailable' }
+$stage = 'sender'
 try {
     [void][Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]
     [void][Windows.Data.Xml.Dom.XmlDocument,Windows.Data.Xml.Dom.XmlDocument,ContentType=WindowsRuntime]
@@ -13,10 +14,13 @@ try {
     $document.LoadXml('<toast><visual><binding template="ToastGeneric"><text>Desktop notification check</text></binding></visual></toast>')
     $notice = [Windows.UI.Notifications.ToastNotification]::new($document)
     $notice.Tag = [guid]::NewGuid().ToString('N').Substring(0, 12)
+    $notice.Group = 'TsutaShellProbe'
     $sender = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($id)
     $result.permission = [string]$sender.Setting
+    $stage = 'show'
     $sender.Show($notice)
     $result.submitted = $true
+    $stage = 'history'
     $history = [Windows.UI.Notifications.ToastNotificationManager]::History
     $until = [DateTime]::UtcNow.AddSeconds(5)
     do {
@@ -24,8 +28,10 @@ try {
         if ($result.history) { break }
         Start-Sleep -Milliseconds 150
     } until ([DateTime]::UtcNow -ge $until)
-    $history.Remove($notice.Tag, '', $id)
+    $stage = 'remove'
+    $history.Remove($notice.Tag, $notice.Group, $id)
 } catch {
-    $result.code = $_.Exception.HResult
+    $result.stage = $stage
+    $result.code = $_.Exception.GetBaseException().HResult
 }
 $result | ConvertTo-Json -Compress

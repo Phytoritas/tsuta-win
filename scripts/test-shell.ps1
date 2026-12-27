@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Bin, [switch]$Hosted)
 $ErrorActionPreference = 'Stop'
-if (!$Hosted -or $env:RUNNER_OS -ne 'Windows' -or $env:GITHUB_ACTIONS -ne 'true') {
+if (!$Hosted -or $env:RUNNER_OS -ne 'Windows' -or $env:GITHUB_ACTIONS -ne 'true' -or
+    $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
     throw 'This test changes the live shell. Use -Hosted on a disposable Windows Actions runner.'
 }
 $exe = (Resolve-Path -LiteralPath (Join-Path $Bin 'tsuta-win.exe')).Path
@@ -11,12 +12,15 @@ if (Get-Process -Name tsuta-win -ErrorAction Ignore) { throw 'A different Tsuta 
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 public static class ShellProbe {
     [DllImport("user32.dll")] public static extern IntPtr GetShellWindow();
     [DllImport("user32.dll")] static extern bool SystemParametersInfoW(uint action, uint value, out int data, uint flags);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr root, IntPtr after, string cls, string title);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out int pid);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] static extern int GetKeyboardLayoutList(int n, IntPtr layouts);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr GetProp(IntPtr hwnd, string name);
@@ -81,11 +85,17 @@ public static class ShellProbe {
     [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("2e941141-7f97-4756-ba1d-9decde894a3d")] interface IActivation {
         [PreserveSig] int ActivateApplication([MarshalAs(UnmanagedType.LPWStr)]string id, [MarshalAs(UnmanagedType.LPWStr)]string args, int flags, out int pid);
     }
-    public static int Activate(string id) {
+    // These calls can wait on a service in the very shell being tested.
+    // Pump the UI and let the supervisor continue if a provider stalls.
+    public static Task<bool> Settings() => Task.Run(() => {
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:") { UseShellExecute = true });
+        return true;
+    });
+    public static Task<int> Activate(string id) => Task.Run(() => {
         int pid;
         int hr = ((IActivation)new Activation()).ActivateApplication(id, "", 2, out pid);
         return hr < 0 ? hr : pid;
-    }
+    });
     public static int Owner(IntPtr hwnd) {
         int pid;
         GetWindowThreadProcessId(hwnd, out pid);
@@ -96,11 +106,11 @@ public static class ShellProbe {
     public static int Tray() {return Owner(Child(IntPtr.Zero,"Shell_TrayWnd"));}
     public static uint Immersive() {return unchecked((uint)GetProp(GetShellWindow(),"Tsuta.Win.Immersive").ToInt64());}
     public static int Front() {return Owner(GetForegroundWindow());}
-    public static int Notifications() {
+    public static Task<int> Notifications() => Task.Run(() => {
         int value;
         int hr=SHQueryUserNotificationState(out value);
         return hr<0 ? hr : value;
-    }
+    });
     public static int WindowsSnap() {
         int value;
         return SystemParametersInfoW(130,0,out value,0) ? value : -1;
@@ -118,28 +128,32 @@ public static class ShellProbe {
         var list = Child(view,"SysListView32");
         return view!=IntPtr.Zero && IsWindowVisible(list) && Owner(list)==Shell();
     }
-    public static bool Reserved() {
+    public static Task<bool> Reserved() => Task.Run(() => {
         var data = new Bar();
         data.size = Marshal.SizeOf(data);
         return SHAppBarMessage(5, ref data) != UIntPtr.Zero && data.edge==1 && data.right>data.x && data.bottom>data.y;
-    }
-    public static bool Visible(int pid) {
+    });
+    public static IntPtr AppWindow(int pid) {
+        if(pid<=0) return IntPtr.Zero;
         var w = IntPtr.Zero;
         while ((w=FindWindowEx(IntPtr.Zero,w,null,null))!=IntPtr.Zero) {
             int cloaked;
-            if(!IsWindowVisible(w) || (DwmGetWindowAttribute(w,14,out cloaked,4)==0 && cloaked!=0)) continue;
-            if(Owner(w)==pid) return true;
+            if(!IsWindowVisible(w) || IsIconic(w) || (DwmGetWindowAttribute(w,14,out cloaked,4)==0 && cloaked!=0)) continue;
+            if(Owner(w)==pid) return w;
             // Windows 10 hosts a package's child window in ApplicationFrameHost.
             bool seen=false;
             EnumChildWindows(w,delegate(IntPtr child,IntPtr unused){
                 seen=Owner(child)==pid && IsWindowVisible(child);
                 return !seen;
             },IntPtr.Zero);
-            if(seen) return true;
+            if(seen) return w;
         }
-        return false;
+        return IntPtr.Zero;
     }
-    public static bool BarClient(IntPtr window) {
+    public static bool CloseFrame(int pid, IntPtr frame) {
+        return frame!=IntPtr.Zero && AppWindow(pid)==frame && PostMessageW(frame,0x10,IntPtr.Zero,IntPtr.Zero);
+    }
+    public static Task<bool> BarClient(IntPtr window) => Task.Run(() => {
         Bar old=new Bar();
         old.size=Marshal.SizeOf(old);
         if (SHAppBarMessage(5,ref old)==UIntPtr.Zero) return false;
@@ -153,8 +167,8 @@ public static class ShellProbe {
             ours.bottom=ours.y+height;
             return SHAppBarMessage(3,ref ours)!=UIntPtr.Zero && ours.y==old.bottom && ours.bottom>ours.y;
         } finally { SHAppBarMessage(1,ref ours); }
-    }
-    public static bool TrayClient(IntPtr window) {
+    });
+    public static Task<bool> TrayClient(IntPtr window) => Task.Run(() => {
         Icon icon=new Icon();
         icon.size=Marshal.SizeOf(icon);
         icon.hwnd=window;
@@ -171,13 +185,12 @@ public static class ShellProbe {
             icon.flags=4;
             return Shell_NotifyIconW(1,ref icon);
         } finally { Shell_NotifyIconW(2,ref icon); }
-    }
-    public static bool Virtual() {
+    });
+    public static Task<bool> Virtual(IntPtr window) => Task.Run(() => {
         int current; Guid id;
         var manager = (IVirtualDesktopManager)new DesktopManager();
-        var window = GetForegroundWindow();
         return manager.IsWindowOnCurrentVirtualDesktop(window,out current)>=0 && current!=0 && manager.GetWindowDesktopId(window,out id)>=0 && id!=Guid.Empty;
-    }
+    });
     public static int Layouts() {return GetKeyboardLayoutList(0,IntPtr.Zero);}
     public static bool Ime(IntPtr hwnd) {
         var himc = ImmGetContext(hwnd);
@@ -196,11 +209,138 @@ function Wait-Probe([scriptblock]$Ready, [int]$Seconds=20) {
     } until ([DateTime]::UtcNow -gt $until)
     return $false
 }
-function Test-Owner([string]$Name) {
+# Only the initial host/session guards abort. Once a probe starts, collect
+# errors independently so an unavailable app cannot bypass shell recovery.
+$failures = [Collections.Generic.List[string]]::new()
+function Add-Failure([string]$Label, [string]$Detail) {
+    if (!$failures.Contains($Label)) { $failures.Add($Label) }
+    Write-Warning "$Label - $Detail"
+}
+function Invoke-Check([string]$Label, [scriptblock]$Check) {
+    try { & $Check }
+    catch { Add-Failure $Label "$($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))" }
+}
+function Receive-Probe($Work) {
+    if (!(Wait-Probe { $Work.IsCompleted } 15)) { throw 'Shell API timed out.' }
+    return $Work.GetAwaiter().GetResult()
+}
+function Test-Feature($Data, [string]$Feature, [scriptblock]$Measure) {
+    $Data[$Feature] = $false
+    Invoke-Check "$($Data.phase) $Feature" {
+        $Data[$Feature] = (& $Measure) -eq $true
+        if (!$Data[$Feature]) { throw 'Expected a positive result.' }
+    }
+}
+function Test-Owner([string]$Name, [switch]$DesktopOnly) {
     $number = [ShellProbe]::Shell()
-    if (!$number -or [ShellProbe]::Tray() -ne $number) { return $false }
-    $process = Get-Process -Id $number -ErrorAction Ignore
-    return $process -and $process.ProcessName -eq $Name
+    if (!$number -or (!$DesktopOnly -and [ShellProbe]::Tray() -ne $number)) { return $false }
+    $current = Get-Process -Id $number -ErrorAction Ignore
+    $path = if ($Name -eq 'tsuta-win') { $exe } else { $explorer }
+    return $current -and $current.SessionId -eq $session -and $current.Path -eq $path
+}
+function Get-SettingsWindow {
+    foreach ($item in @(Get-Process -Name SystemSettings -ErrorAction Ignore)) {
+        if ($item.SessionId -eq $session -and [ShellProbe]::AppWindow($item.Id) -ne [IntPtr]::Zero) { return $item }
+    }
+}
+function Close-TestApp($App, [string]$Kind, $Data) {
+    if (!$App -or $App.HasExited) { return }
+    # Hold the process handle across the identity check, WM_CLOSE and wait.
+    # Never terminate ApplicationFrameHost, a process tree or a name match.
+    [void]$App.Handle
+    $expected = if ($Kind -eq 'settings') {
+        $App.Id -eq $Data.settingsPid -and $App.Path -eq (Join-Path $env:windir 'ImmersiveControlPanel\SystemSettings.exe')
+    } else {
+        $App.Id -eq $Data.activation -and $App.Path -like '*\Microsoft.WindowsStore_*__8wekyb3d8bbwe\*.exe'
+    }
+    if (!$expected -or $App.SessionId -ne $session) { throw 'Not a fixture app in this session.' }
+    $frame = [ShellProbe]::AppWindow($App.Id)
+    $owner = [ShellProbe]::Owner($frame)
+    $posted = $false
+    if ($owner -eq $App.Id -or ($owner -and (Get-Process -Id $owner -ErrorAction Ignore).ProcessName -eq 'ApplicationFrameHost')) {
+        $posted = [ShellProbe]::CloseFrame($App.Id, $frame)
+    }
+    $outcome = [ordered]@{ pid=$App.Id; framePid=$owner; posted=$posted; forced=$false; exited=$false }
+    $Data["$($Kind)Close"] = $outcome
+    # Closing a packaged app may only hide or suspend it. Require process
+    # exit even when the window has gone, so the next activation is cold.
+    if (!$App.WaitForExit(5000)) {
+        $outcome.forced = $true
+        try { $App.Kill() } catch { if (!$App.HasExited) { throw } }
+    }
+    $outcome.exited = $App.WaitForExit(5000)
+    if (!$outcome.exited -or [ShellProbe]::AppWindow($App.Id) -ne [IntPtr]::Zero) {
+        throw "App $($App.Id) did not exit."
+    }
+}
+function Wait-Settings($Data) {
+    return Wait-Probe {
+        $found = Get-SettingsWindow
+        if (!$found) { return $false }
+        $Data.settingsPid = $found.Id
+        return $true
+    } 8
+}
+function Test-Settings($Data) {
+    $Data.settings = $false
+    if (Get-SettingsWindow) { throw 'Settings already visible. Cannot credit a fresh launch.' }
+    if ($Data.phase -eq 'live') {
+        Test-Feature $Data 'settingsShortcut' {
+            [ShellProbe]::Chord(0x5b,0x49)
+            Wait-Settings $Data
+        }
+        $Data.settings = $Data.settingsShortcut
+    }
+    if (!$Data.settings) {
+        Test-Feature $Data 'settings' {
+            [void](Receive-Probe ([ShellProbe]::Settings()))
+            Wait-Settings $Data
+        }
+    }
+    if ($Data.settingsPid) {
+        Close-TestApp (Get-Process -Id $Data.settingsPid -ErrorAction Ignore) 'settings' $Data
+    }
+    if (Get-SettingsWindow) { throw 'Settings remained visible.' }
+}
+function Test-Store($Data) {
+    $Data.store = $false
+    if (!(Test-Path 'Registry::HKEY_CLASSES_ROOT\ms-windows-store')) {
+        $Data.store = 'unavailable'
+        $Data.storeReason = 'No HKCR\ms-windows-store handler'
+        return
+    }
+    $Data.activation = Receive-Probe ([ShellProbe]::Activate('Microsoft.WindowsStore_8wekyb3d8bbwe!App'))
+    if ($Data.activation -le 0) { throw "Store activation returned $($Data.activation)." }
+    $app = Get-Process -Id $Data.activation
+    try {
+        Test-Feature $Data 'store' {
+            Wait-Probe { !$app.HasExited -and [ShellProbe]::AppWindow($app.Id) -ne [IntPtr]::Zero } 8
+        }
+    } finally { Close-TestApp $app 'store' $Data }
+}
+function Get-Toast {
+    # Get-StartApps and the WinRT projection are provided by Windows PowerShell.
+    $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'))
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    foreach ($arg in '-NoProfile','-NonInteractive','-STA','-File',(Join-Path $PSScriptRoot 'shell-toast.ps1')) {
+        $start.ArgumentList.Add($arg)
+    }
+    $worker = [Diagnostics.Process]::Start($start)
+    try {
+        $text = $worker.StandardOutput.ReadToEndAsync()
+        if (!$worker.WaitForExit(30000)) {
+            $worker.Kill()
+            throw 'The toast probe timed out.'
+        }
+        if ($worker.ExitCode -or !$text.Wait(5000)) { throw 'No toast result.' }
+        return $text.Result | ConvertFrom-Json
+    } finally { $worker.Dispose() }
+}
+function Set-ProbeFocus($Window) {
+    $Window.Activate()
+    return Wait-Probe { [ShellProbe]::GetForegroundWindow() -eq $Window.Handle } 3
 }
 function Test-Input($Data) {
     $first = [System.Windows.Forms.Form]::new()
@@ -210,187 +350,214 @@ function Test-Input($Data) {
         $first.Text = 'Shell probe A'
         $second.Text = 'Shell probe B'
         $second.Controls.Add($entry)
-        # Grouped Alt+Tab goes to a different application. These windows
-        # are otherwise just two instances of the same PowerShell host.
-        [ShellProbe]::Group($first.Handle,'Tsuta.Shell.Probe.A')
-        [ShellProbe]::Group($second.Handle,'Tsuta.Shell.Probe.B')
-        $first.Show()
-        $first.Activate()
-        $focused = Wait-Probe { [ShellProbe]::GetForegroundWindow() -eq $first.Handle } 3
-        $second.Show()
-        $second.Activate()
-        [void]$entry.Focus()
-        $Data.focus = $focused -and (Wait-Probe { [ShellProbe]::GetForegroundWindow() -eq $second.Handle } 3)
+        # The two windows otherwise have the same app ID, so Alt+Tab can
+        # legitimately skip one in grouped mode.
+        Invoke-Check "$($Data.phase) app IDs" {
+            [ShellProbe]::Group($first.Handle,'Tsuta.Shell.Probe.A')
+            [ShellProbe]::Group($second.Handle,'Tsuta.Shell.Probe.B')
+        }
         if ($Data.phase -eq 'live') {
-            $Data.client = [ShellProbe]::BarClient($first.Handle)
-            $Data.trayClient = [ShellProbe]::TrayClient($first.Handle)
+            Test-Feature $Data 'client' { Receive-Probe ([ShellProbe]::BarClient($first.Handle)) }
+            Test-Feature $Data 'trayClient' { Receive-Probe ([ShellProbe]::TrayClient($first.Handle)) }
         }
-        if (!$Data.focus) { return }
-        try { $Data.virtual = [ShellProbe]::Virtual() } catch { $Data.virtual = $false }
-        try { $Data.ime = [ShellProbe]::Ime($entry.Handle) } catch { $Data.ime = $false }
-        # The only synthetic input is on this disposable hosted desktop.
-        if ([ShellProbe]::GetForegroundWindow() -eq $second.Handle) {
+        $first.Show()
+        $focused = Set-ProbeFocus $first
+        $second.Show()
+        Test-Feature $Data 'focus' { (Set-ProbeFocus $second) -and $entry.Focus() -and $focused }
+        Test-Feature $Data 'virtual' { Receive-Probe ([ShellProbe]::Virtual($second.Handle)) }
+        Test-Feature $Data 'ime' { [ShellProbe]::Ime($entry.Handle) }
+        # Re-establish focus after each failure, never type into another app.
+        Test-Feature $Data 'altTab' {
+            if (!(Set-ProbeFocus $second)) { throw 'No focus on window B.' }
             [ShellProbe]::Chord(0x12,0x09)
-            $Data.altTab = Wait-Probe { [ShellProbe]::GetForegroundWindow() -eq $first.Handle } 3
-            if ($Data.altTab) {
-                [ShellProbe]::Chord(0x12,0x09)
-                $Data.altTabBack = Wait-Probe { [ShellProbe]::GetForegroundWindow() -eq $second.Handle } 3
-            }
+            Wait-Probe { [ShellProbe]::GetForegroundWindow() -eq $first.Handle } 3
         }
-        if ($Data.phase -eq 'live' -and [ShellProbe]::GetForegroundWindow() -eq $second.Handle) {
-            $Data.clipboardPanel = 'unavailable'
-            try {
+        Test-Feature $Data 'altTabBack' {
+            if (!(Set-ProbeFocus $first)) { throw 'No focus on window A.' }
+            [ShellProbe]::Chord(0x12,0x09)
+            Wait-Probe { [ShellProbe]::GetForegroundWindow() -eq $second.Handle } 3
+        }
+        if ($Data.phase -eq 'live') {
+            Test-Feature $Data 'clipboardPanel' {
+                if (!(Set-ProbeFocus $second) -or !$entry.Focus()) { throw 'No focus on the test field.' }
                 foreach ($sample in 'first shell sample','second shell sample') {
                     [System.Windows.Forms.Clipboard]::SetText($sample)
                     Start-Sleep -Milliseconds 300
                     [System.Windows.Forms.Application]::DoEvents()
                 }
                 [ShellProbe]::Chord(0x5b,0x56)
-                $Data.clipboardPanel = Wait-Probe {
+                Wait-Probe {
                     [ShellProbe]::Front() -eq $Data.shell -and [ShellProbe]::GetForegroundWindow() -ne [ShellProbe]::GetShellWindow()
                 } 4
-                if ($Data.clipboardPanel) {
-                    [System.Windows.Forms.SendKeys]::SendWait('{HOME}{DOWN}{ENTER}')
-                    $Data.clipboardRecall = Wait-Probe { $entry.Text -eq 'first shell sample' } 4
-                    if ([ShellProbe]::Front() -eq $Data.shell) { [System.Windows.Forms.SendKeys]::SendWait('{ESC}') }
-                }
-            } catch { $Data.clipboardPanel = 'unavailable' }
+            }
+            Test-Feature $Data 'clipboardRecall' {
+                if (!$Data.clipboardPanel -or [ShellProbe]::Front() -ne $Data.shell) { throw 'No clipboard panel.' }
+                [System.Windows.Forms.SendKeys]::SendWait('{HOME}{DOWN}{ENTER}')
+                Wait-Probe { $entry.Text -eq 'first shell sample' } 4
+            }
+            if ($Data.clipboardPanel -and [ShellProbe]::Front() -eq $Data.shell) {
+                [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+            }
         }
     } finally {
         foreach ($form in $first,$second) {
             if ($form.IsHandleCreated) {
                 try { [ShellProbe]::Group($form.Handle,'') } catch { Write-Warning 'Could not clear the test window app ID.' }
             }
+            $form.Dispose()
         }
-        $first.Dispose()
-        $second.Dispose()
     }
 }
-function Test-SettingsWindow {
-    foreach ($item in @(Get-Process -Name SystemSettings -ErrorAction Ignore)) {
-        if ([ShellProbe]::Visible($item.Id)) { return $true }
+function Test-Session($Data) {
+    $phase = $Data.phase
+    $Data.shell = [ShellProbe]::Shell()
+    $Data.tray = [ShellProbe]::Tray()
+    $Data.layouts = [ShellProbe]::Layouts()
+    $Data.windowsSnap = [ShellProbe]::WindowsSnap()
+    $Data.icons = [ShellProbe]::Icons()
+    Invoke-Check "$phase notifications" { $Data.notificationState = Receive-Probe ([ShellProbe]::Notifications()) }
+    Invoke-Check "$phase appbar" {
+        $Data.bar = Receive-Probe ([ShellProbe]::Reserved())
+        # This checks for Tsuta's top edge. Explorer normally uses the bottom.
+        if ($phase -eq 'live' -and !$Data.bar) { throw 'No top appbar reservation.' }
     }
-    return $false
-}
-function Test-Session([string]$Phase) {
-    $data = [ordered]@{
-        phase=$Phase
-        shell=[ShellProbe]::Shell()
-        tray=[ShellProbe]::Tray()
-        layouts=[ShellProbe]::Layouts()
-        notificationState=[ShellProbe]::Notifications()
-        windowsSnap=[ShellProbe]::WindowsSnap()
-        icons=[ShellProbe]::Icons()
-        bar=[ShellProbe]::Reserved()
-    }
-    if ($Phase -eq 'live') {
-        [void](Wait-Probe { [ShellProbe]::Immersive() -ne 0 } 8)
-        $data.immersive = '0x{0:X8}' -f [ShellProbe]::Immersive()
+    if ($phase -eq 'live') {
+        Invoke-Check 'immersive result' {
+            [void](Wait-Probe { [ShellProbe]::Immersive() -ne 0 } 8)
+            $Data.immersive = '0x{0:X8}' -f [ShellProbe]::Immersive()
+        }
         foreach ($name in 'ShellReadyEvent','ShellStartupEvent') {
-            try {
+            Test-Feature $Data $name {
                 $signal = [Threading.EventWaitHandle]::OpenExisting("Local\$name")
-                try { $data[$name] = $signal.WaitOne(0) } finally { $signal.Dispose() }
-            } catch { $data[$name] = $false }
+                try { $signal.WaitOne(0) } finally { $signal.Dispose() }
+            }
         }
     }
-    if ($Phase -eq 'live') {
-        [ShellProbe]::Chord(0x5b,0x49)
-        $data.settingsShortcut = Wait-Probe { Test-SettingsWindow } 8
+    Invoke-Check "$phase Settings activation and close" { Test-Settings $Data }
+    Invoke-Check "$phase Store activation and close" { Test-Store $Data }
+    Invoke-Check "$phase toast" {
+        $Data.toast = Get-Toast
+        foreach ($name in 'submitted','history') {
+            if ($Data.toast.$name -ne $true) { Add-Failure "$phase toast $name" 'See the toast record.' }
+        }
     }
-    $data.settings = $data.settingsShortcut -eq $true
-    if (!$data.settings) {
-        try {
-            Start-Process 'ms-settings:'
-            $data.settings = Wait-Probe { Test-SettingsWindow } 8
-        } catch { $data.settings = $false }
-    }
-    $data.store='unavailable'
-    if (Test-Path 'Registry::HKEY_CLASSES_ROOT\ms-windows-store') {
-        try {
-            $app = [ShellProbe]::Activate('Microsoft.WindowsStore_8wekyb3d8bbwe!App')
-            $data.activation = $app
-            $data.store = ($app -gt 0 -and (Wait-Probe { [ShellProbe]::Visible($app) } 8))
-        } catch { $data.store = $false }
-    }
-    try {
-        $json = & powershell.exe -NoProfile -NonInteractive -STA -File (Join-Path $PSScriptRoot 'shell-toast.ps1')
-        if ($LASTEXITCODE -eq 0) { $data.toast = $json | ConvertFrom-Json }
-    } catch { $data.toast = 'unavailable' }
-    Test-Input $data
-    Write-Host ($data | ConvertTo-Json -Compress)
-    return $data
+    Invoke-Check "$phase input" { Test-Input $Data }
+    Write-Host ($Data | ConvertTo-Json -Depth 5 -Compress)
 }
-if (![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
-    Write-Warning 'No interactive desktop. Shell switch, input, Store, Settings and recovery remain untested.'
-    return
+function Show-Shell([string]$Stage) {
+    Write-Host "[$Stage] shell=$([ShellProbe]::Shell()) tray=$([ShellProbe]::Tray()) icons=$([ShellProbe]::Icons()) snap=$([ShellProbe]::WindowsSnap())"
+}
+function Enter-Shell([string]$Stage) {
+    $child = Start-Process -FilePath $exe -ArgumentList '--shell-live' -PassThru
+    try {
+        $ready = Wait-Probe { (Test-Owner 'tsuta-win') -and [ShellProbe]::Icons() } 45
+        Show-Shell $Stage
+        if (!$ready) { throw "No complete replacement desktop and tray. Started PID=$($child.Id), exit=$($child.ExitCode)" }
+        if ($child.Id -ne [ShellProbe]::Shell()) { throw "The initial process $($child.Id) did not keep the desktop." }
+    } finally { $child.Dispose() }
+}
+function Invoke-ShellCommand([string]$Argument) {
+    $child = Start-Process -FilePath $exe -ArgumentList $Argument -PassThru
+    try {
+        if (!$child.WaitForExit(45000)) { throw "$Argument timed out." }
+        Write-Host "$Argument exit=$($child.ExitCode)"
+        if ($child.ExitCode) { throw "$Argument failed." }
+    } finally { $child.Dispose() }
+}
+function Test-Crash([int]$Round) {
+    $old = [ShellProbe]::Shell()
+    if (!$old) { throw 'No replacement desktop to end.' }
+    $owned = Get-Process -Id $old
+    try {
+        [void]$owned.Handle
+        if ($owned.SessionId -ne $session -or $owned.Path -ne $exe -or [ShellProbe]::Shell() -ne $old) {
+            throw 'No test-owned shell. Refusing to end an unrelated process.'
+        }
+        $owned.Kill()
+        $next = if ($Round -eq 1) { 'tsuta-win' } else { 'explorer' }
+        $ok = Wait-Probe { [ShellProbe]::Shell() -ne $old -and (Test-Owner $next) } 40
+        Show-Shell "crash $Round from $old"
+        if (!$ok) { throw "Expected $next to own the desktop and tray." }
+    } finally { $owned.Dispose() }
+}
+function Test-RunnerActive {
+    return [bool](Get-Process -Name tsuta-win -ErrorAction Ignore |
+        Where-Object { $_.SessionId -eq $session -and $_.Path -eq $exe })
+}
+function Restore-Explorer {
+    # Each step gets a chance even after a failed or timed-out leave request.
+    Invoke-Check 'cleanup leave' {
+        if (Test-Owner 'tsuta-win' -DesktopOnly) { Invoke-ShellCommand '--leave-shell' }
+    }
+    Invoke-Check 'cleanup quit' {
+        if (Test-RunnerActive) { Invoke-ShellCommand '--quit' }
+    }
+    Invoke-Check 'cleanup Explorer' {
+        if (![ShellProbe]::Shell() -and !(Wait-Probe { [ShellProbe]::Shell() } 3)) {
+            Write-Host 'Starting Explorer on the unclaimed desktop.'
+            Start-Process -FilePath $explorer
+        }
+        $restored = Wait-Probe { Test-Owner 'explorer' }
+        Show-Shell 'restored'
+        if (!$restored) { throw 'Explorer did not recover both desktop and tray.' }
+    }
+    Invoke-Check 'cleanup processes' {
+        if (!(Wait-Probe { !(Test-RunnerActive) } 10)) { throw 'A test process is still running.' }
+    }
+}
+$session = (Get-Process -Id $PID).SessionId
+if (![Environment]::UserInteractive -or $session -eq 0) {
+    throw 'No interactive desktop. Shell switch, input, Store, Settings and recovery remain untested.'
 }
 Add-Type -AssemblyName System.Windows.Forms
-$before = [ShellProbe]::Shell()
-if ($before -and !(Test-Owner 'explorer')) { throw 'The current desktop is not Explorer.' }
-$reference = Test-Session 'before'
-if ($reference.store -eq $true) {
-    $instance = Get-Process -Id $reference.activation -ErrorAction Ignore
-    if ($instance) { [void]$instance.CloseMainWindow() }
-    if (!(Wait-Probe { ![ShellProbe]::Visible($reference.activation) } 5)) {
-        throw 'Baseline Store window stayed open. A second launch would not be conclusive.'
-    }
-}
-if ($reference.settings) {
-    foreach ($item in @(Get-Process -Name SystemSettings -ErrorAction Ignore)) { [void]$item.CloseMainWindow() }
-    if (!(Wait-Probe { !(Get-Process -Name SystemSettings -ErrorAction Ignore | Where-Object { [ShellProbe]::Visible($_.Id) }) } 5)) {
-        throw 'Baseline Settings window stayed open. A second launch would not be conclusive.'
-    }
-}
-$failures = [Collections.Generic.List[string]]::new()
+$explorer = Join-Path $env:windir 'explorer.exe'
+if ([ShellProbe]::Shell() -and !(Test-Owner 'explorer')) { throw 'The current desktop is not Explorer.' }
+
+$before = [ordered]@{ phase='before' }
+$live = [ordered]@{ phase='live' }
 try {
-    $first = Start-Process -FilePath $exe -ArgumentList '--shell-live' -PassThru
-    if (!(Wait-Probe { (Test-Owner 'tsuta-win') -and [ShellProbe]::Icons() })) {
-        throw "No replacement desktop and tray. Exit code=$($first.ExitCode), shell=$([ShellProbe]::Shell()), tray=$([ShellProbe]::Tray())"
+    Invoke-Check 'baseline' { Test-Session $before }
+    Invoke-Check 'first switch' { Enter-Shell 'first switch' }
+    if (!(Test-Owner 'tsuta-win' -DesktopOnly)) {
+        # A failed startup can leave an ordinary bar. Reset, then give the
+        # remaining tests an independent chance without losing the failure.
+        Restore-Explorer
+        Invoke-Check 'switch retry' { Enter-Shell 'switch retry' }
     }
-    $after = Test-Session 'live'
-    # Keep the recovery tests independent of missing client features.
-    if (!$after.bar -or !$after.client) { $failures.Add('appbar reservation') }
-    if (!$after.trayClient) { $failures.Add('notification icon registration') }
-    if ($reference.settings -and $after.focus -and !$after.settingsShortcut) { $failures.Add('Win+I') }
-    if (!$after.ShellReadyEvent -or !$after.ShellStartupEvent) { $failures.Add('shell ready events') }
-    foreach ($name in 'settings','store','focus','ime','virtual','altTab','altTabBack') {
-        if ($reference[$name] -eq $true -and $after[$name] -ne $true) { $failures.Add($name) }
-    }
-    if ($after.focus -and $after.altTabBack -and 'unavailable' -ne $after.clipboardPanel -and !$after.clipboardRecall) {
-        $failures.Add('clipboard recall')
-    }
-    foreach ($name in 'submitted','history') {
-        if ($reference.toast.$name -eq $true -and $after.toast.$name -ne $true) { $failures.Add("toast $name") }
-    }
-    if (!(Test-Owner 'tsuta-win')) { throw 'Activation replaced the shell' }
-    foreach ($round in 1..2) {
-        $old = [ShellProbe]::Shell()
-        $owned = Get-Process -Id $old
-        if (!$owned -or $owned.Path -ne $exe) { throw 'Refusing to end an unrelated process' }
-        $owned.Kill()
-        $next = if ($round -eq 1) { 'tsuta-win' } else { 'explorer' }
-        if (!(Wait-Probe { [ShellProbe]::Shell() -ne $old -and (Test-Owner $next) })) {
-            throw "After crash $round expected $next"
+    Invoke-Check 'live' {
+        if (!(Test-Owner 'tsuta-win' -DesktopOnly)) {
+            $live.blocked = 'No Tsuta desktop for appbar, tray, startup, app activation, toast and input checks.'
+            Write-Host ($live | ConvertTo-Json -Compress)
+            throw $live.blocked
         }
-        Write-Host "crash $round -> $next"
+        Test-Session $live
+        if ($before.store -eq $true -and $live.store -ne $true) { throw 'Lost Store activation.' }
     }
-    if ($reference.windowsSnap -ge 0 -and [ShellProbe]::WindowsSnap() -ne $reference.windowsSnap) {
-        $failures.Add('Windows snap after recovery')
+    Invoke-Check 'ownership after activation' {
+        Show-Shell 'after activation'
+        if (!(Test-Owner 'tsuta-win') -or [ShellProbe]::Shell() -ne $live.shell) { throw 'Shell changed during the live probes.' }
     }
-    $second = Start-Process -FilePath $exe -ArgumentList '--shell-live' -PassThru
-    if (!(Wait-Probe { (Test-Owner 'tsuta-win') -and [ShellProbe]::Icons() })) { throw 'Second switch failed' }
-    $leave = Start-Process -FilePath $exe -ArgumentList '--leave-shell' -PassThru
-    if (!$leave.WaitForExit(30000) -or $leave.ExitCode -or !(Wait-Probe { Test-Owner 'explorer' })) { throw 'Live return failed' }
-    Write-Host 'Explorer owns desktop and tray again.'
+    foreach ($round in 1..2) { Invoke-Check "crash $round" { Test-Crash $round } }
+    Invoke-Check 'Windows snap after recovery' {
+        $snap = [ShellProbe]::WindowsSnap()
+        Write-Host "[snap recovery] before=$($before.windowsSnap) after=$snap"
+        if ($before.windowsSnap -ge 0 -and $snap -ne $before.windowsSnap) { throw "Expected $($before.windowsSnap), got $snap." }
+    }
+    if (!(Test-Owner 'explorer')) {
+        Add-Failure 'automatic recovery' 'Restoring Explorer before a separate live return test.'
+        Restore-Explorer
+    }
+    Invoke-Check 'second switch' { Enter-Shell 'second switch' }
+    Invoke-Check 'live return' {
+        if (!(Test-Owner 'tsuta-win' -DesktopOnly)) { throw 'No Tsuta desktop to leave.' }
+        Invoke-ShellCommand '--leave-shell'
+        if (!(Wait-Probe { Test-Owner 'explorer' })) { throw 'Explorer did not resume desktop and tray ownership.' }
+        Show-Shell 'live return'
+    }
+} catch {
+    Add-Failure 'supervisor' "$($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))"
 } finally {
-    if ((Get-Process -Id ([ShellProbe]::Shell()) -ErrorAction Ignore).Path -eq $exe) {
-        $leave = Start-Process -FilePath $exe -ArgumentList '--leave-shell' -PassThru
-        [void]$leave.WaitForExit(30000)
-    }
-    if (![ShellProbe]::Shell()) { Start-Process -FilePath (Join-Path $env:WINDIR 'explorer.exe') }
-    if (Get-Process -Name tsuta-win -ErrorAction Ignore | Where-Object Path -EQ $exe) {
-        $quit = Start-Process -FilePath $exe -ArgumentList '--quit' -PassThru
-        [void]$quit.WaitForExit(30000)
-    }
+    Restore-Explorer
 }
+Write-Host (@{phase='summary'; failures=$failures} | ConvertTo-Json -Compress)
 if ($failures.Count) { throw ('Shell checks failed for ' + ($failures -join ', ')) }
