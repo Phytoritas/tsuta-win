@@ -68,7 +68,7 @@ pub(crate) fn menu(app: &App) -> Menu {
     let mut items = Vec::new();
     if app.windows.len() > 1 {
         for open in &app.windows {
-            let name = if open.title.is_empty() { words::untitled() } else { &open.title };
+            let name = open.caption(Some(&app.name));
             let mut item = Item::new(name, Some(Icon::App), Command::Bring(open.id)).ticked(open.active);
             item.picture = app.icon.clone();
             items.push(item);

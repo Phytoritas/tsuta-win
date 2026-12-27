@@ -55,6 +55,20 @@ impl Strip {
 }
 
 #[test]
+fn missing_window_titles_use_the_same_app_name_on_the_bar_and_in_the_preview() {
+    let mut strip = Strip::new(3);
+    for (open, title) in strip.state.apps[0].windows.iter_mut().zip(["  ", "아이콘 1", "Report.md"]) {
+        open.title = title.into();
+    }
+    strip.shown.ask(&strip.state, &mut strip.canvas, |panel, cx| panel.changed(What::Windows, cx));
+    let labels = strip.items();
+    for (index, name) in ["Editor", "Editor", "Report.md"].iter().enumerate() {
+        assert_eq!(labels[index].name, *name);
+        assert_eq!(strip.state.title(WindowId(index as isize + 1)), *name);
+    }
+}
+
+#[test]
 fn the_wheel_and_arrows_reach_every_window_without_moving_the_strip() {
     let mut strip = Strip::new(8);
     let items = strip.items();

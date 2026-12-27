@@ -291,7 +291,7 @@ impl Panel for Preview {
             let tile = self.tile(index, view.area);
             let over = matches!(self.over, Some(Hit::Window(i) | Hit::Close(i)) if i == index);
             touch(canvas, tile, ROW_RADIUS, over, over && self.pressed.is_some(), view);
-            let title = if open.title.is_empty() { words::untitled() } else { &open.title };
+            let title = open.caption(Some(&self.words));
             let end = if over { CLOSE + 14.0 } else { 10.0 };
             let screens = &view.state.tidying.monitors;
             let mut left = tile.x + 10.0;
@@ -396,7 +396,7 @@ impl Panel for Preview {
     fn names(&self, view: &View) -> Vec<Named> {
         let name = |(index, open): (usize, &Open)| Named {
             area: self.tile(index, view.area),
-            name: open.title.clone(),
+            name: open.caption(Some(&self.words)).to_owned(),
             role: Role::Button,
         };
         let mut items: Vec<_> = self.windows.iter().enumerate().map(name).collect();

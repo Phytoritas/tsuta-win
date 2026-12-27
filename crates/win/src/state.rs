@@ -81,6 +81,25 @@ impl App {
     }
 }
 
+/// A UI provider may only know an ordinal. Keep meaningful names such as "Icon Studio 2".
+pub(crate) fn display_name(text: &str) -> Option<&str> {
+    text.lines().map(str::trim).find(|line| {
+        if line.is_empty() {
+            return false;
+        }
+        let Some((prefix, suffix)) = line.split_once(char::is_whitespace) else { return true };
+        let number = suffix.trim().trim_start_matches('#').trim();
+        !(matches!(prefix, "아이콘" | "앱") || prefix.eq_ignore_ascii_case("icon") || prefix.eq_ignore_ascii_case("app"))
+            || !number.chars().all(|c| c.is_ascii_digit())
+    })
+}
+
+impl Open {
+    pub(crate) fn caption<'a>(&'a self, application: Option<&'a str>) -> &'a str {
+        display_name(&self.title).or_else(|| application.and_then(display_name)).unwrap_or(crate::words::untitled())
+    }
+}
+
 /// An icon that a program without a window keeps beside the clock.
 #[derive(Clone, Debug)]
 pub struct TrayIcon {
@@ -441,10 +460,12 @@ impl State {
         self.icons.get(key)
     }
 
-    /// The title of a window, or a word for a window without one.
+    /// The window title, falling back to the same name as its taskbar button.
     pub fn title(&self, window: WindowId) -> &str {
-        let title = self.apps.iter().flat_map(|app| &app.windows).find(|open| open.id == window).map(|open| &open.title[..]);
-        title.filter(|title| !title.is_empty()).unwrap_or_else(|| words::untitled())
+        self.apps
+            .iter()
+            .find_map(|app| app.windows.iter().find(|open| open.id == window).map(|open| open.caption(Some(&app.name))))
+            .unwrap_or(words::untitled())
     }
 }
 

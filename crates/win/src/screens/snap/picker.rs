@@ -179,7 +179,7 @@ impl Picker {
         }
         icon(canvas, view, app, Rect::new(area.x + 10.0, area.y + 8.0, 18.0, 18.0));
         let line = Rect::new(area.x + 36.0, area.y, area.w - 46.0, LINE);
-        let title = if open.title.is_empty() { app.name.as_str() } else { open.title.as_str() };
+        let title = open.caption(Some(&app.name));
         let style = if selected { parts::bold(12.5) } else { parts::fact(view.state.dark) };
         canvas.text(title, line, style.keeping(Keep::Ends), ink);
         if picture.is_empty() {
@@ -405,8 +405,8 @@ impl Panel for Picker {
             .filter_map(|card| {
                 let choice = self.choices.get(card.index)?;
                 let app = view.state.app(&choice.key)?;
-                let name =
-                    if choice.open.title.is_empty() { app.name.clone() } else { format!("{}, {}", app.name, choice.open.title) };
+                let title = choice.open.caption(Some(&app.name));
+                let name = if title == app.name { app.name.clone() } else { format!("{}, {title}", app.name) };
                 Some(Named { area: card.area, name, role: Role::Entry(self.selected == card.index) })
             })
             .collect();

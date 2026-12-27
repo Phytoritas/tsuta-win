@@ -142,7 +142,7 @@ impl Switcher {
         if let Some(group) = visit.group() {
             for card in &self.layout.cards {
                 let Some(open) = group.windows.get(card.index) else { continue };
-                let title = if open.title.is_empty() { words::untitled() } else { &open.title };
+                let title = open.caption(view.state.app(&group.key).map(|app| app.name.as_str()));
                 let mut name = format!("{}. {title}", card.index + 1);
                 if open.minimized {
                     name.push_str(&format!(", {}", words::switch_minimized()));

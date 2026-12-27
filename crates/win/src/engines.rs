@@ -415,8 +415,18 @@ impl Engines {
                 app.program = self.programs.get(&app.key).cloned();
             }
             app.icon = state.icons.get(&app.key).cloned();
-            if let Some(name) = self.names.get(&app.key).filter(|_| app.pin.is_none()) {
+            if let Some(name) = self.names.get(&app.key).filter(|n| app.pin.is_none() && display_name(n).is_some()) {
                 app.name = name.clone();
+            }
+            if display_name(&app.name).is_none() {
+                let file = self.programs.get(&app.key).and_then(|p| p.path.as_deref());
+                app.name = file
+                    .and_then(Path::file_stem)
+                    .and_then(|s| s.to_str())
+                    .and_then(display_name)
+                    .or_else(|| app.windows.iter().find_map(|open| display_name(&open.title)))
+                    .unwrap_or(words::either("앱", "Application"))
+                    .to_owned();
             }
             if app.icon.is_none() && !self.asked.contains(&app.key) {
                 self.ask_look(&app.key, app.windows.first().map(|open| open.id));
@@ -956,11 +966,8 @@ impl Engines {
             id: icon.id.clone(),
             key: icon.key.clone(),
             promoted: icon.promoted,
-            name: if icon.name.is_empty() && icon.key.as_deref() == Some(tray::REMOVAL) {
-                words::either("안전하게 제거", "Safely remove hardware").into()
-            } else {
-                icon.name.clone()
-            },
+            // Resolve together with the other process information in see_calls.
+            name: String::new(),
             look,
             plain: icon.plain,
             calls: false,
@@ -972,6 +979,11 @@ impl Engines {
         let list = self.shell.windows().map(|windows| windows.list()).unwrap_or_default();
         let mut changed = false;
         for (icon, shown) in self.tray.iter().zip(&mut state.tray) {
+            let name = tray_name(icon, &state.apps, &self.names);
+            if shown.name != name {
+                name.clone_into(&mut shown.name);
+                changed = true;
+            }
             let calls = icon.process.is_some_and(|process| list.is_calling(process));
             changed |= std::mem::replace(&mut shown.calls, calls) != calls;
         }
@@ -2044,6 +2056,39 @@ impl Engines {
     }
 }
 
+/// The shell can send a picture before its tooltip or before the first application window.
+/// Only use matching process or file identities, never a row number or an internal ID.
+fn tray_name<'a>(icon: &'a tray::TrayIcon, apps: &'a [App], names: &'a HashMap<String, String>) -> &'a str {
+    if let Some(tip) = display_name(&icon.name) {
+        return tip;
+    }
+    if icon.key.as_deref() == Some(tray::REMOVAL) {
+        return words::either("안전하게 제거", "Safely remove hardware");
+    }
+    let file = icon.key.as_deref().and_then(|key| {
+        let (uid, path) = key.split_once(':')?;
+        uid.parse::<u32>().ok()?;
+        Path::new(path).extension()?.eq_ignore_ascii_case("exe").then_some(path)
+    });
+    if let Some(name) = file.and_then(|path| names.get(path)).and_then(|n| display_name(n)) {
+        return name;
+    }
+    let mut matching = apps.iter().filter(|app| {
+        file == Some(app.key.as_str()) || icon.process.is_some_and(|pid| pid != 0 && app.windows.iter().any(|w| w.process == pid))
+    });
+    if let Some(app) = matching.next()
+        && matching.next().is_none()
+        && let Some(name) = display_name(&app.name)
+    {
+        return name;
+    }
+    icon.application
+        .as_deref()
+        .and_then(display_name)
+        .or_else(|| file.and_then(|file| Path::new(file).file_stem()?.to_str()).and_then(display_name))
+        .unwrap_or(words::either("백그라운드 앱", "Background app"))
+}
+
 fn tables_enabled(state: Option<tsuta_takeover::State>) -> bool {
     state.is_some_and(|s| s.enabled(tsuta_takeover::Part::FileTables))
 }
@@ -2222,6 +2267,42 @@ mod tests {
         }
         drop(engines);
         away(&home);
+    }
+
+    #[test]
+    fn tray_labels_survive_missing_tooltips_late_names_and_unrelated_profiles() {
+        let _turn = words::speak(trellis_words::Language::Korean);
+        let mut icon = tray::TrayIcon {
+            id: "live-5".into(),
+            key: Some("guid:example".into()),
+            promoted: false,
+            name: " \n아이콘 1".into(),
+            application: Some("Slack".into()),
+            picture: None,
+            plain: false,
+            process: Some(27),
+        };
+        let mut names = HashMap::new();
+        let app = |pid: u32, name: &str| App {
+            name: name.into(),
+            windows: vec![Open { process: pid, ..Open::default() }],
+            ..App::default()
+        };
+        assert_eq!(tray_name(&icon, &[], &names), "Slack");
+        assert_eq!(tray_name(&icon, &[app(27, "Slack Desktop")], &names), "Slack Desktop");
+        assert_eq!(tray_name(&icon, &[app(27, "One"), app(27, "Two")], &names), "Slack");
+        icon.name = " Icon 2\n  Icon Studio 2 \nStatus".into();
+        assert_eq!(tray_name(&icon, &[], &names), "Icon Studio 2");
+        icon.name.clear();
+        icon.application = None;
+        icon.key = Some(r"1:c:\apps\client.exe".into());
+        assert_eq!(tray_name(&icon, &[], &names), "client");
+        names.insert(r"c:\apps\client.exe".into(), "카카오톡".into());
+        assert_eq!(tray_name(&icon, &[], &names), "카카오톡");
+        icon.key = Some(tray::REMOVAL.into());
+        assert_eq!(tray_name(&icon, &[], &names), "안전하게 제거");
+        icon.key = None;
+        assert_eq!(tray_name(&icon, &[], &names), "백그라운드 앱");
     }
 
     #[test]

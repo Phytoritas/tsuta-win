@@ -99,6 +99,7 @@ fn of_the_bar(key: &Option<String>) -> bool {
 struct Client {
     id: String,
     key: Option<String>,
+    application: Option<Arc<str>>,
     recipient: Recipient,
     hidden: bool,
     tip: String,
@@ -365,12 +366,13 @@ impl Link {
             if process == 0 || update.message == NIM_SETVERSION {
                 return false;
             }
-            let key = key(address, process);
+            let (key, application) = identify(address, process);
             book.next += 1;
             let id = format!("live-{}", book.next);
             book.clients.push(Client {
                 id,
                 key,
+                application,
                 recipient: Recipient {
                     address,
                     process,
@@ -387,7 +389,11 @@ impl Link {
         };
         if update.message == NIM_ADD {
             client.recipient.address = address;
-            client.recipient.process = process_of(address.window.handle());
+            let process = process_of(address.window.handle());
+            if process != client.recipient.process {
+                (client.key, client.application) = identify(address, process);
+                client.recipient.process = process;
+            }
             client.recipient.version = 0;
             client.hidden = false;
             client.activity = Activity::default();
@@ -475,12 +481,17 @@ impl Link {
     }
 }
 
-fn key(address: Address, process: u32) -> Option<String> {
-    if let Some(guid) = address.guid {
-        return Some(format!("guid:{guid:?}"));
-    }
-    let file = Process::open(process)?.path()?;
-    Some(format!("{}:{}", address.uid, file.to_str()?.to_lowercase()))
+// Resolve once on registration, never while painting or processing a new badge.
+fn identify(address: Address, process: u32) -> (Option<String>, Option<Arc<str>>) {
+    let file = Process::open(process).and_then(|p| p.path());
+    let key = match address.guid {
+        Some(guid) => Some(format!("guid:{guid:?}")),
+        None => file
+            .as_ref()
+            .and_then(|p| p.to_str())
+            .map(|p| format!("{}:{}", address.uid, p.to_lowercase())),
+    };
+    (key, file.as_deref().and_then(super::application))
 }
 
 fn merge(icons: &mut Vec<TrayIcon>, clients: Vec<Client>, pins: &snapshots::Pins) {
@@ -515,6 +526,7 @@ fn merge(icons: &mut Vec<TrayIcon>, clients: Vec<Client>, pins: &snapshots::Pins
                 id: client.id.clone(),
                 key: None,
                 name: String::new(),
+                application: None,
                 promoted: place(&client.key).is_some(),
                 picture: None,
                 plain: false,
@@ -523,13 +535,16 @@ fn merge(icons: &mut Vec<TrayIcon>, clients: Vec<Client>, pins: &snapshots::Pins
             additional.last_mut().unwrap()
         };
         icon.process = Some(client.recipient.process);
+        if client.application.is_some() {
+            icon.application = client.application;
+        }
         if client.recipient.ready() {
             icon.id = client.id;
         }
         if icon.key.is_none() {
             icon.key = client.key;
         }
-        if !client.tip.is_empty() {
+        if !client.tip.trim().is_empty() {
             icon.name = client.tip;
         }
         if client.picture.is_some() {
@@ -582,7 +597,7 @@ mod tests {
             guid: Some(windows::core::GUID::from_u128(7)),
         };
         let link = Link::default();
-        let key = key(address, std::process::id());
+        let (key, application) = identify(address, std::process::id());
         let picture = |red| Picture {
             width: 1,
             height: 1,
@@ -593,6 +608,7 @@ mod tests {
             key: key.clone(),
             promoted: true,
             name: "Test".into(),
+            application: None,
             picture: Some(picture(10)),
             plain: false,
             process: None,
@@ -635,6 +651,13 @@ mod tests {
         let mut first = Vec::new();
         early.merge(&mut first);
         assert!(first[0].promoted);
+        assert!(first[0].name.is_empty());
+        assert_eq!(first[0].application, application);
+        assert_eq!(
+            first[0].application,
+            super::super::application(&std::env::current_exe().unwrap())
+        );
+        assert_eq!(icons[0].name, "Test");
         link.act(&TrayWish::Places(vec![(
             id.clone(),
             Rect::new(5, 5, 32, 32),
@@ -664,6 +687,7 @@ mod tests {
             id: REMOVAL.into(),
             key: Some(REMOVAL.into()),
             name: String::new(),
+            application: None,
             promoted: true,
             picture: None,
             plain: false,
@@ -672,6 +696,7 @@ mod tests {
         let client = |id: &str| Client {
             id: id.into(),
             key: Some(id.into()),
+            application: None,
             tip: id.into(),
             recipient: Recipient {
                 address: Address::default(),
@@ -736,6 +761,7 @@ mod tests {
             )),
             promoted: false,
             name: name.into(),
+            application: None,
             picture: None,
             plain: true,
             process: None,

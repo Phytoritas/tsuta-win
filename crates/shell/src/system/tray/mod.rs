@@ -55,6 +55,8 @@ pub struct TrayIcon {
     pub promoted: bool,
     /// What the program says about itself.
     pub name: String,
+    /// The executable stem, never a path. Also available on a GUID-only registration.
+    pub application: Option<Arc<str>>,
     /// None when neither a live picture nor a saved one is available.
     pub picture: Option<Picture>,
     /// It is a sign in one grey tone, made for the ground of the taskbar. On another one it needs another colour.
@@ -65,6 +67,11 @@ pub struct TrayIcon {
 
 /// Safely remove hardware. It is only there while such a device is plugged in.
 pub const REMOVAL: &str = "guid:7820AE78-23E3-4229-82C1-E41CB67D5B9C";
+
+fn application(path: &std::path::Path) -> Option<Arc<str>> {
+    let stem = path.file_stem()?.to_str()?.trim();
+    (!stem.is_empty()).then(|| Arc::from(stem))
+}
 
 /// What the user wants from them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -149,6 +156,7 @@ impl Devices {
                 key: Some(REMOVAL.into()),
                 promoted: true,
                 name: String::new(),
+                application: None,
                 picture: None,
                 plain: false,
                 process: None,
@@ -545,6 +553,7 @@ impl Keeper {
                     key: before.and_then(|known| known.icon.key.clone()),
                     promoted: index < promoted,
                     name,
+                    application: before.and_then(|known| known.icon.application.clone()),
                     picture,
                     plain,
                     process: None,

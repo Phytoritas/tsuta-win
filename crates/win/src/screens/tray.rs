@@ -98,12 +98,7 @@ impl Tray {
             }
             let name = match icon {
                 None => words::windows_tray().to_owned(),
-                Some(icon) => icon
-                    .name
-                    .lines()
-                    .map(str::trim)
-                    .find(|line| !line.is_empty())
-                    .map_or_else(|| format!("{} {}", words::either("아이콘", "Icon"), self.rows.len() + 1), str::to_owned),
+                Some(icon) => icon.name.clone(),
             };
             self.rows.push(Row { icon: icon.cloned(), name, pinned, top: y });
             y += ROW;

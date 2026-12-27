@@ -157,6 +157,12 @@ struct Saved {
 
 impl Saved {
     fn give(self, icon: &mut TrayIcon) {
+        // The executable belongs to a matched live button, not just a stale registry row.
+        icon.application = self
+            .entry
+            .text(w!("ExecutablePath"))
+            .as_deref()
+            .and_then(|path| super::application(std::path::Path::new(path)));
         icon.key = Some(self.key);
         if icon.picture.is_none()
             && let Some((picture, plain)) = self.entry.picture()
@@ -402,6 +408,7 @@ mod tests {
         TrayIcon {
             id: name.into(),
             name: name.into(),
+            application: None,
             promoted: false,
             key: None,
             picture: Some(Picture {

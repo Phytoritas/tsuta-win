@@ -773,8 +773,8 @@ impl<F: Frames> Program<F> {
                 // Two bars can show the same app. Its preview follows the new bar, and a delayed
                 // leave from the old bar must not dismiss the new preview.
                 let shown = self.screen(Screen::Preview).filter(|pane| pane.is_open()).map(|pane| pane.shown.room);
-                let from = origin.and_then(|o| self.sites.get(o.site).map(|site| (site.room.monitor, o.anchor)));
-                let elsewhere = shown.zip(from).is_some_and(|(room, (monitor, _))| room.monitor != monitor);
+                let from = origin.and_then(|o| self.sites.get(o.site));
+                let elsewhere = shown.zip(from).is_some_and(|(room, site)| room.monitor != site.room.monitor);
                 let known = self.state.hint == *hint
                     && !elsewhere
                     && shown.is_some_and(|room| room.anchor == origin.and_then(|o| o.anchor));

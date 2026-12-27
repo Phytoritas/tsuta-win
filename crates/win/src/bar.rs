@@ -197,9 +197,12 @@ impl Bar {
         self.spots.iter().find(|spot| spot.piece == *piece).map(|spot| spot.area)
     }
 
-    /// Hit targets include uneven gaps between neighbours. A popup belongs under the visible button.
+    /// App hit targets include uneven gaps. Keep their popups under the visible icons.
     fn anchor(&self, piece: &Piece) -> Option<Rect> {
-        self.spots.iter().find(|spot| spot.piece == *piece).map(|spot| spot.body)
+        self.spots.iter().find(|spot| spot.piece == *piece).map(|spot| match piece {
+            Piece::App(_) | Piece::Rest => spot.body,
+            _ => spot.area,
+        })
     }
 
     /// Every part with its place, for examples.
@@ -930,7 +933,7 @@ impl Panel for Bar {
         let Some(app) = self.apps(&cx.view).get(index).copied() else { return false };
         let piece = Piece::App(app.key.clone());
         if self.spot(&piece).is_none()
-            && let Some(area) = self.spot(&Piece::Rest)
+            && let Some(area) = self.anchor(&Piece::Rest)
         {
             cx.orders.from(area);
         }

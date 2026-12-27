@@ -161,7 +161,7 @@ impl Switcher {
                 canvas.text(words::switch_minimized(), line, small(view.state.dark).aligned(Align::Center), ink);
             }
         }
-        let title = if open.title.is_empty() { words::untitled() } else { &open.title };
+        let title = open.caption(app.map(|app| app.name.as_str()));
         let line = Rect::new(area.x + 10.0, picture.bottom(), area.w - 20.0, 30.0);
         let style = if chosen { bold(12.5) } else { fact(view.state.dark) };
         canvas.text(title, line, style.keeping(Keep::Ends).aligned(Align::Center), ink);
