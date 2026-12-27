@@ -66,7 +66,9 @@ impl Preview {
     }
 
     fn hit(&self, point: Point) -> Option<(&Glyph, Point)> {
-        if self.presented != self.requested { return None; }
+        if self.presented != self.requested {
+            return None;
+        }
         let frame = self.frame.as_ref()?;
         let origin = self.origin(frame);
         let p = Point { x: (point.x - origin.x) / self.factor, y: (point.y - origin.y) / self.factor };
@@ -85,21 +87,29 @@ impl Preview {
     }
 
     fn link_at(&self, point: Point) -> Option<Arc<str>> {
-        if !self.contains(point) { return None; }
+        if !self.contains(point) {
+            return None;
+        }
         let (glyph, p) = self.hit(point)?;
         glyph.area.contains(p).then(|| glyph.link.clone()).flatten()
     }
 
     fn selection(&self, selected: Range<usize>) -> Option<String> {
-        if self.presented != self.requested { return None; }
+        if self.presented != self.requested {
+            return None;
+        }
         let pages = &self.frame.as_ref()?.pages;
-        if selected.start < pages.first()?.span.start || selected.end > pages.last()?.span.end { return None; }
+        if selected.start < pages.first()?.span.start || selected.end > pages.last()?.span.end {
+            return None;
+        }
         let mut result = String::new();
         for page in pages {
             let mut hits = page.glyphs.iter().filter(|g| g.file.start < selected.end && g.file.end > selected.start);
             if let Some(first) = hits.next() {
                 let last = hits.next_back().unwrap_or(first);
-                if !result.is_empty() { result.push('\n'); }
+                if !result.is_empty() {
+                    result.push('\n');
+                }
                 result.push_str(&page.text[first.bytes.start..last.bytes.end]);
             }
         }
@@ -107,14 +117,24 @@ impl Preview {
     }
 
     fn draw(&mut self, ui: &mut Ui<'_>, area: Rect, doc: &Document, zoom: u16) {
-        if area.w < 30. || area.h < 10. { return; }
+        if area.w < 30. || area.h < 10. {
+            return;
+        }
         self.area = area;
         self.request(ui, doc, zoom);
         let t = ui.theme;
         if self.failed || self.frame.is_none() {
-            let label = if self.failed { tr("미리 보기를 열 수 없어요. 원문을 확인해 주세요.", "Preview unavailable. Open the source.") }
-                else { tr("미리 보기를 준비하고 있어요…", "Preparing preview…") };
-            ui.canvas.text(label, Rect::new(area.x+12., area.y+6.,area.w-24.,28.), Style::new(13., Weight::Regular), t.ink_soft);
+            let label = if self.failed {
+                tr("미리 보기를 열 수 없어요. 원문을 확인해 주세요.", "Preview unavailable. Open the source.")
+            } else {
+                tr("미리 보기를 준비하고 있어요…", "Preparing preview…")
+            };
+            ui.canvas.text(
+                label,
+                Rect::new(area.x + 12., area.y + 6., area.w - 24., 28.),
+                Style::new(13., Weight::Regular),
+                t.ink_soft,
+            );
             return;
         }
         let frame = self.frame.as_ref().unwrap();
@@ -124,17 +144,31 @@ impl Preview {
         let selected = doc.selected();
         let mut accessible = String::new();
         let mut end = doc.top;
+        let scale = ui.scale;
         ui.canvas.clipped(area, |canvas| {
             for page in &frame.pages {
-                let rect = Rect::new(origin.x, origin.y + page.top * factor, width, page.height * factor);
-                if rect.overlap(area).is_empty() { continue; }
+                let mut rect = Rect::new(origin.x, origin.y + page.top * factor, width, page.height * factor);
+                if rect.overlap(area).is_empty() {
+                    continue;
+                }
+                // Use one bitmap pixel per display pixel, including at fractional DPI.
+                if (rect.w * scale - page.picture.width as f32).abs() < 1. {
+                    rect = Rect::new(
+                        canvas.snap(rect.x),
+                        canvas.snap(rect.y),
+                        page.picture.width as f32 / scale,
+                        page.picture.height as f32 / scale,
+                    );
+                }
                 canvas.picture(&page.picture, rect, 0., 1.);
                 accessible.push_str(&page.text);
                 accessible.push('\n');
                 for g in &page.glyphs {
                     let r = g.area;
                     let r = Rect::new(origin.x + r.x * factor, origin.y + r.y * factor, r.w * factor, r.h * factor);
-                    if r.y >= area.bottom() || r.bottom() < area.y { continue; }
+                    if r.y >= area.bottom() || r.bottom() < area.y {
+                        continue;
+                    }
                     end = end.max(g.file.end);
                     if !selected.is_empty() && g.file.start < selected.end && g.file.end > selected.start {
                         canvas.fill(r, t.accent_soft);
@@ -143,9 +177,13 @@ impl Preview {
             }
         });
         ui.document(area, PREVIEW, if accessible.trim().is_empty() { "Markdown" } else { &accessible });
-        let visible = if frame.last && frame.offset == 0. && frame.pages.last().is_some_and(|p| (p.top+p.height)*factor <= area.h+1.) {
-            doc.len()
-        } else { end.saturating_sub(doc.top).max(1) };
+        let visible =
+            if frame.last && frame.offset == 0. && frame.pages.last().is_some_and(|p| (p.top + p.height) * factor <= area.h + 1.)
+            {
+                doc.len()
+            } else {
+                end.saturating_sub(doc.top).max(1)
+            };
         ui.scrollbar(Rect::new(area.right() - 10., area.y, 10., area.h), READ_SCROLL, doc.top, visible, doc.len());
     }
 }
@@ -161,14 +199,18 @@ impl Notepad {
 
     pub(super) fn selection(&self) -> String {
         let selected = self.doc().selected();
-        if !self.reading() { return self.doc().text(selected); }
-        self.preview.selection(selected.clone()).unwrap_or_else(|| {
-            trellis_documents::markup::Markdown::plain(&self.doc().text(selected))
-        })
+        if !self.reading() {
+            return self.doc().text(selected);
+        }
+        self.preview
+            .selection(selected.clone())
+            .unwrap_or_else(|| trellis_documents::markup::Markdown::plain(&self.doc().text(selected)))
     }
 
     pub(super) fn switch(&mut self, id: u64) {
-        if !self.doc().is_markdown() { return; }
+        if !self.doc().is_markdown() {
+            return;
+        }
         let mode = match (id, self.doc().mode()) {
             (SPLIT, Mode::Split) => Mode::Source,
             (SPLIT, _) => Mode::Split,
@@ -179,11 +221,15 @@ impl Notepad {
         self.reading = false;
         self.rows.clear();
         self.follow = false;
-        if mode == Mode::Source { self.preview = Preview::default(); }
+        if mode == Mode::Source {
+            self.preview = Preview::default();
+        }
     }
 
     pub(super) fn edit_source(&mut self) {
-        if self.doc().mode() == Mode::Preview { self.switch(TOGGLE); }
+        if self.doc().mode() == Mode::Preview {
+            self.switch(TOGGLE);
+        }
         self.reading = false;
     }
 
@@ -217,13 +263,22 @@ impl Notepad {
     pub(super) fn scroll_preview(&mut self, delta: f32) {
         let Some(frame) = &self.preview.frame else { return };
         let offset = frame.offset + delta / self.preview.factor;
-        if delta > 0. && frame.last && frame.pages.last().is_some_and(|p| p.top + p.height <= frame.offset + self.preview.area.h / self.preview.factor + 1.) {
+        if delta > 0.
+            && frame.last
+            && frame
+                .pages
+                .last()
+                .is_some_and(|p| p.top + p.height <= frame.offset + self.preview.area.h / self.preview.factor + 1.)
+        {
             return;
         }
-        let at = if offset <= 0. && frame.pages.first().is_some_and(|p| p.span.start < 32) { 0 }
-        else if let Some(glyph) = frame.pages.iter().flat_map(|s| &s.glyphs)
-            .find(|g| g.area.y + g.area.h * 0.5 >= offset) { glyph.file.start }
-        else { frame.pages.last().map_or(0, |p| p.span.end) };
+        let at = if offset <= 0. && frame.pages.first().is_some_and(|p| p.span.start < 32) {
+            0
+        } else if let Some(glyph) = frame.pages.iter().flat_map(|s| &s.glyphs).find(|g| g.area.y + g.area.h * 0.5 >= offset) {
+            glyph.file.start
+        } else {
+            frame.pages.last().map_or(0, |p| p.span.end)
+        };
         self.doc_mut().top = self.doc().boundary(at);
         self.follow = false;
     }
@@ -237,12 +292,15 @@ impl Notepad {
                 if let Some(url) = self.preview.link.take().filter(|s| Some(s) == link.as_ref()) {
                     if let Some(name) = url.strip_prefix('#') {
                         let tag = format!("[^{name}]:");
-                        if let Some(found) = self.doc().find(&Document::search(&tag, false, true).map_err(io::Error::other)?, 0)? {
+                        if let Some(found) =
+                            self.doc().find(&Document::search(&tag, false, true).map_err(io::Error::other)?, 0)?
+                        {
                             self.doc_mut().set(found.start, false);
                             self.follow = true;
                         }
                     } else if web_link(&url) {
-                        let result = unsafe { ShellExecuteW(Some(cx.hwnd), w!("open"), &HSTRING::from(&*url), None, None, SW_SHOWNORMAL) };
+                        let result =
+                            unsafe { ShellExecuteW(Some(cx.hwnd), w!("open"), &HSTRING::from(&*url), None, None, SW_SHOWNORMAL) };
                         if result.0 as isize <= 32 {
                             return Err(io::Error::other(tr("링크를 열 수 없어요.", "Unable to open this link.")));
                         }
@@ -250,7 +308,9 @@ impl Notepad {
                 }
             }
             Event::Right(_) => {
-                if let Some(id) = cx.menu(&[(COPY, tr("복사", "Copy")), (SELECT, tr("모두 선택", "Select all")), (FIND, tr("찾기", "Find"))]) {
+                if let Some(id) =
+                    cx.menu(&[(COPY, tr("복사", "Copy")), (SELECT, tr("모두 선택", "Select all")), (FIND, tr("찾기", "Find"))])
+                {
                     self.command(cx, id)?;
                 }
             }
@@ -273,10 +333,14 @@ impl Notepad {
 }
 
 fn web_link(url: &str) -> bool {
-    let Some((scheme, rest)) = url.split_once("://") else { return false; };
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
     let host = rest.split(['/', '?', '#']).next().unwrap_or("");
     (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
-        && !host.is_empty() && !host.contains('@') && !url.contains(['\\', '"', '<', '>'])
+        && !host.is_empty()
+        && !host.contains('@')
+        && !url.contains(['\\', '"', '<', '>'])
         && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 

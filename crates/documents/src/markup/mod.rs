@@ -67,14 +67,38 @@ fn decode(bytes: &[u8]) -> String {
     }
 }
 fn markdown(s: &str, ink: Ink, images: Images) -> Vec<Block> {
-    use pulldown_cmark::{Options, Parser};
+    markdown_with(s, ink, images, &mut |_, _| {})
+}
+
+fn markdown_with(
+    s: &str,
+    ink: Ink,
+    images: Images,
+    trace: &mut dyn FnMut(&str, std::ops::Range<usize>),
+) -> Vec<Block> {
+    use pulldown_cmark::{Event, Options, Parser};
     let flags = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_MATH;
     let mut html = String::new();
-    pulldown_cmark::html::push_html(&mut html, Parser::new_ext(s, flags));
+    let events = Parser::new_ext(s, flags)
+        .into_offset_iter()
+        .map(|(event, span)| {
+            match &event {
+                Event::Text(t)
+                | Event::Code(t)
+                | Event::InlineMath(t)
+                | Event::DisplayMath(t)
+                | Event::Html(t) => trace(t, span),
+                Event::TaskListMarker(checked) => trace(if *checked { "☑" } else { "☐" }, span),
+                Event::SoftBreak | Event::HardBreak => trace("\n", span),
+                _ => {}
+            }
+            event
+        });
+    pulldown_cmark::html::push_html(&mut html, events);
     html::read(&html, ink, images)
 }
 #[cfg(feature = "formats")]

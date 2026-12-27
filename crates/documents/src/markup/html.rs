@@ -84,7 +84,8 @@ impl Images<'_> {
                     };
                     let part = part.to_str()?;
                     let raw = part.split('.').next()?.trim().to_ascii_uppercase();
-                    if raw.is_empty() || part.ends_with(['.', ' '])
+                    if raw.is_empty()
+                        || part.ends_with(['.', ' '])
                         || matches!(raw.as_str(), "CON" | "PRN" | "NUL" | "AUX")
                         || raw
                             .strip_prefix("COM")
@@ -145,8 +146,17 @@ impl Images<'_> {
 
 #[test]
 fn local_names_use_utf8_and_stay_under_the_document() {
-    assert_eq!(image_name("%ED%95%9C%20%EA%B8%80.bmp").as_deref(), Some("한 글.bmp"));
-    for value in ["%2F%2Fshare/test.png", "a/%2e%2e/file.png", "C%3a/foo.png", "%5c%5Chost/file.png", "a%00.png"] {
+    assert_eq!(
+        image_name("%ED%95%9C%20%EA%B8%80.bmp").as_deref(),
+        Some("한 글.bmp")
+    );
+    for value in [
+        "%2F%2Fshare/test.png",
+        "a/%2e%2e/file.png",
+        "C%3a/foo.png",
+        "%5c%5Chost/file.png",
+        "a%00.png",
+    ] {
         assert!(image_name(value).is_none());
     }
 }

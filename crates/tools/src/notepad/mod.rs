@@ -303,23 +303,30 @@ impl Notepad {
     fn choose_defaults(&self, cx: &Context) -> io::Result<()> {
         use tsuta_takeover::settings::{self, NOTEPAD_EXTENSIONS};
         if !settings::notepad_registered() {
-            cx.notice("Tsuta Notepad", tr(
-                "먼저 Tsuta Win의 ‘Windows 대신’에서 메모장을 켜고 적용해 주세요.",
-                "First enable Notepad in Tsuta Win under “In place of Windows” and select Apply.",
-            ));
+            cx.notice(
+                "Tsuta Notepad",
+                tr(
+                    "먼저 Tsuta Win의 ‘Windows 대신’에서 메모장을 켜고 적용해 주세요.",
+                    "First enable Notepad in Tsuta Win under “In place of Windows” and select Apply.",
+                ),
+            );
             return Ok(());
         }
-        let labels = std::iter::zip(NOTEPAD_EXTENSIONS, settings::notepad_defaults()).map(|(ext, selected)| {
-            let state = match selected {
-                Some(true) => tr("Tsuta 메모장이 기본 앱이에요", "Tsuta Notepad is the default"),
-                Some(false) => tr("다른 앱으로 열려요", "Opens in another app"),
-                None => tr("기본 앱을 확인할 수 없어요", "Default unavailable"),
-            };
-            format!("{ext}     {state}")
-        }).collect::<Vec<_>>();
+        let labels = std::iter::zip(NOTEPAD_EXTENSIONS, settings::notepad_defaults())
+            .map(|(ext, selected)| {
+                let state = match selected {
+                    Some(true) => tr("Tsuta 메모장이 기본 앱이에요", "Tsuta Notepad is the default"),
+                    Some(false) => tr("다른 앱으로 열려요", "Opens in another app"),
+                    None => tr("기본 앱을 확인할 수 없어요", "Default unavailable"),
+                };
+                format!("{ext}     {state}")
+            })
+            .collect::<Vec<_>>();
         let mut entries = vec![(DEFAULTS, tr("Windows에서 기본 앱 선택", "Choose defaults in Windows")), (0, "")];
         entries.extend(labels.iter().map(|s| (DEFAULTS, s.as_str())));
-        if cx.menu(&entries) == Some(DEFAULTS) { settings::choose_notepad()?; }
+        if cx.menu(&entries) == Some(DEFAULTS) {
+            settings::choose_notepad()?;
+        }
         Ok(())
     }
 
@@ -459,7 +466,9 @@ impl Notepad {
                 }
             }
             PASTE => {
-                if !self.reading() && let Some(s) = cx.paste() {
+                if !self.reading()
+                    && let Some(s) = cx.paste()
+                {
                     self.text(&s)?;
                 }
             }
@@ -639,7 +648,12 @@ impl Tool for Notepad {
         let mut y = 64.;
         if self.doc().is_markdown() {
             let mode = self.doc().mode();
-            let (x, row) = if area.w < 490. { y += 31.; (0., 63.) } else { (area.w - 204., 32.) };
+            let (x, row) = if area.w < 490. {
+                y += 31.;
+                (0., 63.)
+            } else {
+                (area.w - 204., 32.)
+            };
             let label = if mode == Mode::Preview { tr("원문 편집", "Edit source") } else { tr("미리 보기", "Preview") };
             ui.button(button(x, row, 101.), TOGGLE, label);
             ui.tab(button(x + 104., row, 100.), SPLIT, tr("나란히 보기", "Side by side"), mode == Mode::Split);
@@ -691,7 +705,9 @@ impl Tool for Notepad {
         let result = (|| -> io::Result<()> {
             match event {
                 // Rendering also wakes the window with Tick. Wait for typing to pause before journaling.
-                Event::Tick if self.changed && self.last_edit.is_none_or(|t| t.elapsed() >= Duration::from_millis(1100)) => self.flush()?,
+                Event::Tick if self.changed && self.last_edit.is_none_or(|t| t.elapsed() >= Duration::from_millis(1100)) => {
+                    self.flush()?
+                }
                 Event::Key(key) => self.key(cx, key)?,
                 Event::Text(text) if !self.reading() => self.text(&text)?,
                 Event::Input(QUERY, value) => {
@@ -721,8 +737,11 @@ impl Tool for Notepad {
                         self.command(cx, id)?;
                     }
                 }
-                Event::Click(PREVIEW) | Event::Drag(PREVIEW) | Event::Double(PREVIEW)
-                | Event::Right(PREVIEW) | Event::Release(PREVIEW) => self.preview_pointer(cx, event)?,
+                Event::Click(PREVIEW)
+                | Event::Drag(PREVIEW)
+                | Event::Double(PREVIEW)
+                | Event::Right(PREVIEW)
+                | Event::Release(PREVIEW) => self.preview_pointer(cx, event)?,
                 Event::Click(55) => {
                     self.finding = false;
                     cx.blur();
@@ -735,7 +754,8 @@ impl Tool for Notepad {
                 Event::Wheel(steps) => self.scroll(steps * 3),
                 Event::Scroll(SCROLL | READ_SCROLL, pos) => {
                     let at = self.doc().boundary(pos);
-                    self.doc_mut().top = if matches!(event, Event::Scroll(READ_SCROLL, _)) { at } else { self.doc().nearby_start(at, 4096) };
+                    self.doc_mut().top =
+                        if matches!(event, Event::Scroll(READ_SCROLL, _)) { at } else { self.doc().nearby_start(at, 4096) };
                     self.follow = false;
                 }
                 Event::Drop(files) => {
