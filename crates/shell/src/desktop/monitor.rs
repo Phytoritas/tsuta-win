@@ -1,8 +1,11 @@
 //! One virtual screen and one list with a work rectangle per monitor. This
 //! lets the native desktop handle selection and OLE drags across displays.
 use super::browser::{Browser, Shared};
+use super::changes;
 use super::icons::Layout;
 use super::keys::Keys;
+use super::minimized::Minimized;
+use super::wallpaper;
 use crate::monitors::TruePixels;
 use crate::system::clipboard::drag::Apartment;
 use crate::{Monitor, Rect, monitors};
@@ -10,7 +13,7 @@ use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::*;
-use windows::Win32::System::Threading::{GetCurrentThreadId, INFINITE};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
@@ -22,6 +25,8 @@ const RESIZE: usize = 1;
 const RESTORE: usize = 2;
 const SAVE: usize = 3;
 const VOLUMES: usize = 4;
+const SLIDE: usize = 5;
+const REFRESH: usize = 6;
 
 type SetShell = unsafe extern "system" fn(HWND) -> BOOL;
 
@@ -50,7 +55,7 @@ impl Root {
                 WS_EX_TOOLWINDOW,
                 class.lpszClassName,
                 w!("Program Manager"),
-                WS_POPUP,
+                WS_POPUP | WS_CLIPCHILDREN,
                 area.left,
                 area.top,
                 area.width(),
@@ -107,7 +112,9 @@ pub(super) struct Desktop {
     _changes: Option<Owned<HWINEVENTHOOK>>,
     monitors: Vec<Monitor>,
     area: Rect,
+    wallpaper: wallpaper::Loader,
     keys: Keys,
+    _minimized: Minimized,
     root: Root,
     _apartment: Apartment,
     _pixels: TruePixels,
@@ -146,6 +153,10 @@ impl Desktop {
         let surface = unsafe { view.CreateViewWindow(None, &settings, &browser, &client.into())? };
         let icons: IFolderView2 = view.cast()?;
         let list = unsafe { FindWindowExW(Some(surface), None, w!("SysListView32"), None)? };
+        unsafe {
+            SetWindowSubclass(surface, Some(wallpaper::background), 1, 0).ok()?;
+            SetWindowSubclass(list, Some(wallpaper::background), 2, 0).ok()?;
+        }
         let changes = unsafe {
             SetWinEventHook(
                 EVENT_OBJECT_CREATE,
@@ -168,12 +179,15 @@ impl Desktop {
             file,
             _changes: (!changes.is_invalid()).then(|| unsafe { Owned::new(changes) }),
             monitors: Vec::new(),
+            wallpaper: wallpaper::Loader::new(window),
             area,
             keys: Keys::register(window),
+            _minimized: Minimized::hide(),
             root,
             _apartment: apartment,
             _pixels: pixels,
         };
+        desktop.layout.apply(&desktop.icons);
         desktop.place();
         unsafe {
             SetWindowLongPtrW(window, GWLP_USERDATA, list.0 as isize);
@@ -199,6 +213,7 @@ impl Desktop {
         }
         self.monitors = displays;
         self.area = area;
+        self.wallpaper.load(area, &self.monitors);
         let zones: Vec<RECT> = self
             .monitors
             .iter()
@@ -232,6 +247,14 @@ impl Desktop {
             SendMessageW(self.list, LVM_SETBKCOLOR, None, Some(LPARAM(-1)));
             SendMessageW(self.list, LVM_SETTEXTBKCOLOR, None, Some(LPARAM(-1)));
             SendMessageW(self.list, LVM_SETTEXTCOLOR, None, Some(LPARAM(0xffffff)));
+            let flags =
+                LVS_EX_DOUBLEBUFFER | LVS_EX_TRANSPARENTBKGND | LVS_EX_TRANSPARENTSHADOWTEXT;
+            SendMessageW(
+                self.list,
+                LVM_SETEXTENDEDLISTVIEWSTYLE,
+                Some(WPARAM(flags as usize)),
+                Some(LPARAM(flags as isize)),
+            );
             let _ = RedrawWindow(
                 Some(self.root.window),
                 None,
@@ -252,13 +275,19 @@ impl Desktop {
         let window = self.root.window;
         let _ = unsafe { KillTimer(Some(window), timer) };
         match timer {
+            SLIDE => self.wallpaper.load(self.area, &self.monitors),
             RESIZE => self.place(),
             RESTORE => {
                 let _ = self.layout.restore(&self.icons, self.area, &self.monitors);
             }
             SAVE => self.save(),
-            VOLUMES => {
+            VOLUMES | REFRESH => {
+                self.save();
+                self.layout = Layout::read(&self.file);
                 let _ = unsafe { self.view.Refresh() };
+                unsafe {
+                    SetTimer(Some(window), RESTORE, 250, None);
+                }
             }
             _ => {}
         }
@@ -268,19 +297,33 @@ impl Desktop {
         let window = self.root.window;
         unsafe {
             let mut msg = MSG::default();
-            while MsgWaitForMultipleObjectsEx(
-                Some(&[stop]),
-                INFINITE,
-                QS_ALLINPUT,
-                MWMO_INPUTAVAILABLE,
-            ) == WAIT_EVENT(WAIT_OBJECT_0.0 + 1)
-            {
+            let mut changes = changes::Changes::new(window, stop, REFRESH, SLIDE);
+            while changes.wait(window) {
                 while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                     if msg.message == WM_QUIT {
                         return;
                     }
                     if msg.hwnd == window {
                         match msg.message {
+                            wallpaper::CHANGED => {
+                                self.wallpaper.load(self.area, &self.monitors);
+                                continue;
+                            }
+                            wallpaper::LOADED => {
+                                if let Some(slide) = self.wallpaper.update() {
+                                    let _ = KillTimer(Some(window), SLIDE);
+                                    if slide != 0 {
+                                        SetTimer(Some(window), SLIDE, slide, None);
+                                    }
+                                    let _ = RedrawWindow(
+                                        Some(window),
+                                        None,
+                                        None,
+                                        RDW_ALLCHILDREN | RDW_ERASE | RDW_INVALIDATE,
+                                    );
+                                }
+                                continue;
+                            }
                             WM_TIMER => {
                                 self.timer(msg.wParam.0);
                                 continue;
@@ -293,7 +336,10 @@ impl Desktop {
                         }
                     }
                     if msg.hwnd == self.list
-                        && matches!(msg.message, WM_LBUTTONUP | WM_LBUTTONDOWN | WM_KEYUP)
+                        && matches!(
+                            msg.message,
+                            WM_LBUTTONUP | WM_LBUTTONDOWN | WM_KEYUP | WM_MOUSEWHEEL
+                        )
                     {
                         SetTimer(Some(window), SAVE, 1200, None);
                     }
@@ -317,6 +363,8 @@ impl Drop for Desktop {
         self.save();
         unsafe {
             SetWindowLongPtrW(self.root.window, GWLP_USERDATA, 0);
+            let _ = RemoveWindowSubclass(self.list, Some(wallpaper::background), 2);
+            let _ = RemoveWindowSubclass(self.surface, Some(wallpaper::background), 1);
             let _ = self.view.UIActivate(SVUIA_DEACTIVATE.0 as u32);
             let _ = self.view.DestroyViewWindow();
         }
@@ -373,11 +421,16 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 super::session_ends();
                 PostQuitMessage(0);
             }
-            WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED => {
-                SetTimer(Some(window), RESIZE, 200, None);
+            WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED | WM_THEMECHANGED
+            | WM_SYSCOLORCHANGE => {
+                SetTimer(Some(window), RESIZE, USER_TIMER_MINIMUM, None);
             }
             WM_DEVICECHANGE if matches!(w.0, 0x8000 | 0x8004) => {
                 SetTimer(Some(window), VOLUMES, 250, None);
+            }
+            _ if changes::changed(message, w, l) => {
+                SetTimer(Some(window), REFRESH, 75, None);
+                return LRESULT(0);
             }
             WM_SETFOCUS => {
                 let list = HWND(GetWindowLongPtrW(window, GWLP_USERDATA) as _);
@@ -386,13 +439,12 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 }
             }
             WM_ERASEBKGND => {
-                let _ = PaintDesktop(HDC(w.0 as _));
-                return LRESULT(1);
+                return LRESULT(wallpaper::paint(HDC(w.0 as _)) as isize);
             }
             WM_PAINT => {
                 let mut paint = PAINTSTRUCT::default();
                 let dc = BeginPaint(window, &mut paint);
-                let _ = PaintDesktop(dc);
+                wallpaper::paint(dc);
                 let _ = EndPaint(window, &paint);
                 return LRESULT(0);
             }

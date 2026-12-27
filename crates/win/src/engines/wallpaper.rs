@@ -308,7 +308,9 @@ pub(super) fn sync(home: &Path, scene: Option<Scene>) -> Result<bool> {
     if !allowed(true) || (scene.is_none() && !home.join(RECORD).try_exists()?) {
         return Ok(false);
     }
-    change(&mut desktop::open()?, home, scene)
+    let changed = change(&mut desktop::open()?, home, scene);
+    tsuta_shell::desktop::wallpaper_changed();
+    changed
 }
 
 fn switch_off(home: &Path) -> Result<()> {

@@ -1,11 +1,16 @@
 //! The sign-in desktop. A normal bar, including --replace-bar, never enters here.
 mod browser;
+mod changes;
 mod icons;
 mod keys;
+mod minimized;
 mod monitor;
 mod probe;
+mod visibility;
+mod wallpaper;
 mod watch;
 pub(crate) use browser::current;
+pub(crate) use icons::explorer_view;
 pub(crate) use keys::open as open_tool;
 pub use watch::watch;
 
@@ -32,6 +37,19 @@ static ENDING: AtomicBool = AtomicBool::new(false);
 
 pub fn active() -> bool {
     ACTIVE.load(Ordering::Acquire)
+}
+
+pub fn wallpaper_changed() {
+    if active() && running() {
+        unsafe {
+            let _ = PostMessageW(
+                Some(GetShellWindow()),
+                wallpaper::CHANGED,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    }
 }
 
 /// Hosted diagnostics use only handles and status codes, never titles or typed text.
@@ -262,6 +280,9 @@ impl Session {
             stop,
             guard,
         };
+        if previous.is_none() && explorer_owns_desktop() {
+            icons::Layout::take_over(home);
+        }
         give_room(false)?;
         ACTIVE.store(true, Ordering::Release);
         let (send, receive) = mpsc::sync_channel(1);
