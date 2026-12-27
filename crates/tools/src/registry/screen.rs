@@ -277,7 +277,7 @@ impl Editor {
         let right = matches!(event, Right(_));
         match event {
             Start => {
-                self.browse(cx, self.path.clone(), None);
+                self.replies(cx);
                 let files = std::mem::take(&mut self.imports);
                 self.import(cx, files);
             }
@@ -345,6 +345,9 @@ impl Editor {
 }
 
 impl Tool for Editor {
+    fn prefetch(&mut self, cx: &Context) {
+        self.browse(cx, self.path.clone(), None);
+    }
     fn title(&self) -> String {
         tr("레지스트리 편집기", "Registry Editor").into()
     }

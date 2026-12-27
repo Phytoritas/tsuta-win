@@ -61,9 +61,11 @@ fn launch(start: Start<'_>) -> Result<(), String> {
     if start.original {
         return tsuta_takeover::original(start.tool, start.args).map_err(|e| e.to_string());
     }
+    // Printing, importing or exporting may finish without a window.
+    let startup = frame::prepare(start.args.is_empty());
     unsafe { OleInitialize(None) }.map_err(|e| e.to_string())?;
     let result = open(start.tool, start.args).and_then(|tool| match tool {
-        Some(tool) => frame::run(tool).map_err(|e| e.to_string()),
+        Some(tool) => frame::run(tool, startup).map_err(|e| e.to_string()),
         None => Ok(()),
     });
     unsafe {
@@ -73,7 +75,6 @@ fn launch(start: Start<'_>) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    frame::language();
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     let Some(start) = parse(&args) else {
         return ExitCode::from(2);

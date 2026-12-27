@@ -12,10 +12,9 @@ pub use tsuta_ui::geometry::{Color, Point, Rect};
 pub use tsuta_ui::icons::Icon;
 use tsuta_ui::text_field::TextField;
 pub use tsuta_ui::theme::Theme;
-pub use window::run;
 #[cfg(test)]
 pub use window::snapshot;
-pub(crate) use window::{home, language};
+pub(crate) use window::{home, prepare, run};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
@@ -25,6 +24,8 @@ pub fn tr<'a>(ko: &'a str, en: &'a str) -> &'a str {
 
 pub trait Tool {
     fn title(&self) -> String;
+    /// Start background reads while the frame gets ready. Collect replies on Start.
+    fn prefetch(&mut self, _cx: &Context) {}
     fn draw(&mut self, ui: &mut Ui<'_>);
     fn event(&mut self, _cx: &mut Context, _event: Event) {}
     /// Preferred client size in DIPs.
