@@ -144,6 +144,9 @@ pub fn tool_enabled(tool: Tool) -> bool {
 }
 
 fn launch(program: &OsStr, args: &[OsString], directory: Option<&Path>, elevated: bool) -> io::Result<bool> {
+    if let Some(uri) = program.to_str().and_then(super::settings::page) {
+        return super::settings::ask(uri);
+    }
     let Some(tool) = identify(program, args) else { return Ok(false) };
     let Some(path) = replacement(tool) else { return Ok(false) };
     let prefix = [OsStr::new("--instead"), OsStr::new(tool.name()), program];

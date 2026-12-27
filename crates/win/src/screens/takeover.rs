@@ -16,6 +16,14 @@ const ROW: f32 = 33.0;
 const TOP: f32 = 77.0;
 const BOTTOM: f32 = 95.0;
 const GAP: f32 = 8.0;
+const SHELL_NOTE: f32 = 46.0;
+
+fn shell_note() -> &'static str {
+    either(
+        "가상 데스크톱과 일부 Store 앱을 쓸 수 없어요. Windows 설정은 탐색기로 전환해 열어요.",
+        "Virtual desktops and some Store apps won’t work. To open Windows Settings, switch to Explorer.",
+    )
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Spot {
@@ -144,7 +152,10 @@ impl Pane {
         match spot {
             Spot::Choice(i) => {
                 let gap = if i >= 3 && self.first < 3 { GAP } else { 0.0 };
-                Rect::new(pane.x + 10.0, pane.y + TOP + ROW * (i as f32 - self.first as f32) + gap, pane.w - 20.0, ROW - 1.0)
+                let extra = if self.first == 0 && i > 0 { SHELL_NOTE } else { 0.0 };
+                let height = if i == 0 { ROW + SHELL_NOTE } else { ROW };
+                let y = pane.y + TOP + ROW * (i as f32 - self.first as f32) + gap + extra;
+                Rect::new(pane.x + 10.0, y, pane.w - 20.0, height - 1.0)
             }
             Spot::Defaults => Rect::new(pane.x + 14.0, bottom, width, BUTTON_HEIGHT),
             Spot::Restore => Rect::new(pane.x + 21.0 + width, bottom, width, BUTTON_HEIGHT),
@@ -203,9 +214,9 @@ impl Pane {
 impl Panel for Pane {
     fn place(&mut self, room: &Room, _: &State, _: &mut Canvas) -> Rect {
         let free = room.free();
-        self.rows = (((free.h - 16.0 - TOP - BOTTOM - GAP) / ROW) as usize).clamp(1, COUNT);
+        self.rows = (((free.h - 16.0 - TOP - BOTTOM - GAP - SHELL_NOTE) / ROW) as usize).clamp(1, COUNT);
         self.first = self.first.min(COUNT - self.rows);
-        let height = TOP + ROW * self.rows as f32 + GAP + BOTTOM;
+        let height = TOP + ROW * self.rows as f32 + GAP + SHELL_NOTE + BOTTOM;
         let area = parts::around(Room { anchor: None, ..*room }.beside_bar(418.0_f32.min(free.w - 16.0), height, BELOW_BAR));
         self.pane = parts::inner(Rect { x: 0.0, y: 0.0, ..area });
         area
@@ -277,6 +288,11 @@ impl Panel for Pane {
                         canvas.round(area, ROW_RADIUS, desk.band);
                     }
                     parts::touch(canvas, area, ROW_RADIUS, hovered, pressed, view);
+                    if index == 0 {
+                        let note = Rect::new(area.x + 37.0, area.y + ROW - 2.0, area.w - 49.0, SHELL_NOTE);
+                        canvas.paragraph(shell_note(), note, fact(dark), desk.ink_soft);
+                    }
+                    let area = Rect { h: ROW - 1.0, ..area };
                     let sign = Rect::new(area.x + 10.0, area.center().y - 8.5, 17.0, 17.0);
                     parts::sign(canvas, choice(PARTS[index]).0, sign, ink);
                     let line = Rect::new(area.x + 37.0, area.y, area.w - 87.0, area.h);
@@ -366,7 +382,11 @@ impl Panel for Pane {
         self.spots()
             .map(|spot| Named {
                 area: self.area(spot),
-                name: self.name(spot).into(),
+                name: if spot == Spot::Choice(0) {
+                    format!("{}. {}", self.name(spot), shell_note())
+                } else {
+                    self.name(spot).into()
+                },
                 role: if let Spot::Choice(i) = spot { Role::Switch(self.on[i]) } else { Role::Button },
             })
             .collect()
@@ -396,6 +416,9 @@ mod tests {
             shown.layers(&state, &mut canvas);
             shown.ask(&state, &mut canvas, |pane, cx| {
                 pane.opened(cx);
+                let names = pane.names(cx);
+                assert!(names[0].name.contains(shell_note()));
+                assert!(names[0].area.bottom() <= names[1].area.y);
                 let press = |pane: &mut dyn Panel, key, cx: &mut Cx| assert!(pane.key(key, Mods::default(), cx));
                 press(pane, Key::Tab, cx);
                 press(pane, Key::Space, cx);

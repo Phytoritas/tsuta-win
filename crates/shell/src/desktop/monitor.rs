@@ -357,6 +357,16 @@ unsafe extern "system" fn items_changed(
 unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match message {
+            WM_COPYDATA => {
+                if let Some(uri) = tsuta_takeover::settings::request(l) {
+                    let started = std::env::current_exe().and_then(|exe| {
+                        std::process::Command::new(exe)
+                            .args(["--windows-settings", &uri])
+                            .spawn()
+                    });
+                    return LRESULT(started.is_ok() as isize);
+                }
+            }
             WM_CLOSE => return LRESULT(0),
             WM_QUERYENDSESSION => return LRESULT(1),
             WM_ENDSESSION if w.0 != 0 => {

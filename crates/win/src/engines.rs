@@ -280,7 +280,7 @@ impl Engines {
         state.session.real = real;
         let report = post.clone();
         let mut engines = Engines {
-            _desktops: real
+            _desktops: (real && !tsuta_shell::desktop::active())
                 .then(|| tsuta_shell::desktops::Watch::start(move |desks| report.put(News::Desktops(desks))))
                 .flatten(),
             home: home.to_owned(),
@@ -2047,9 +2047,6 @@ fn apply_switches(wishes: &[(tsuta_takeover::Part, bool)]) -> std::io::Result<()
 }
 
 fn shell_open(address: &HSTRING) -> bool {
-    if tsuta_shell::desktop::active() && address == "ms-settings:" {
-        return tsuta_shell::desktop::open_settings().is_ok();
-    }
     match tsuta_takeover::redirect(&address.to_os_string(), &[]) {
         Ok(true) => return true,
         Err(_) => return false,
