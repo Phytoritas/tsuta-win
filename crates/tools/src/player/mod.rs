@@ -155,6 +155,14 @@ impl Player {
     }
 
     fn fail(&mut self, failure: Failure) {
+        if self.starting
+            && let Some(engine) = &self.engine
+            && let Some(path) = self.files.get(self.index)
+            && let Some(video) = engine.retry_video(path, &failure)
+        {
+            self.engine = Some(video);
+            return;
+        }
         self.starting = false;
         self.playing = false;
         self.failure = Some(failure);
@@ -413,7 +421,9 @@ impl Player {
 
     fn stage(&mut self, ui: &mut Ui<'_>, area: Rect) {
         let subtitles = self.captioned && !self.cues.is_empty() && self.failure.is_none();
-        let picture = Rect { h: (area.h - if subtitles { 50. } else { 0. }).max(1.), ..area };
+        let no_sound = self.engine.as_ref().is_some_and(Engine::without_sound);
+        let note = if no_sound { 28. } else { 0. };
+        let picture = Rect { h: (area.h - note - if subtitles { 50. } else { 0. }).max(1.), ..area };
         ui.canvas.round(area, 8., Color::rgb(0x10191b));
         let shown = if let Some(engine) = &mut self.engine {
             match engine.video(ui, picture) {
@@ -474,6 +484,14 @@ impl Player {
                 box_area,
                 Style::new(16., Weight::Semibold).aligned(Align::Center),
                 Color::rgb(0xffffff),
+            );
+        }
+        if no_sound {
+            ui.canvas.text(
+                tr("소리 출력 장치가 없어 영상만 재생합니다.", "No sound output. Playing video only."),
+                Rect::new(area.x + 6., area.bottom() - note, area.w - 12., note),
+                Style::new(13., Weight::Medium).aligned(Align::Center),
+                Color::rgb(0xc5d7d1),
             );
         }
     }
