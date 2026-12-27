@@ -55,21 +55,20 @@ pub(super) fn announced(id: WindowId) -> bool {
 pub(super) fn starting_in_front(id: WindowId) -> bool {
     let front = unsafe { GetForegroundWindow() };
     !front.is_invalid()
-        && crate::windows::process_of(front) == crate::windows::process_of(id.handle())
+        && (crate::windows::process_of(front) == crate::windows::process_of(id.handle())
+            || unsafe { GetWindow(id.handle(), GW_OWNER) }.ok() == Some(front))
 }
 
-/// Save As can be built while its browser still has focus. Only a hidden
-/// direct child of the foreground owner in the same process qualifies.
-/// Reading a selection and showing Trellis still require focus on the dialog.
-pub(super) fn in_front(id: WindowId) -> bool {
+/// Only the direct owner of a still-hidden dialog may stand in for it.
+/// Reading a selection and showing Trellis still require the dialog itself.
+pub(super) fn front_owner(id: WindowId) -> Option<HWND> {
     let w = id.handle();
     unsafe {
         let front = GetForegroundWindow();
-        front == w
-            || (!front.is_invalid()
-                && !IsWindowVisible(w).as_bool()
-                && GetWindow(w, GW_OWNER).ok() == Some(front)
-                && crate::windows::process_of(front) == crate::windows::process_of(w))
+        (!front.is_invalid()
+            && !IsWindowVisible(w).as_bool()
+            && GetWindow(w, GW_OWNER).ok() == Some(front))
+        .then_some(front)
     }
 }
 
@@ -292,9 +291,16 @@ impl Controls {
 impl Dialog {
     /// Only the verified browser's file controls qualify for an early
     /// cover. Never read text, choose a mode or submit from this hint.
-    pub fn preparing(window: WindowId, pid: u32) -> bool {
+    pub fn preparing(window: WindowId, pid: u32, broker: Option<&super::BrowserOwner>) -> bool {
         let w = window.handle();
-        if !in_front(window) || unsafe { IsIconic(w).as_bool() || !IsWindowEnabled(w).as_bool() } {
+        if unsafe { IsIconic(w).as_bool() || !IsWindowEnabled(w).as_bool() } {
+            return false;
+        }
+        if unsafe { GetForegroundWindow() } != w
+            && !front_owner(window).is_some_and(|owner| {
+                crate::windows::process_of(owner) == pid || broker.is_some_and(|b| b.matches(owner))
+            })
+        {
             return false;
         }
         // A hidden sibling can make the early layout ambiguous. Once visible,

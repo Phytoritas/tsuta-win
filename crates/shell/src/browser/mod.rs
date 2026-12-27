@@ -185,7 +185,7 @@ fn session(pid: u32) -> Option<u32> {
 /// Verify the image that actually created the dialog, not just the name or
 /// icon of the program in front of it. A browser may run this in a separate
 /// instance of its executable. Never trust an arbitrary app with a browser owner.
-fn browser(id: WindowId, pid: u32, registered: &OnceLock<Browsers>) -> Option<Process> {
+fn browser(id: WindowId, pid: u32, registered: &OnceLock<Browsers>) -> Option<(Process, PathBuf)> {
     if process_of(id.handle()) != pid || session(pid)? != session(std::process::id())? {
         return None;
     }
@@ -199,7 +199,40 @@ fn browser(id: WindowId, pid: u32, registered: &OnceLock<Browsers>) -> Option<Pr
     if !registered.get_or_init(Browsers::read).contains(&program) {
         return None;
     }
-    Some(process)
+    Some((process, program))
+}
+
+/// A browser can delegate Save As to a separate instance of its executable.
+/// Check both processes off the input thread and pin the owner's identity.
+struct BrowserOwner {
+    window: HWND,
+    pid: u32,
+    process: Process,
+}
+
+impl BrowserOwner {
+    fn verified(
+        id: WindowId,
+        dialog_pid: u32,
+        image: &Path,
+        registered: &OnceLock<Browsers>,
+    ) -> Option<Self> {
+        let window = dialog::front_owner(id)?;
+        let pid = process_of(window);
+        if pid == dialog_pid {
+            return None;
+        }
+        let (process, program) = browser(window.into(), pid, registered)?;
+        (program == image).then_some(Self {
+            window,
+            pid,
+            process,
+        })
+    }
+
+    fn matches(&self, owner: HWND) -> bool {
+        self.window == owner && self.pid == process_of(owner) && self.process.started().is_some()
+    }
 }
 
 fn offer(
@@ -213,8 +246,9 @@ fn offer(
     let mut shown = unsafe { IsWindowVisible(id.handle()) }
         .as_bool()
         .then_some(began);
-    let process = browser(id, pid, registered)?;
+    let (process, image) = browser(id, pid, registered)?;
     let born = process.started()?;
+    let broker = BrowserOwner::verified(id, pid, &image, registered);
     let mut cover = None;
     let dialog = loop {
         // A browser can change focus or finish decorating the window
@@ -232,7 +266,7 @@ fn offer(
         }
         // The foreground notification can precede the first Show. Cover
         // only a matching file dialog, before any synchronous text reads.
-        if cover.is_none() && Dialog::preparing(id, pid) {
+        if cover.is_none() && Dialog::preparing(id, pid, broker.as_ref()) {
             cover = Clip::new(id);
             if cover.is_none() && dialog::candidate(id) {
                 return None;
