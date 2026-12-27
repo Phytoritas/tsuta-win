@@ -1348,8 +1348,8 @@ fn gauge(piece: &Piece, state: &State) -> Option<Gauge> {
     let (name, part) = match piece {
         Piece::Processor => (words::processor(), load.map(|load| load.processor)),
         Piece::Memory => (words::memory(), load.map(|load| load.memory_used as f32 / load.memory.max(1) as f32)),
-        // Not every PC tells how busy its graphics card is.
-        Piece::Graphics if load.is_some_and(|load| load.graphics.is_none()) => return None,
+        // An unmeasured GPU gets a dash, not a layout change.
+        Piece::Graphics if !state.graphics_available => return None,
         _ => (words::graphics(), load.and_then(|load| load.graphics)),
     };
     let part = part.map(words::percent);
@@ -1712,6 +1712,27 @@ mod tests {
         });
         assert_ne!(bar.anchor(&Piece::Start), Some(start));
         assert!(!shown.orders.commands.iter().any(|command| matches!(command, Command::TrayPlaces(_))));
+    }
+
+    #[test]
+    fn a_missing_gpu_reading_does_not_move_the_cpu_memory_or_tray() {
+        let _turn = words::speak(Language::Korean);
+        let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
+        let mut state = demo::state(false);
+        let sample = state.load.take().unwrap();
+        let mut positions = |state: &State| {
+            let (spots, _) = laid_out(state, 1920.0, false, &mut canvas);
+            spots.into_iter().map(|s| (s.piece, s.body, s.area)).collect::<Vec<_>>()
+        };
+        let first = positions(&state);
+        for graphics in [None, Some(0.17), None, Some(0.0)] {
+            state.load = Some(tsuta_shell::system::load::LoadState { graphics, ..sample });
+            let reading = gauge(&Piece::Graphics, &state).unwrap();
+            assert_eq!(reading.number == "–", graphics.is_none());
+            assert_eq!(first, positions(&state));
+        }
+        state.graphics_available = false;
+        assert!(positions(&state).iter().all(|(piece, ..)| *piece != Piece::Graphics));
     }
 
     #[test]

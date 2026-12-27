@@ -119,8 +119,11 @@ enum News {
         view: DayView,
         days: Vec<Date>,
     },
-    /// How busy the graphics card was, None without one.
-    Card(Option<f32>),
+    /// A driver can be present before it has two samples to compare.
+    Card {
+        present: bool,
+        share: Option<f32>,
+    },
     /// From the taskbar of Windows, for the first start.
     Pins(Vec<Pin>),
     Pasted(clipboard::Paste),
@@ -225,6 +228,8 @@ pub struct Engines {
     /// Used on the worker for errands.
     card: Arc<Mutex<Option<CardMeter>>>,
     card_begun: bool,
+    /// The graphics worker usually answers before the second CPU sample.
+    first_card: Option<f32>,
     watch: Option<LoadWatch>,
     program_watch: programs::Watch,
     /// Somebody points at the rings.
@@ -335,6 +340,7 @@ impl Engines {
             card_at: Instant::now() + Duration::from_secs(4),
             card: Arc::default(),
             card_begun: false,
+            first_card: None,
             watch: None,
             program_watch: Default::default(),
             watched: false,
@@ -684,7 +690,7 @@ impl Engines {
     fn measure(&mut self, state: &mut State) -> bool {
         let now = Counters::now();
         let Some(before) = self.counters.replace(now) else { return false };
-        let known = state.load.unwrap_or_default();
+        let known = state.load.unwrap_or_else(|| LoadState { graphics: self.first_card.take(), ..LoadState::default() });
         let load = LoadState { processor: now.busy_since(&before), memory_used: now.used, memory: now.whole, ..known };
         let used = |load: &LoadState| load.memory_used as f32 / load.memory.max(1) as f32;
         if state.load.is_some()
@@ -702,7 +708,10 @@ impl Engines {
     fn ask_card(&mut self, now: Instant) {
         let (card, post) = (self.card.clone(), self.post.clone());
         self.run(move || match &mut *card.lock().unwrap_or_else(PoisonError::into_inner) {
-            Some(card) => post.put(News::Card(card.share())),
+            Some(card) => {
+                let share = card.share();
+                post.put(News::Card { present: card.has_card(), share });
+            }
             none => *none = Some(CardMeter::start()),
         });
         self.card_at = now + if self.card_begun { CARD_EVERY } else { FIRST_CARD };
@@ -824,6 +833,8 @@ impl Engines {
                 if self.program_watch.running.is_some() {
                     state.programs.remember(load);
                 }
+                self.first_card = None;
+                state.graphics_available |= load.graphics.is_some();
                 state.load = Some(load);
                 self.counters = None;
                 reply.change(What::Load);
@@ -1204,17 +1215,25 @@ impl Engines {
                 (state.day.date, state.day.view, state.day.days) = (Some(date), Arc::new(view), days);
                 reply.change(What::Day);
             }
-            News::Card(graphics) => {
-                let known = state.load.unwrap_or_default();
+            News::Card { present, share: graphics } if self.watch.is_none() => {
+                if state.graphics_available != present {
+                    state.graphics_available = present;
+                    reply.change(What::Load);
+                }
+                let Some(known) = state.load else {
+                    self.first_card = graphics;
+                    return;
+                };
                 let differs = match (graphics, known.graphics) {
                     (Some(new), Some(old)) => (new - old).abs() >= NOTABLE,
                     (new, old) => new.is_some() != old.is_some(),
                 };
-                if differs && self.watch.is_none() && state.load.is_some() {
+                if differs {
                     state.load = Some(LoadState { graphics, ..known });
                     reply.change(What::Load);
                 }
             }
+            News::Card { .. } => {}
             News::Pins(mut pins) => {
                 // What was pinned here in the first second stays.
                 pins.extend(
@@ -2632,6 +2651,28 @@ mod tests {
         // While it is only tried, nothing of Windows may change, so nobody is asked about it.
         assert_eq!(state.starts, None);
         assert!(!crate::bar::own_menu(&state).items.iter().any(|item| item.text == words::with_windows()));
+        drop(engines);
+        away(&home);
+    }
+
+    #[test]
+    fn a_card_answer_before_the_cpu_is_used_once_and_does_not_manufacture_a_cpu_reading() {
+        let (mut engines, mut state, home) = quiet();
+        let mut reply = Reply::default();
+        assert!(!engines.measure(&mut state));
+        engines.other_news(&mut state, News::Card { present: true, share: Some(0.42) }, &mut reply);
+        assert!(state.load.is_none());
+        assert!(engines.measure(&mut state));
+        assert_eq!(state.load.unwrap().graphics, Some(0.42));
+        assert!(engines.first_card.is_none());
+        engines.other_news(&mut state, News::Card { present: true, share: None }, &mut reply);
+        assert!(state.graphics_available);
+        assert_eq!(state.load.unwrap().graphics, None);
+        engines.other_news(&mut state, News::Card { present: false, share: None }, &mut reply);
+        assert!(!state.graphics_available);
+        engines.other_news(&mut state, News::Card { present: true, share: Some(0.0) }, &mut reply);
+        assert!(state.graphics_available);
+        assert_eq!(state.load.unwrap().graphics, Some(0.0));
         drop(engines);
         away(&home);
     }

@@ -147,7 +147,12 @@ impl CardMeter {
         CardMeter(Graphics::new(graphics_cards()))
     }
 
-    /// The share of the busiest part of the busiest card, None without a card.
+    /// Discovery is distinct from having two good samples for a percentage.
+    pub fn has_card(&self) -> bool {
+        !self.0.cards.is_empty()
+    }
+
+    /// The share of the busiest engine, when both readings are available.
     pub fn share(&mut self) -> Option<f32> {
         if !self.0.measure(1) {
             // The card went away, or its driver began anew.

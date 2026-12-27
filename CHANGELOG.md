@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.7
+
+### Fixed
+
+- CPU and memory indicators stay in place while the GPU meter starts or waits for a reading. The taskbar keeps the first GPU sample even if it arrives before the CPU figures.
+
 ## 0.3.6
 
 ### Fixed

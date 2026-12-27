@@ -322,6 +322,8 @@ pub struct State {
     pub input: Option<InputState>,
     /// None until it was measured.
     pub load: Option<LoadState>,
+    /// Reserve the gauge until the card worker has checked the hardware.
+    pub graphics_available: bool,
     pub programs: crate::screens::load::Programs,
     pub alerts: crate::alerts::Inbox,
     pub quiet: Quiet,
@@ -414,6 +416,7 @@ impl State {
             power: None,
             input: None,
             load: None,
+            graphics_available: true,
             programs: Default::default(),
             alerts: Default::default(),
             quiet: Quiet::Off,
