@@ -69,6 +69,21 @@ fn missing_window_titles_use_the_same_app_name_on_the_bar_and_in_the_preview() {
 }
 
 #[test]
+fn slack_previews_keep_the_app_name_and_distinguish_windows() {
+    let mut strip = Strip::new(3);
+    strip.state.apps[0].name = "Slack".into();
+    for (open, title) in strip.state.apps[0].windows.iter_mut().zip(["Workspace - Slack", "Slack", "Notes"]) {
+        open.title = title.into();
+    }
+    strip.shown.ask(&strip.state, &mut strip.canvas, |panel, cx| panel.changed(What::Windows, cx));
+    let labels = strip.items();
+    for (i, name) in ["Slack · Workspace", "Slack", "Slack · Notes"].iter().enumerate() {
+        assert_eq!(labels[i].name, *name);
+    }
+    assert_eq!(strip.state.apps[0].windows[0].title, "Workspace - Slack");
+}
+
+#[test]
 fn the_wheel_and_arrows_reach_every_window_without_moving_the_strip() {
     let mut strip = Strip::new(8);
     let items = strip.items();

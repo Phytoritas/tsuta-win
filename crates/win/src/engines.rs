@@ -418,8 +418,12 @@ impl Engines {
             if let Some(name) = self.names.get(&app.key).filter(|n| app.pin.is_none() && display_name(n).is_some()) {
                 app.name = name.clone();
             }
-            if display_name(&app.name).is_none() {
-                let file = self.programs.get(&app.key).and_then(|p| p.path.as_deref());
+            let file = self.programs.get(&app.key).and_then(|p| p.path.as_deref());
+            if app.key.eq_ignore_ascii_case("com.squirrel.slack.slack") || slack_executable(file) {
+                if app.name != "Slack" {
+                    "Slack".clone_into(&mut app.name);
+                }
+            } else if display_name(&app.name).is_none() {
                 app.name = file
                     .and_then(Path::file_stem)
                     .and_then(|s| s.to_str())
@@ -2056,20 +2060,27 @@ impl Engines {
     }
 }
 
+fn slack_executable(path: Option<&Path>) -> bool {
+    path.and_then(Path::file_name).is_some_and(|file| file.eq_ignore_ascii_case("slack.exe"))
+}
+
 /// The shell can send a picture before its tooltip or before the first application window.
 /// Only use matching process or file identities, never a row number or an internal ID.
 fn tray_name<'a>(icon: &'a tray::TrayIcon, apps: &'a [App], names: &'a HashMap<String, String>) -> &'a str {
-    if let Some(tip) = display_name(&icon.name) {
-        return tip;
-    }
-    if icon.key.as_deref() == Some(tray::REMOVAL) {
-        return words::either("안전하게 제거", "Safely remove hardware");
-    }
     let file = icon.key.as_deref().and_then(|key| {
         let (uid, path) = key.split_once(':')?;
         uid.parse::<u32>().ok()?;
         Path::new(path).extension()?.eq_ignore_ascii_case("exe").then_some(path)
     });
+    // A Slack tooltip may contain only a workspace or notification status.
+    // Identify the owner, not any program that happens to mention Slack.
+    if icon.application.as_deref().is_some_and(|stem| stem.eq_ignore_ascii_case("slack")) || slack_executable(file.map(Path::new))
+    {
+        return "Slack";
+    }
+    if icon.key.as_deref() == Some(tray::REMOVAL) {
+        return display_name(&icon.name).unwrap_or(words::either("안전하게 제거", "Safely remove hardware"));
+    }
     if let Some(name) = file.and_then(|path| names.get(path)).and_then(|n| display_name(n)) {
         return name;
     }
@@ -2082,9 +2093,8 @@ fn tray_name<'a>(icon: &'a tray::TrayIcon, apps: &'a [App], names: &'a HashMap<S
     {
         return name;
     }
-    icon.application
-        .as_deref()
-        .and_then(display_name)
+    display_name(&icon.name)
+        .or_else(|| icon.application.as_deref().and_then(display_name))
         .or_else(|| file.and_then(|file| Path::new(file).file_stem()?.to_str()).and_then(display_name))
         .unwrap_or(words::either("백그라운드 앱", "Background app"))
 }
@@ -2277,7 +2287,7 @@ mod tests {
             key: Some("guid:example".into()),
             promoted: false,
             name: " \n아이콘 1".into(),
-            application: Some("Slack".into()),
+            application: Some("Chat".into()),
             picture: None,
             plain: false,
             process: Some(27),
@@ -2288,9 +2298,9 @@ mod tests {
             windows: vec![Open { process: pid, ..Open::default() }],
             ..App::default()
         };
-        assert_eq!(tray_name(&icon, &[], &names), "Slack");
-        assert_eq!(tray_name(&icon, &[app(27, "Slack Desktop")], &names), "Slack Desktop");
-        assert_eq!(tray_name(&icon, &[app(27, "One"), app(27, "Two")], &names), "Slack");
+        assert_eq!(tray_name(&icon, &[], &names), "Chat");
+        assert_eq!(tray_name(&icon, &[app(27, "Chat Desktop")], &names), "Chat Desktop");
+        assert_eq!(tray_name(&icon, &[app(27, "One"), app(27, "Two")], &names), "Chat");
         icon.name = " Icon 2\n  Icon Studio 2 \nStatus".into();
         assert_eq!(tray_name(&icon, &[], &names), "Icon Studio 2");
         icon.name.clear();
@@ -2303,6 +2313,41 @@ mod tests {
         assert_eq!(tray_name(&icon, &[], &names), "안전하게 제거");
         icon.key = None;
         assert_eq!(tray_name(&icon, &[], &names), "백그라운드 앱");
+    }
+
+    #[test]
+    fn slack_identity_precedes_the_workspace_status_or_a_stale_pin() {
+        let mut icon = tray::TrayIcon {
+            id: "live-7".into(),
+            key: Some("guid:example".into()),
+            name: "Workspace\n3 unread".into(),
+            application: Some("slack".into()),
+            process: None,
+            promoted: true,
+            picture: None,
+            plain: false,
+        };
+        let names = HashMap::new();
+        assert_eq!(tray_name(&icon, &[], &names), "Slack");
+        icon.promoted = false;
+        icon.name = "Notifications paused".into();
+        icon.application = None;
+        icon.key = Some(r"0:c:\apps\slack.exe".into());
+        assert_eq!(tray_name(&icon, &[], &names), "Slack");
+        icon.key = Some(r"0:c:\apps\slack-helper.exe".into());
+        assert_eq!(tray_name(&icon, &[], &names), "Notifications paused");
+        let (mut engines, mut state, home) = quiet();
+        engines.pins = vec![Pin {
+            target: Target::File(r"C:\Apps\Update.exe".into()),
+            window_id: Some("com.squirrel.slack.slack".into()),
+            name: "Updater".into(),
+            arguments: String::new(),
+            folder: None,
+        }];
+        engines.list_apps(&mut state);
+        assert_eq!(state.app("com.squirrel.slack.slack").unwrap().name, "Slack");
+        drop(engines);
+        away(&home);
     }
 
     #[test]

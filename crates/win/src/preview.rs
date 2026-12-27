@@ -78,6 +78,23 @@ impl Preview {
             Some(Hint::App(key)) => state.app(key).map_or(String::new(), |app| app.name.clone()),
             None => std::mem::take(&mut self.words),
         };
+        // Slack often puts the workspace first, leaving its name outside a
+        // narrow tile. Format the visible copies only, not the stored titles.
+        if self.words == "Slack" {
+            for open in &mut self.windows {
+                let title = open.caption(Some(&self.words));
+                let detail = [" - Slack", " | Slack", " — Slack", " – Slack"]
+                    .into_iter()
+                    .find_map(|suffix| title.strip_suffix(suffix))
+                    .unwrap_or(title)
+                    .trim();
+                if detail.is_empty() || detail.eq_ignore_ascii_case("slack") {
+                    open.title.clone_from(&self.words);
+                } else if !detail.starts_with("Slack ") {
+                    open.title = format!("Slack · {detail}");
+                }
+            }
+        }
     }
 
     fn tile(&self, index: usize, area: Rect) -> Rect {
