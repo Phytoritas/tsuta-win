@@ -1,4 +1,5 @@
 use super::{Engines, Reply, State, personal, w, words::either};
+use crate::screens::Screen;
 use tsuta_shell::system::links::{Links, Page, Problem, Target, Wish};
 
 impl Engines {
@@ -9,6 +10,12 @@ impl Engines {
             return;
         }
         match wish {
+            // Opening another panel can enqueue its Open(true) before the old
+            // panel's close. Clear private pairing state but keep discovery alive.
+            Wish::Open(false) if state.is_open(Screen::Connections) || state.is_open(Screen::Settings) => {
+                self.shell.link(Wish::Open(false));
+                self.shell.link(Wish::Open(true));
+            }
             Wish::Settings(page) => self.open_address(match page {
                 Page::Night => w!("ms-settings:nightlight"),
                 Page::Display => w!("ms-settings:display"),

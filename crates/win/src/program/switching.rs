@@ -31,7 +31,9 @@ impl<F: Frames> Program<F> {
     }
 
     pub(super) fn shortcut(&mut self, shortcut: Shortcut) {
-        if self.bar_ready() && self.press_shortcut(shortcut.action) && !self.trouble {
+        let desktop_settings =
+            shortcut.action == WinKey::Settings && tsuta_shell::desktop::active() && !self.locked && !self.trouble;
+        if (self.bar_ready() || desktop_settings) && self.press_shortcut(shortcut.action) && !self.trouble {
             return;
         }
         if let Some(keys) = &self.state.switches.keys {
@@ -44,6 +46,7 @@ impl<F: Frames> Program<F> {
             WinKey::Run => Part::Run,
             WinKey::Search => Part::Search,
             WinKey::Clipboard => Part::Clips,
+            WinKey::Settings => Part::Usual,
             WinKey::Desktop(_) => return false,
             WinKey::Program(_) | WinKey::NewWindow(_) | WinKey::Menu(_) => {
                 let Some(main) = self.sites.iter().find(|site| !site.slim) else { return false };
@@ -65,8 +68,9 @@ impl<F: Frames> Program<F> {
         {
             self.home = place;
         }
-        self.open(Screen::Sheet, part, None);
-        self.state.is_open(Screen::Sheet)
+        let screen = if action == WinKey::Settings { Screen::Settings } else { Screen::Sheet };
+        self.open(screen, part, None);
+        self.state.is_open(screen)
     }
 
     pub(super) fn refresh_switch(&mut self) {

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.2
+
+### New
+
+- Trellis now has a tile view. Choose the grid next to the path or press Ctrl+3 to switch between tiles and columns. The choice stays with you when you reopen Trellis.
+- The up arrow beside the path and Alt+Up take you to the parent folder. Go up from the root of a drive to This PC, also available under Locations. Open a drive or check its free space there.
+- Win+I opens Tsuta Settings while Tsuta Win handles Windows shortcuts. Search settings and Control Panel items, change sound and brightness, see storage and power information, and try display modes. A display change reverts after 15 seconds unless you confirm it for this session. Some controls still open the corresponding Windows page.
+- Browse eight Control Panel categories, adjust pointer and keyboard behavior, and find installed desktop apps by name or publisher. The app list loads only when you open it.
+- Setup registers Tsuta Notepad for .txt, .log, .md and .markdown. When a choice is still needed, the last page of Setup offers to open Default apps. Windows keeps your existing choices until you change them.
+
+### Fixed
+
+- The Tsuta desktop restores icons together, checks the spacing of the current grid and repaints late arrivals. Finishing a desktop selection also repaints the area of the drag, including a marquee that shrank before release.
+
 ## 0.3.1
 
 ### Tsuta Notepad

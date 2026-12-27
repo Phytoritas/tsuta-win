@@ -11,6 +11,8 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Interface, Result, w};
 
+mod grid;
+
 pub(crate) fn explorer_view() -> Result<IShellView> {
     unsafe {
         let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
@@ -111,10 +113,6 @@ pub(super) fn name(view: &IFolderView2, index: i32) -> Option<String> {
         let item: IShellItem = view.GetItem(index).ok()?;
         taken(item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING).ok()?)
     }
-}
-
-fn manual(view: &IFolderView2) -> Result<bool> {
-    Ok(unsafe { view.GetCurrentFolderFlags()? } & FWF_AUTOARRANGE.0 as u32 == 0)
 }
 
 impl Layout {
@@ -220,32 +218,62 @@ impl Layout {
         area: Rect,
         screens: &[Monitor],
     ) -> Result<bool> {
-        if self.slots.is_empty() || !manual(view)? {
-            return Ok(true);
+        // Return whether a visible item was positioned. DefView can add
+        // another batch of items well after the first restore timer.
+        if self.slots.is_empty() {
+            return Ok(false);
+        }
+        let flags = unsafe { view.GetCurrentFolderFlags()? };
+        if flags & FWF_AUTOARRANGE.0 as u32 != 0 {
+            return Ok(false);
         }
         self.align_legacy(screens);
         let count = unsafe { view.ItemCount(SVGIO_ALLVIEW)? };
+        let mut spacing = POINT::default();
+        let snap = flags & FWF_SNAPTOGRID.0 as u32 != 0
+            && unsafe { view.GetSpacing(&mut spacing) }.is_ok()
+            && spacing.x > 1
+            && spacing.y > 1;
+        let mut fixed = Vec::new();
+        let mut targets = Vec::new();
         for index in 0..count {
-            let Some(key) = name(view, index) else {
-                continue;
-            };
-            let Some(slot) = self.slots.get(&key) else {
-                continue;
-            };
-            let Some(at) = slot.at(area, screens) else {
-                continue;
-            };
-            unsafe {
-                let item = view.Item(index)?;
-                let flags = (SVSI_POSITIONITEM.0 | SVSI_NOTAKEFOCUS.0) as u32;
-                let result = view.SelectAndPositionItems(1, &item.cast_const(), Some(&at), flags);
-                CoTaskMemFree(Some(item.cast()));
-                if result.is_ok() {
-                    self.slots.remove(&key);
-                }
+            if let Some(key) = name(view, index)
+                && let Some(at) = self.slots.get(&key).and_then(|s| s.at(area, screens))
+            {
+                targets.push((index, key, at));
+            } else if snap && let Some(at) = position(view, index) {
+                fixed.push(at);
             }
         }
-        Ok(self.slots.is_empty())
+        if targets.is_empty() {
+            return Ok(false);
+        }
+        let mut points: Vec<_> = targets.iter().map(|t| Some(t.2)).collect();
+        if snap {
+            for screen in screens {
+                let work = screen.work.moved(-area.left, -area.top);
+                grid::separate(work, spacing, &fixed, &mut points);
+            }
+        }
+        // Submit a single move, including swaps. Moving items one by one
+        // allows the list to snap onto a cell its old occupant hasn't left.
+        let moves: Vec<_> = targets
+            .into_iter()
+            .zip(points)
+            .filter_map(|((index, key, _), point)| Some((index, key, point?)))
+            .collect();
+        if moves.is_empty() {
+            return Ok(false);
+        }
+        move_batch(view, &moves, Motion::Restore)?;
+        super::note(format_args!(
+            "restored {} desktop icons, grid {spacing:?}",
+            moves.len()
+        ));
+        for (_, key, _) in moves {
+            self.slots.remove(&key);
+        }
+        Ok(true)
     }
 
     pub fn save(
@@ -277,12 +305,8 @@ impl Layout {
                 slots.insert(key, original.clone());
                 continue;
             }
-            let point = unsafe {
-                let Ok(item) = view.Item(index) else { continue };
-                let at = view.GetItemPosition(item);
-                CoTaskMemFree(Some(item.cast()));
-                let Ok(at) = at else { continue };
-                at
+            let Some(point) = position(view, index) else {
+                continue;
             };
             if let Some(slot) = Slot::from(point, area, screens) {
                 slots.insert(key, slot);
@@ -298,6 +322,59 @@ impl Layout {
                 .ok()
                 .map(|flags| flags & arrangement()),
         })
+    }
+}
+
+pub(super) enum Motion {
+    Restore,
+    Drop,
+}
+
+// The middle element belongs to the caller (a name on restore, the
+// old location on drop). Free every PIDL even if an item vanished.
+pub(super) fn move_batch<T>(
+    view: &IFolderView2,
+    moves: &[(i32, T, POINT)],
+    motion: Motion,
+) -> Result<()> {
+    let mut items = Vec::with_capacity(moves.len());
+    let mut locations = Vec::with_capacity(moves.len());
+    let result = (|| unsafe {
+        for (index, _, at) in moves {
+            items.push(view.Item(*index)?.cast_const());
+            locations.push(*at);
+        }
+        let mut flags = SVSI_POSITIONITEM.0 | SVSI_NOTAKEFOCUS.0;
+        if matches!(motion, Motion::Drop) {
+            flags |= SVSI_SELECT.0;
+        }
+        let positioned = view.SelectAndPositionItems(
+            items.len() as u32,
+            items.as_ptr(),
+            Some(locations.as_ptr()),
+            flags as u32,
+        );
+        // Some hosts refuse the method for their own drops. Only after
+        // every PIDL was resolved may drag.rs try the list directly.
+        match motion {
+            Motion::Restore => positioned,
+            Motion::Drop => Ok(()),
+        }
+    })();
+    for item in items {
+        unsafe { CoTaskMemFree(Some(item.cast())) };
+    }
+    result
+}
+
+pub(super) use grid::room_for_drop;
+
+fn position(view: &IFolderView2, index: i32) -> Option<POINT> {
+    unsafe {
+        let item = view.Item(index).ok()?;
+        let at = view.GetItemPosition(item);
+        CoTaskMemFree(Some(item.cast()));
+        at.ok()
     }
 }
 

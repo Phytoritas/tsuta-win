@@ -14,6 +14,8 @@ impl App {
         let line = Rect::new(area.x + 1.0, area.y, area.w - 2.0, 1.0);
         canvas.fill(line, theme.rim.fade(if theme.dark { 0.3 } else { 0.8 }));
         let Some(folder) = self.chosen_folder() else {
+            let row = Rect::new(area.x + 20.0, area.center().y - 18.0, area.w - 38.0, 36.0);
+            self.paint_button(canvas, row, words().cancel, (theme.hover, theme.ink), Target::Command(Command::Quit));
             return;
         };
         let opens = self.can_open(&folder) != Some(false);

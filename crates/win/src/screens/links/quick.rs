@@ -147,12 +147,7 @@ impl Connections {
             (Act::Page(Page::Night), Icon::Moon, either("야간 모드", "Night light"), at(0.)),
             (Act::Page(Page::Display), Icon::Monitor, either("다른 화면", "Displays"), at(1.)),
             (Act::Page(Page::Energy), Icon::LeafLine, either("절전", "Energy"), at(2.)),
-            (
-                Act::Settings,
-                Icon::Gear,
-                either("Windows 설정", "Windows Settings"),
-                Rect::new(self.pane.right() - 42., y, 34., FOOT - 8.),
-            ),
+            (Act::Settings, Icon::Gear, crate::words::hub(), Rect::new(self.pane.right() - 42., y, 34., FOOT - 8.)),
         ]
     }
     pub(super) fn drag(&mut self, at: Point, cx: &mut Cx) {

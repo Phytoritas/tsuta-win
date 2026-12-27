@@ -459,6 +459,9 @@ pub(super) unsafe extern "system" fn background(
     kind: usize,
     _: usize,
 ) -> LRESULT {
+    if kind == 2 {
+        super::trail::observe(window, message, l);
+    }
     if message == WM_ERASEBKGND || (kind == 1 && message == WM_PRINTCLIENT) {
         let mut origin = [POINT::default()];
         unsafe {

@@ -5,7 +5,7 @@ use crate::canvas::{Align, Keep};
 use crate::model::Tab;
 use crate::settings::Group;
 use trellis_words::words;
-use tsuta_ui::emblems::{Emblem, Tone};
+use tsuta_ui::emblems::{Emblem, Location, Tone};
 
 const CAPSULE: f32 = 30.0;
 const CRUMB: Style = Style::new(14.5, Weight::Medium);
@@ -50,16 +50,27 @@ impl App {
                 self.hint(name, &title);
             }
         }
-        self.paint_find_box(canvas, Rect::new(right - find_width, middle - CAPSULE / 2.0, find_width, CAPSULE));
-        right -= find_width + 12.0;
-        // Leave room for the history buttons when search unfolds over the view controls.
-        if !choosing && right - side >= 240.0 {
+        let computer = self.pane().computer.is_some() && self.find.is_none();
+        if !computer {
+            self.paint_find_box(canvas, Rect::new(right - find_width, middle - CAPSULE / 2.0, find_width, CAPSULE));
+            right -= find_width + 12.0;
+        }
+        // Reserve the arrows and a readable folder name before fitting the controls on the right.
+        let tile_button = !choosing && !computer && self.found().is_none();
+        let path_and_tiles = 192.0 + if tile_button { 48.0 } else { 0.0 };
+        if !choosing && right - side >= if computer { 270.0 } else { path_and_tiles + 124.0 } {
             self.paint_view_switch(canvas, Rect::new(right - 68.0, middle - CAPSULE / 2.0, 68.0, CAPSULE));
             right -= 68.0 + 10.0;
-            self.paint_view_menu(canvas, Rect::new(right - 38.0, middle - CAPSULE / 2.0, 38.0, CAPSULE));
-            right -= 38.0 + 14.0;
         }
-        if right - path >= 100.0 {
+        if !choosing && !computer && right - side >= path_and_tiles + 46.0 {
+            self.paint_view_menu(canvas, Rect::new(right - 38.0, middle - CAPSULE / 2.0, 38.0, CAPSULE));
+            right -= 38.0 + 8.0;
+        }
+        if tile_button && right - side >= 196.0 {
+            self.paint_tiles_button(canvas, Rect::new(right - 38.0, middle - CAPSULE / 2.0, 38.0, CAPSULE));
+            right -= 38.0 + 10.0;
+        }
+        if right - path >= if choosing { 100.0 } else { 136.0 } {
             self.paint_path(canvas, 0, Rect::new(path + 4.0, 0.0, right - path - 4.0, HEADER));
         }
         if let Some(bar) = frame.lower_bar {
@@ -113,6 +124,24 @@ impl App {
             let color = if chosen { theme.accent } else { theme.ink_soft };
             canvas.icon(icon, part.centered(19.0, 19.0), 1.5, color);
             self.hint(part, hint);
+        }
+    }
+
+    fn paint_tiles_button(&mut self, canvas: &mut Canvas, area: Rect) {
+        let theme = self.theme;
+        let tiled = self.settings.tiles;
+        let hint = if tiled { words().columns } else { words().tiles };
+        self.capsule(canvas, area);
+        self.react(area, Target::Command(Command::Tiles));
+        if tiled || self.hot(area) {
+            canvas.round(area.inset(3., 3.), 12., if tiled { theme.accent_soft } else { theme.hover });
+        }
+        canvas.icon(Icon::Tiles, area.centered(19., 19.), 1.5, if tiled { theme.accent } else { theme.ink_soft });
+        if self.hot(area) {
+            self.hint(area, &format!("{hint} (Ctrl+3)"));
+        }
+        if !self.covered {
+            self.speak(area, words().tiles.to_owned(), crate::aloud::Role::Switch(tiled), false);
         }
     }
 
@@ -183,17 +212,22 @@ impl App {
     fn paint_path(&mut self, canvas: &mut Canvas, pane: usize, area: Rect) {
         let theme = self.theme;
         let middle = area.center().y;
-        let capsule = Rect::new(area.x + 2.0, middle - CAPSULE / 2.0, 60.0, CAPSULE);
+        let controls = if self.choosing.is_some() { 2 } else { 3 };
+        let capsule = Rect::new(area.x + 2.0, middle - CAPSULE / 2.0, 30.0 * controls as f32, CAPSULE);
         self.capsule(canvas, capsule);
         let shown = &self.tab().panes[pane];
         let finds = self.find.as_ref().is_some_and(|find| find.pane == pane);
         let ways = [
-            (Icon::Left, false, finds || !shown.back.is_empty(), words().back),
-            (Icon::Right, true, !shown.forward.is_empty(), words().forward),
+            (Icon::Left, Target::History { pane, forward: false }, finds || !shown.back.is_empty(), words().back),
+            (Icon::Right, Target::History { pane, forward: true }, !shown.forward.is_empty(), words().forward),
+            (Icon::Up, Target::Parent(pane), finds || shown.folder().is_some(), words().parent_folder),
         ];
-        for (index, (icon, forward, enabled, hint)) in ways.into_iter().enumerate() {
+        for (index, (icon, target, enabled, hint)) in ways.into_iter().take(controls).enumerate() {
             let part = Rect::new(capsule.x + 30.0 * index as f32, capsule.y, 30.0, CAPSULE);
-            self.react(part, if enabled { Target::History { pane, forward } } else { Target::Blank });
+            self.react(part, if enabled { target } else { Target::Blank });
+            if enabled && !self.covered {
+                self.speak(part, hint.to_owned(), crate::aloud::Role::Button, false);
+            }
             if enabled && self.hot(part) {
                 canvas.round(part.inset(3.0, 3.0), 12.0, theme.hover);
                 self.hint(part, hint);
@@ -212,7 +246,28 @@ impl App {
             self.paint_field(canvas, frame.inset(10.0, 0.0), BODY, theme.ink);
             return;
         }
-        self.paint_crumbs(canvas, pane, room, is_active && self.tab().split);
+        let underline = is_active && self.tab().split;
+        if self.tab().panes[pane].computer.is_some() {
+            let width = (canvas.width(words().computer, CRUMB_LAST) + 38.).min(room.w);
+            let crumb = Rect::new(room.x, middle - 15., width, 30.);
+            self.react(crumb, Target::ComputerPath(pane));
+            if self.hot(crumb) {
+                canvas.round(crumb, 8., theme.hover);
+            }
+            let mut text = crumb.inset(6., 0.);
+            if text.w > 45. {
+                let sign = Rect::new(text.x, middle - 10., 20., 20.);
+                canvas.emblem(Emblem::Location(Location::Computer, self.usual_tone()), sign, 1.);
+                text.x += 24.;
+                text.w -= 24.;
+            }
+            canvas.text(words().computer, text, CRUMB_LAST, theme.ink);
+            if underline {
+                canvas.round(Rect::new(text.x, crumb.bottom() - 2., text.w, 2.), 1., theme.accent);
+            }
+        } else {
+            self.paint_crumbs(canvas, pane, room, underline);
+        }
     }
 
     fn paint_crumbs(&mut self, canvas: &mut Canvas, pane: usize, room: Rect, underline: bool) {
@@ -316,6 +371,9 @@ impl App {
         let mut x = area.x + 6.0;
         let label = |app: &App, tab: &Tab| {
             let pane = tab.pane();
+            if pane.computer.is_some() {
+                return Some(words().computer.to_owned());
+            }
             let folder = pane.folder()?;
             Some(app.label(folder, pane.from_drive))
         };

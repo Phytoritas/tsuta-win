@@ -2,7 +2,7 @@
 
 use crate::app::{App, Grab};
 use crate::geometry::{Glide, Point, Rect};
-use crate::lines::Lines;
+use crate::lines::{Line, Lines, Tiles};
 use crate::model::Selection;
 use std::borrow::Cow;
 
@@ -24,6 +24,7 @@ pub struct Band {
 struct List<'a> {
     area: Rect,
     lines: Cow<'a, Lines>,
+    tiles: Option<&'a Tiles>,
     scroll: &'a mut Glide,
     selection: &'a mut Selection,
     /// How high a line is.
@@ -37,13 +38,20 @@ impl App {
             Some((pane, column)) => {
                 let shown = self.tab_mut().panes[pane].columns.get_mut(column)?;
                 let lines = Cow::Borrowed(&shown.lines);
-                Some(List { area: shown.area, lines, scroll: &mut shown.scroll, selection: &mut shown.selection, row })
+                Some(List {
+                    area: shown.area,
+                    lines,
+                    tiles: shown.tiles.as_ref(),
+                    scroll: &mut shown.scroll,
+                    selection: &mut shown.selection,
+                    row,
+                })
             }
             None => {
                 let find = self.find.as_mut()?;
                 let lines = Cow::Owned(Lines::plain(find.found.len()));
                 let row = find.row;
-                Some(List { area: find.area, lines, scroll: &mut find.scroll, selection: &mut find.selection, row })
+                Some(List { area: find.area, lines, tiles: None, scroll: &mut find.scroll, selection: &mut find.selection, row })
             }
         }
     }
@@ -88,9 +96,22 @@ impl App {
             let x = band.to.x - list.area.x;
             let y = f64::from(band.to.y - list.area.y) + list.scroll.at;
             let beside = band.from.0.max(x) < 0.0 || band.from.0.min(x) > list.area.w;
-            let next = match beside {
-                true => band.kept.clone(),
-                false => band.kept.changed_between(band.from.1 / row_height, y / row_height, &list.lines),
+            let next = if beside {
+                band.kept.clone()
+            } else if let Some(tiles) = list.tiles {
+                let (left, right) = (band.from.0.min(x), band.from.0.max(x));
+                let (top, bottom) = (band.from.1.min(y), band.from.1.max(y));
+                let rows = tiles.between(top, bottom).filter_map(|(line, x, y)| {
+                    let Line::Row(row) = line else { return None };
+                    (x + 3.0 <= right
+                        && x + tiles.width - 3.0 >= left
+                        && y + 3.0 <= bottom
+                        && y + f64::from(tiles.height) - 3.0 >= top)
+                        .then_some(row)
+                });
+                band.kept.changed_rows(rows, y < band.from.1 || y == band.from.1 && x < band.from.0)
+            } else {
+                band.kept.changed_between(band.from.1 / row_height, y / row_height, &list.lines)
             };
             changed = *list.selection != next;
             *list.selection = next;
@@ -110,7 +131,8 @@ impl App {
             return false;
         };
         let beyond = f64::from((to.y - list.area.bottom()).max(0.0) + (to.y - list.area.y).min(0.0));
-        let most = (list.lines.count() as f64 * f64::from(list.row) - f64::from(list.area.h)).max(0.0);
+        let content = list.tiles.map_or(list.lines.count() as f64 * f64::from(list.row), |tiles| tiles.content);
+        let most = (content - f64::from(list.area.h)).max(0.0);
         let at = (list.scroll.at + beyond * (8.0 + 0.6 * beyond.abs()) * seconds).clamp(0.0, most);
         let scrolls = beyond != 0.0 && at != list.scroll.at;
         if scrolls {

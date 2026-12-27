@@ -334,23 +334,31 @@ function Start-DesktopDrag([IntPtr]$List,[int]$X,[int]$Y,[int]$ToX,[int]$ToY, [s
     }
 }
 
-function Test-Marquee([IntPtr]$List) {
+function Test-Marquee([IntPtr]$List, [switch]$Reverse) {
     $x = [int]($fixture.width*0.63)
     $y = [int]($fixture.height*0.38)
-    $before = Get-DesktopPicture 'before-selection'
+    $name = if ($Reverse) { 'reverse-selection' } else { 'selection' }
+    $before = Get-DesktopPicture "before-$name"
     $during = $null
     $after = $null
     try {
         try {
-            Start-DesktopDrag $List $x $y ($x+144) ($y+90)
-            $during = Get-DesktopPicture 'during-selection'
+            if ($Reverse) {
+                Start-DesktopDrag $List ($x+144) ($y+90) $x $y
+                # Shrink the marquee before release. The far edge should
+                # disappear too, even when the pointer ends near its start.
+                Move-Pointer ($x+114) ($y+62)
+            } else {
+                Start-DesktopDrag $List $x $y ($x+144) ($y+90)
+            }
+            $during = Get-DesktopPicture "during-$name"
         } finally { [DesktopPixels]::Button($false) }
         Move-Pointer ($x+170) ($y+120)
         Start-Sleep -Milliseconds 250
-        $after = Get-DesktopPicture 'after-selection'
+        $after = Get-DesktopPicture "after-$name"
         $marked = Compare-Region $before $during $x $y
         $left = Compare-Region $before $after $x $y
-        Write-Host "[selection] changed=$marked remaining=$left"
+        Write-Host "[selection] $name changed=$marked remaining=$left"
         return $marked -gt 0 -and $left -eq 0
     } finally {
         if ($after) { $after.Dispose() }
@@ -457,7 +465,9 @@ function Test-DesktopPixels($Data) {
             if ($fixture.existing) { $fixture.existing.Dispose() }
         }
     }
-    Test-Feature $Data 'selectionErased' { Test-Marquee $list }
+    Test-Feature $Data 'selectionErased' {
+        (Test-Marquee $list) -and (Test-Marquee $list -Reverse)
+    }
     Test-Feature $Data 'movedIconErased' { Test-MoveIcon $list }
     Test-Feature $Data 'hiddenBin' {
         $count = [DesktopPixels]::Count($list)

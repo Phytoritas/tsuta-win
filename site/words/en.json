@@ -59,6 +59,14 @@
       "alt": "Folders open one after another in columns, joined by a green branch, until a photo appears in the preview."
     },
     {
+      "clip": "tiles",
+      "still": [2304, 1600],
+      "title": "Tiles for photos, This PC for drives",
+      "text": "Choose the grid by the path or press [[Ctrl+3]] to switch between tiles and columns. Use the up arrow or [[Alt+↑]] to open the parent folder. Go up once more from a drive root to open This PC.",
+      "note": "You can also choose This PC under Locations to check free space and open a drive.",
+      "alt": "Orchard folders and photos in tiles above This PC, with a storage bar and free space for each drive."
+    },
+    {
       "clip": "read",
       "title": "Read before you open",
       "text": "PDF, Word, PowerPoint, Excel, HWP and HWPX files show their pages beside the list. Press [[Space]] to read them large and turn pages with the arrow keys. Office and Hancom Office don't need to be installed.",
@@ -326,9 +334,17 @@
     {
       "clip": "win-instead",
       "title": "In place of Windows",
-      "text": "Right-click the leaf and choose In place of Windows. The first switch replaces the Explorer desktop and taskbar. While it’s on, virtual desktops and some Store apps won’t work. Press [[Win+I]] or choose Settings in the menu. Tsuta Win asks to switch to Explorer, opens Settings and offers a way back. You can use Control Panel for sound or mouse settings without switching.",
+      "text": "Right-click the leaf and choose In place of Windows. The first switch replaces the Explorer desktop and taskbar. While it’s on, virtual desktops and some Store apps won’t work. You can also keep the Explorer desktop and replace just the taskbar.",
       "alt": "The first switch warns about virtual desktops and Store apps. Desktop, NTFS search, Notepad and Task Manager turn on, then all four switches turn off at the confirmation step.",
       "note": "Search NTFS file tables or turn off Windows Search for everyone on this PC. Tool choices apply only in Tsuta Win and Trellis."
+    },
+    {
+      "clip": "win-settings",
+      "still": [2880, 1848],
+      "title": "Tsuta Settings and Control Panel",
+      "text": "Press [[Win+I]] to open Tsuta Settings. Adjust monitor brightness and volume per app, check storage or search for a Control Panel item by name.",
+      "note": "Some controls open their own Windows page. If you try a new resolution or refresh rate, the old mode returns after 15 seconds unless you confirm the change.",
+      "alt": "Tsuta Settings with categories on the left, quick settings in the middle and PC information on the right."
     },
     {
       "clip": "win-tools",
@@ -341,7 +357,7 @@
       "still": [1920, 1360],
       "title": "Markdown, side by side",
       "text": "Open a .md or .markdown file in Notepad to see formatted headings and tables. Press [[Ctrl+Alt+V]] to edit the source on the left and see the result on the right.",
-      "note": "Choose Default apps in the File menu to check whether Tsuta Notepad opens .txt, .log, .md and .markdown files.",
+      "note": "At the end of Setup, open Windows Default apps to choose which .txt, .log, .md and .markdown files Tsuta Notepad will open. Your defaults stay the same until you change them.",
       "alt": "Greenhouse notes in Markdown on the left, with a heading, a checklist and a table of basil and mint leaf lengths on the right."
     },
     {

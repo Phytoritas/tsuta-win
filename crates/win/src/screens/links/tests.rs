@@ -69,6 +69,28 @@ impl Walk {
     }
 }
 #[test]
+fn from_settings_expands_only_the_requested_connection_without_acting() {
+    let _turn = crate::words::speak(Language::Korean);
+    let mut state = demo::state_of(Some(Screen::Connections), Part::Usual, false);
+    let device = device_part("sora");
+    let sunroom = state.links.networks.iter().find(|n| n.name == "Sunroom").unwrap().id.clone();
+    let network = network_part(&sunroom);
+    state.links.paired.reverse();
+    state.links.networks.reverse();
+    assert!(initial_target(device, &state.links) == Some(Target::Device("sora".into())));
+    assert!(initial_target(network, &state.links) == Some(Target::Network(sunroom.clone())));
+    state.links.paired.retain(|d| d.id != "sora");
+    state.links.networks.retain(|n| n.id != sunroom);
+    assert!(initial_target(device, &state.links).is_none());
+    assert!(initial_target(network, &state.links).is_none());
+    let audio = Walk::new(device, 820.);
+    assert!(audio.names().iter().any(|n| n.name == "끊기"));
+    assert!(audio.pane.orders.commands.is_empty());
+    let wifi = Walk::new(network, 820.);
+    assert!(wifi.names().iter().any(|n| matches!(n.role, Role::Field(_))));
+    assert!(wifi.pane.orders.commands.is_empty());
+}
+#[test]
 fn new_password_is_private_and_enter_targets_only_the_selected_network() {
     let _turn = crate::words::speak(Language::Korean);
     let mut w = Walk::new(Part::Usual, 820.);

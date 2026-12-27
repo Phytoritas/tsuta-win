@@ -21,6 +21,7 @@ pub mod notes;
 pub mod notice;
 pub mod panel;
 pub mod parts;
+pub mod pc;
 pub mod preview;
 pub mod program;
 pub mod scenery;

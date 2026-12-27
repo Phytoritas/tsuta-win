@@ -178,11 +178,11 @@ fn alerts(state: &mut State) {
 /// The state of the picture that shows this screen. The dark ones are in the evening.
 pub fn state_of(screen: Option<Screen>, part: Part, dark: bool) -> State {
     let mut state = state(dark);
-    if matches!(screen, Some(Screen::Connections | Screen::Alerts)) {
+    if matches!(screen, Some(Screen::Connections | Screen::Alerts | Screen::Settings)) {
         connections(&mut state, "usual");
     }
     match (screen, part) {
-        (Some(Screen::Takeover), _) => state.takeover = Some(tsuta_takeover::State::default()),
+        (Some(Screen::Takeover | Screen::Settings), _) => state.takeover = Some(tsuta_takeover::State::default()),
         (Some(Screen::Switcher), _) => switcher(&mut state, 14, 4),
         (Some(Screen::Drawer), _) => drawer(&mut state),
         (Some(Screen::Alerts), _) => alerts(&mut state),

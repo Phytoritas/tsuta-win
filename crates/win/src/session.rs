@@ -26,6 +26,10 @@ pub struct Session {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Page(&'static str),
+    /// An explicit Windows link. Never turn it back into a Tsuta page.
+    NativePage(&'static str),
+    /// A fixed Control Panel item, not text from the search field.
+    Applet(&'static str),
     Tool(&'static str),
     ReadPower,
     Power(Power),
@@ -130,6 +134,7 @@ pub(crate) fn system_menu(state: &State) -> Menu {
         Tool("wt.exe"),
         Tool("Taskmgr.exe"),
         Page(""),
+        Tool("control.exe"),
     ];
     let mut items = Vec::new();
     for action in actions {

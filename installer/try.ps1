@@ -26,6 +26,10 @@ $current = 'Software\Microsoft\Windows\CurrentVersion'
 $run = "$current\Run"
 $approved = "$current\Explorer\StartupApproved\Run"
 $entry = "$current\Uninstall\{5B0C2C52-3F0B-4B0E-9C5E-7D3A6E1F42B8}_is1"
+$textTypes = '.txt', '.md', '.markdown', '.log'
+$notepad = 'Tsuta.Win.notepad'
+$capabilities = 'Software\Tsuta Win\notepad\Capabilities'
+$registered = 'Software\RegisteredApplications'
 $winPaths = "$current\App Paths\tsuta-win.exe"
 $trellisPaths = "$current\App Paths\tsuta-trellis.exe"
 $shortcut = 'Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command'
@@ -34,6 +38,25 @@ $trial = '--trial', '--no-keys'
 
 function Get-Value([string] $Key, [string] $Name = '') {
     [Microsoft.Win32.Registry]::GetValue("HKEY_CURRENT_USER\$Key", $Name, $null)
+}
+
+function Get-TextDefaults {
+    foreach ($type in $textTypes) {
+        $choice = "$current\Explorer\FileExts\$type\UserChoice"
+        [ordered]@{
+            type = $type
+            default = Get-Value "Software\Classes\$type"
+            progId = Get-Value $choice 'ProgId'
+            hash = Get-Value $choice 'Hash'
+        } | ConvertTo-Json -Compress
+    }
+}
+
+function Test-OpenWith([string] $Type) {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Software\Classes\$Type\OpenWithProgids")
+    if (!$key) { return $false }
+    try { return $key.GetValueNames() -contains $notepad }
+    finally { $key.Dispose() }
 }
 
 function Get-Associations {
@@ -53,6 +76,9 @@ function Get-Associations {
 
 function Test-Clean {
     if (Get-Process -Name tsuta-win, tsuta-trellis -ErrorAction Ignore) { return $false }
+    if ((Get-Value $registered 'Tsuta Notepad') -or (Test-Path -LiteralPath "HKCU:\Software\Classes\$notepad") -or
+        (Test-Path -LiteralPath "HKCU:\$capabilities") -or (Get-Value 'Software\Tsuta Win\Components' 'State')) { return $false }
+    foreach ($type in $textTypes) { if (Test-OpenWith $type) { return $false } }
     foreach ($path in $old, $fresh, $winLink, $trellisLink, $toolsMenu, $desktop, "HKCU:\$entry", "HKCU:\$winPaths", "HKCU:\$trellisPaths") {
         if (Test-Path -LiteralPath $path) { return $false }
     }
@@ -127,6 +153,26 @@ function Test-Shortcut([string] $Link, [string] $Target) {
     (Test-Path -LiteralPath $Link) -and $links.CreateShortcut($Link).TargetPath -eq $Target
 }
 
+function Confirm-Notepad([string] $Folder) {
+    $tools = Join-Path $Folder 'tsuta-tools.exe'
+    $class = "Software\Classes\$notepad"
+    if ((Get-Value $entry 'InstallLocation').TrimEnd('\') -ine $Folder -or
+        (Get-Value $registered 'Tsuta Notepad') -cne $capabilities -or
+        (Get-Value "$class\shell\open\command") -ine ('"' + $tools + '" notepad "%1"') -or
+        (Get-Value "$class\DefaultIcon") -ine ('"' + $tools + '",-101')) { throw 'Incorrect Setup Notepad registration.' }
+    $types = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("$capabilities\FileAssociations")
+    if (!$types) { throw 'Setup did not register Tsuta Notepad.' }
+    try {
+        if (Compare-Object $textTypes $types.GetValueNames() -CaseSensitive) { throw 'Unexpected Notepad file types.' }
+        foreach ($type in $textTypes) {
+            if ($types.GetValue($type) -cne $notepad -or !(Test-OpenWith $type)) { throw "Missing Notepad handler for $type." }
+        }
+    } finally { $types.Dispose() }
+    if (Compare-Object $textBefore @(Get-TextDefaults) -CaseSensitive) { throw 'Setup changed a default text editor.' }
+    # The clean runner has not chosen Tsuta. Probe only, never launch Settings.
+    Invoke-Checked (Join-Path $Folder 'tsuta-win.exe') '--offer-notepad'
+}
+
 function Confirm-Install([string] $Folder, [bool] $Startup) {
     $win = Join-Path $Folder 'tsuta-win.exe'
     $trellis = Join-Path $Folder 'tsuta-trellis.exe'
@@ -138,6 +184,7 @@ function Confirm-Install([string] $Folder, [bool] $Startup) {
     if ((Get-Value $entry 'DisplayName') -ne 'Tsuta Win' -or (Get-Value $entry 'DisplayVersion') -cne $version) {
         throw 'Unexpected entry in Installed apps.'
     }
+    Confirm-Notepad $Folder
     if (!(Test-Shortcut $winLink $win) -or !(Test-Shortcut $trellisLink $trellis)) { throw 'Wrong Start menu targets.' }
     # The resource IDs of the eight tool icons start at 101, in this order.
     $names = 'notepad', 'registry', 'tasks', 'calculator', 'events', 'devices', 'disks', 'player'
@@ -202,6 +249,7 @@ function Confirm-Removal([string] $Folder, [switch] $HoldReader) {
     }
     Wait-Until 'both programs, folders and shortcuts gone, associations restored and user data retained' {
         (Test-Clean) -and !(Compare-Object $before @(Get-Associations) -CaseSensitive) -and
+            !(Compare-Object $textBefore @(Get-TextDefaults) -CaseSensitive) -and
             (Test-Path -LiteralPath $settings) -and (Test-Path -LiteralPath $winData)
     }
 }
@@ -210,6 +258,11 @@ if (!(Test-Clean) -or (Test-Path -LiteralPath $winData) -or (Test-Path -LiteralP
     throw 'Found an existing installation or profile.'
 }
 $before = @(Get-Associations)
+$textBefore = @(Get-TextDefaults)
+$portable = Join-Path $root 'target\release\tsuta-win.exe'
+Invoke-Checked $portable '--refresh-components'
+Invoke-Checked $portable '--offer-notepad' 1
+if (!(Test-Clean)) { throw 'A portable copy registered Notepad without Setup.' }
 $previous = Join-Path $env:RUNNER_TEMP 'Tsuta-Trellis-Setup.exe'
 $base = 'https://github.com/Phytoritas/tsuta-win/releases/download/v0.1.1'
 Invoke-WebRequest "$base/Tsuta-Trellis-Setup.exe" -OutFile $previous
@@ -247,6 +300,13 @@ Invoke-Checked $trellis '--quit'
 Confirm-Tabs
 Confirm-Removal $old
 
+Invoke-Checked $setup ($quiet + '/TASKS=startup,desktopicon')
+Confirm-Install $fresh $true
+Invoke-Checked $portable '--offer-notepad' 1
+Invoke-Checked $portable '--refresh-components'
+Confirm-Notepad $fresh
+# Simulate an interrupted registration of one of our own capabilities.
+Remove-ItemProperty -LiteralPath "HKCU:\$capabilities\FileAssociations" -Name '.md'
 Invoke-Checked $setup ($quiet + '/TASKS=startup,desktopicon')
 Confirm-Install $fresh $true
 $win = Join-Path $fresh 'tsuta-win.exe'

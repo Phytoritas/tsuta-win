@@ -12,6 +12,7 @@ mod pins;
 mod program;
 mod recent;
 mod rules;
+mod settings_visit;
 mod start;
 mod thumbnail;
 mod tracker;
@@ -24,6 +25,7 @@ pub use looks::{Look, file_icon, icon_of};
 pub use pins::{Pin, Pins};
 pub use program::{Program, is_start};
 pub use recent::Recent;
+pub use settings_visit::SettingsVisit;
 pub use start::{Start, Target, select_file};
 pub use thumbnail::Thumbnail;
 

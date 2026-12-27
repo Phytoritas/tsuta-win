@@ -7,13 +7,11 @@ use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::w;
 
 const CHORDS: &[(HOT_KEY_MODIFIERS, VIRTUAL_KEY)] = &[
     (MOD_WIN, VK_D),
     (MOD_WIN, VK_M),
     (HOT_KEY_MODIFIERS(MOD_WIN.0 | MOD_SHIFT.0), VK_M),
-    (MOD_WIN, VK_I),
     (MOD_WIN, VK_P),
     (MOD_WIN, VK_L),
     (HOT_KEY_MODIFIERS(MOD_WIN.0 | MOD_SHIFT.0), VK_S),
@@ -35,12 +33,6 @@ impl Keys {
             let id = index as i32 + 1;
             let result =
                 unsafe { RegisterHotKey(Some(owner), id, modifiers | MOD_NOREPEAT, key.0.into()) };
-            if key == VK_I {
-                super::trace(
-                    w!("Tsuta.Win.SettingsKey"),
-                    result.as_ref().err().map_or(1, |e| e.code().0 as u32),
-                );
-            }
             if result.is_ok() {
                 registered.push(id);
             }
@@ -63,7 +55,6 @@ impl Keys {
             VK_D if !self.hidden.is_empty() => self.restore(),
             VK_M if modifiers.contains(MOD_SHIFT) => self.restore(),
             VK_D | VK_M => self.minimize(),
-            VK_I => open("ms-settings:"),
             VK_PAUSE => open("ms-settings:about"),
             VK_P => open("DisplaySwitch.exe"),
             VK_K => open("ms-settings:connectabledevices"),

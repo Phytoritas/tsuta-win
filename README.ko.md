@@ -65,10 +65,10 @@ Tsuta Win은 Direct2D와 Windows Composition으로 직접 그립니다. 화면�
 | 화면 공유 모드 | 잎을 오른쪽 버튼으로 눌러 켜면 Windows에 표시줄과 패널을 캡처에서 빼 달라고 요청합니다. 화면 전송을 시작하거나 다른 앱을 숨기지는 않습니다. 표시줄의 **공유 중**을 누르면 꺼집니다. |
 | 모음 서랍 | 파일과 링크, 그림, 글을 모아 한 폴더에 담거나 ZIP으로 묶습니다. |
 | 그때그때 | 받은 파일을 옮기고 전송을 잠시 멈춥니다. 화면에서 글자를 뽑거나 최근 작업 하나만 되돌릴 수도 있습니다. |
-| Tsuta Trellis | 가지를 따라 폴더를 열고 문서를 읽습니다. 여러 파일의 이름을 바꾸거나 파일을 쓰는 프로그램을 확인합니다. |
+| Tsuta Trellis | 폴더를 컬럼이나 바둑판으로 열고 문서를 미리 봅니다. **위치 → 내 PC**에서 드라이브와 남은 공간을 확인합니다. |
 
 <details>
-<summary>아홉 화면 살펴보기</summary>
+<summary>화면으로 살펴보기</summary>
 
 **아까 복사한 그 문장**
 
@@ -119,6 +119,15 @@ Tsuta Win은 Direct2D와 Windows Composition으로 직접 그립니다. 화면�
   <img src="assets/win-tools-light-ko.webp" alt="작업 관리자의 성능 그래프 다섯 개 옆에 메모장의 찾기와 바꾸기, 레지스트리 편집기의 키와 값이 보입니다.">
 </picture>
 
+**츠타 설정과 제어판을 한곳에서**
+
+<kbd>Win</kbd>+<kbd>I</kbd> 또는 가득 펼침의 톱니바퀴로 엽니다. 제어판은 여덟 분류로 나뉩니다. **앱 → 설치된 데스크톱 앱**에서 이름이나 게시자로 검색할 수 있습니다.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/media/clips/win-settings-dark-ko.webp">
+  <img src="site/media/clips/win-settings-light-ko.webp" alt="츠타 설정의 왼쪽 분류 목록, 가운데 빠른 설정과 오른쪽 PC 정보.">
+</picture>
+
 **메모장에서 마크다운 원문과 결과를 나란히**
 
 <picture>
@@ -156,6 +165,15 @@ Tsuta Trellis는 유리처럼 비치는 Windows 11용 파일 탐색기입니다.
   <source media="(prefers-reduced-motion: reduce)" srcset="assets/columns-light-ko.webp">
   <source media="(prefers-color-scheme: dark)" srcset="assets/tour-dark-ko.webp">
   <img src="assets/tour-light-ko.webp" alt="20초 둘러보기. 폴더를 따라 사진까지 가고, PDF를 한 쪽씩 읽고, 다운로드 폴더를 종류별로 묶고, 폴더를 채운 것을 지도로 봅니다.">
+</picture>
+
+**바둑판 보기와 내 PC**
+
+경로 옆의 격자 단추나 <kbd>Ctrl</kbd>+<kbd>3</kbd>으로 보기 방식을 바꿉니다. ↑ 단추나 <kbd>Alt</kbd>+<kbd>↑</kbd>로 한 단계씩 올라가세요. 드라이브의 맨 위에서 한 번 더 올라가거나 **위치 → 내 PC**를 누르면 드라이브별 남은 공간이 보입니다.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/media/clips/tiles-dark-ko.webp">
+  <img src="site/media/clips/tiles-light-ko.webp" alt="위에는 과수원 폴더와 사진이 바둑판으로, 아래 내 PC에는 드라이브별 사용량과 남은 공간이 보입니다.">
 </picture>
 
 <table>
@@ -267,8 +285,8 @@ gh attestation verify .\Tsuta-Win-Setup.exe --repo Phytoritas/tsuta-win
 
 - **작업 표시줄.** 잎을 오른쪽 버튼으로 누르고 **Windows 작업 표시줄 대신 쓰기**를 끄세요. **Tsuta Win 끝내기**로 종료해도 작업 표시줄이 돌아옵니다. 따로 바꾸기 전까지 바탕화면은 Windows 탐색기가 맡습니다. **Windows를 켤 때 함께 켜기**도 같은 메뉴에 있습니다. 작업 표시줄을 대신하는 동안에는 <kbd>Win</kbd> 키가 지금 한눈에를, <kbd>Win</kbd>+<kbd>N</kbd>이 알림을, <kbd>Win</kbd>+<kbd>A</kbd>가 빠른 설정을 엽니다. <kbd>Alt</kbd>+<kbd>Tab</kbd>은 창을 앱별로 묶어 보여 줍니다. 두 가지 모두 같은 메뉴에서 끌 수 있습니다.
 - **Windows 대신.** 이 창의 스위치는 모두 꺼진 채로 시작하고, 필요한 항목에서만 Windows가 관리자 허용을 묻습니다. **모두 끄기**를 선택해 적용하고 확인하면 이전 설정으로 돌아갑니다. Tsuta Win을 제거해도 마찬가지입니다. 탐색기 바탕 화면을 바꿨다면 로그인할 때 <kbd>Shift</kbd>를 누르고 있으면 그때만 탐색기로 시작합니다. Tsuta Win이 1분 안에 두 번 갑자기 끝나면 탐색기가 저절로 돌아옵니다. 도구 스위치는 Tsuta Win과 Trellis에서 열 도구만 바꿉니다.
-- **텍스트 파일을 여는 기본 앱.** **Windows 대신**에서 메모장을 켜고 적용한 뒤, Tsuta 메모장의 **파일 → 기본 앱 설정**에서 `.txt`, `.log`, `.md`, `.markdown`의 현재 설정을 확인합니다. **Windows에서 기본 앱 선택**을 눌러 원하는 확장자마다 Tsuta Notepad를 선택하세요.
-- **Windows 설정.** Tsuta Win이 바탕 화면을 맡은 상태에서 <kbd>Win</kbd>+<kbd>I</kbd>를 누르거나 메뉴에서 Windows 설정을 고르면 탐색기로 전환할지 묻습니다. 동의하면 설정이 열리고, 마친 뒤 Tsuta Win으로 돌아올 수 있습니다. 소리나 마우스는 전환 없이 제어판에서 설정해도 됩니다.
+- **텍스트 파일을 여는 기본 앱.** 설치판은 츠타 메모장을 Windows에 등록합니다. 연결하지 않은 형식이 있으면 설치 마지막 화면에서 **Windows 기본 앱에서 Tsuta 메모장으로 열 파일 형식 선택**을 고르세요. 무설치판에서는 **Windows 대신**에서 메모장을 켜고 적용하세요. 메모장의 **파일 → 기본 앱 설정**에서도 `.txt`, `.log`, `.md`, `.markdown`의 연결을 확인하고 Windows에서 바꿀 수 있습니다.
+- **츠타 설정.** 츠타 윈이 바탕화면이나 Windows 단축키를 맡고 있으면 <kbd>Win</kbd>+<kbd>I</kbd>로 엽니다. 디스플레이, 소리, 전원, 저장소, 제어판 항목을 찾으세요. **Windows 설정 열기** 등 Windows 창이 필요한 항목은 원래 창에서 열립니다. 츠타 윈 바탕화면에서는 먼저 탐색기로 전환할지 물어봅니다.
 - **테마.** 같은 메뉴의 **Windows 창에도 테마 적용**을 켜면 탐색기와 설정, 제목 표시줄이 Tsuta Win의 색을 씁니다. 제목 표시줄을 직접 그리는 앱은 원래 모습 그대로입니다. 끄거나 Tsuta Win을 끝내면 이전 색으로 돌아갑니다.
 - **폴더 아이콘.** 색을 고르면 Windows가 관리자 허용을 한 번 묻고, 바탕화면의 폴더에는 숨김 파일 `desktop.ini`를 만듭니다. 직접 정한 폴더 그림은 그대로 둡니다. 배경 바꾸는 창에서 마지막 칸을 고르면 원래 아이콘으로 돌아갑니다. Tsuta Win을 끝내도 고른 색은 남습니다.
 - **폴더 열기.** Trellis에서 <kbd>Ctrl</kbd>+<kbd>,</kbd>를 누르고 **켜기와 닫기**로 가세요. **폴더를 Trellis로 열기**와 **Win+E로 Trellis 열기**를 따로 끌 수 있습니다. 그동안 다른 프로그램에서 바꾸지 않은 연결은 이전 설정으로 돌아갑니다.
@@ -310,6 +328,7 @@ gh attestation verify .\Tsuta-Win-Setup.exe --repo Phytoritas/tsuta-win
 | <kbd>Alt</kbd>를 누르는 동안 | <kbd>Space</kbd>, <kbd>Shift</kbd>+<kbd>Enter</kbd>, <kbd>Delete</kbd> | 모든 모니터나 이 모니터만 보기, 창을 이 모니터로 가져오기, 창 닫기 |
 | 작업 표시줄 대신 쓸 때 | <kbd>Win</kbd>, <kbd>Win</kbd>+<kbd>S</kbd>, <kbd>Win</kbd>+<kbd>R</kbd>, <kbd>Win</kbd>+<kbd>V</kbd> | 지금 한눈에, 검색, 명령 실행, 클립보드 |
 | 작업 표시줄 대신 쓸 때 | <kbd>Win</kbd>+<kbd>N</kbd>, <kbd>Win</kbd>+<kbd>A</kbd> | 알림과 달력, 빠른 설정 |
+| 츠타 윈 바탕화면 또는 Windows 단축키 사용 중 | <kbd>Win</kbd>+<kbd>I</kbd> | 츠타 설정 열기 |
 | 작업 표시줄 대신 쓸 때 | <kbd>Win</kbd>+<kbd>1</kbd>–<kbd>Win</kbd>+<kbd>0</kbd>, <kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>1</kbd>–<kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>9</kbd> | 표시줄의 앱 열기, 데스크톱 바꾸기 |
 | 풍경 소리 | <kbd>Ctrl</kbd>+<kbd>1</kbd>–<kbd>Ctrl</kbd>+<kbd>5</kbd>, <kbd>Space</kbd> | 풍경 고르기, 재생하거나 고른 버튼 누르기 |
 | 소리 크기 조절 | 방향키, <kbd>Page Up</kbd>, <kbd>Page Down</kbd>, <kbd>Home</kbd>, <kbd>End</kbd> | 조금씩 조절, 크게 조절, 최소와 최대 |
@@ -355,6 +374,7 @@ gh attestation verify .\Tsuta-Win-Setup.exe --repo Phytoritas/tsuta-win
 | <kbd>Shift</kbd>+<kbd>F10</kbd> | Windows 메뉴 |
 | <kbd>Ctrl</kbd>+<kbd>T</kbd>, <kbd>Ctrl</kbd>+<kbd>W</kbd>, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> | 탭 열기, 닫기, 다음 탭 |
 | <kbd>Ctrl</kbd>+<kbd>1</kbd>, <kbd>Ctrl</kbd>+<kbd>2</kbd> | 한 칸, 위아래로 나눈 두 칸 |
+| <kbd>Ctrl</kbd>+<kbd>3</kbd> | 바둑판 보기와 컬럼 보기 전환 |
 | <kbd>Tab</kbd> | 다른 칸으로 |
 | <kbd>Alt</kbd>+<kbd>←</kbd>, <kbd>Alt</kbd>+<kbd>→</kbd>, <kbd>Alt</kbd>+<kbd>↑</kbd> | 뒤로, 앞으로, 상위 폴더 |
 | <kbd>Ctrl</kbd>+<kbd>P</kbd>, <kbd>Ctrl</kbd>+<kbd>H</kbd> | 미리보기 패널, 숨김 항목 |

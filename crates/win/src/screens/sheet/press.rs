@@ -85,10 +85,7 @@ impl Sheet {
                 cx.orders.from(area);
                 cx.send(Command::Menu(super::plans::destinations(state)));
             }
-            Spot::Gear => {
-                cx.orders.from(area);
-                cx.send(Command::Menu(crate::bar::own_menu(state)));
-            }
+            Spot::Gear => cx.send(Command::Open(Screen::Settings, Part::Usual)),
             Spot::Power => {
                 cx.orders.from(area);
                 cx.send(Command::Menu(crate::session::power(state)));

@@ -43,6 +43,7 @@ fn exact_modifiers_and_each_release_order_even_after_the_switch_changes() {
         (VK_S, [Some(Search), None, None, None]),
         (VK_Q, [Some(Search), None, None, None]),
         (VK_V, [Some(Clipboard), None, None, None]),
+        (VK_I, [Some(Settings), None, None, None]),
     ];
     for (slot, key) in [VK_1, VK_2, VK_3, VK_4, VK_5, VK_6, VK_7, VK_8, VK_9, VK_0]
         .into_iter()
@@ -60,7 +61,7 @@ fn exact_modifiers_and_each_release_order_even_after_the_switch_changes() {
         ));
     }
     for key in [
-        VK_D, VK_I, VK_L, VK_P, VK_X, VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_TAB, VK_NUMPAD1,
+        VK_D, VK_L, VK_P, VK_X, VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_TAB, VK_NUMPAD1,
     ] {
         chords.push((key, [None; 4]));
     }

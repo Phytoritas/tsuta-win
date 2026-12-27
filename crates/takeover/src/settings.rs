@@ -44,6 +44,10 @@ pub fn notepad_defaults() -> [Option<bool>; 4] {
     })
 }
 
+pub(super) fn needs_choice(defaults: [Option<bool>; 4]) -> bool {
+    defaults.iter().any(|selected| *selected != Some(true))
+}
+
 pub fn choose_notepad() -> io::Result<()> {
     let page = if notepad_registered() { NOTEPAD_PAGE } else { "defaultapps" };
     let uri = format!("{SETTINGS}{page}");
@@ -115,6 +119,19 @@ pub unsafe fn request(message: LPARAM) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skip_setup_offer_only_if_all_four_defaults_are_tsuta() {
+        let selected = [Some(true); 4];
+        assert!(!needs_choice(selected));
+        for index in 0..NOTEPAD_EXTENSIONS.len() {
+            for other in [Some(false), None] {
+                let mut defaults = selected;
+                defaults[index] = other;
+                assert!(needs_choice(defaults));
+            }
+        }
+    }
 
     #[test]
     fn settings_relay_never_accepts_a_program_or_another_scheme() {

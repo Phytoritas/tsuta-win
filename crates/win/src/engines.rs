@@ -1467,7 +1467,18 @@ impl Engine for Engines {
                 }
                 // Both desktop and packaged apps use the Start menu's parsing name.
                 if !path.is_absolute() {
-                    self.launch(Start::from(Target::app(&path.to_string_lossy())));
+                    let target = Target::app(&path.to_string_lossy());
+                    // Start may rank the installed program ahead of the setting.
+                    // Match exact app identities only, never user file names.
+                    match &target {
+                        Target::App(id) if id.eq_ignore_ascii_case(alerts::SETTINGS_ID) => {
+                            reply.commands.push(Command::WindowsSettings)
+                        }
+                        Target::App(id) if id.eq_ignore_ascii_case("Microsoft.Windows.ControlPanel") => {
+                            reply.commands.push(Command::System(crate::session::Action::Tool("control.exe")));
+                        }
+                        _ => self.launch(Start::from(target)),
+                    }
                 } else {
                     self.open_file(path);
                 }
@@ -2019,7 +2030,8 @@ impl Engines {
                 Action::ReadPower => return post.put(News::SleepChoices(Power::Sleep.available(), Power::Hibernate.available())),
                 Action::Power(power) => power.request().is_ok(),
                 Action::Desktop(change) => tsuta_shell::desktops::change(change).is_ok(),
-                Action::Page(name) => shell_open(&HSTRING::from(format!("ms-settings:{name}"))),
+                Action::Page(name) | Action::NativePage(name) => shell_open(&HSTRING::from(format!("ms-settings:{name}"))),
+                Action::Applet(item) => crate::screens::settings::open_applet(item),
                 Action::Tool(tool) => {
                     crate::session::tool_path(tool).is_some_and(|path| shell_open(&HSTRING::from(path.as_os_str())))
                 }
@@ -2234,6 +2246,19 @@ mod tests {
         assert!(state.icon(&state.apps[0].key).is_none());
         engines.carry_out(&mut state, Command::Unpin(second));
         assert_eq!(engines.pins, [pin("First")]);
+        drop(engines);
+        away(&home);
+    }
+
+    #[test]
+    fn exact_settings_apps_from_start_open_the_same_pages_as_the_system_menu() {
+        use crate::screens::settings::{Page, destination};
+        let (mut engines, mut state, home) = quiet();
+        for (id, page) in [(alerts::SETTINGS_ID, Page::Home), ("Microsoft.Windows.ControlPanel", Page::Control)] {
+            let path = format!(r"shell:AppsFolder\{id}");
+            let reply = engines.carry_out(&mut state, Command::OpenHit(path.into()));
+            assert_eq!(reply.commands.first().and_then(destination), Some(page));
+        }
         drop(engines);
         away(&home);
     }

@@ -28,7 +28,14 @@ const SAVE: usize = 3;
 const VOLUMES: usize = 4;
 const SLIDE: usize = 5;
 const REFRESH: usize = 6;
+const REPAIR: usize = 7;
 pub(super) const WORK_CHANGED: u32 = WM_APP + 108;
+
+pub(super) fn repair_after_drag(window: HWND) {
+    unsafe {
+        SetTimer(Some(window), REPAIR, 40, None);
+    }
+}
 
 type SetShell = unsafe extern "system" fn(HWND) -> BOOL;
 
@@ -225,18 +232,26 @@ impl Desktop {
             _pixels: pixels,
         };
         desktop.layout.apply(&desktop.icons);
-        desktop.place();
+        desktop.place(false);
         unsafe {
             SetWindowLongPtrW(window, GWLP_USERDATA, list.0 as isize);
             let _ = desktop.view.UIActivate(SVUIA_ACTIVATE_NOFOCUS.0 as u32);
             let _ = ShowWindow(surface, SW_SHOWNOACTIVATE);
-            let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+            let _ = SetWindowPos(
+                window,
+                Some(HWND_BOTTOM),
+                0,
+                0,
+                0,
+                0,
+                SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
             SetTimer(Some(window), RESTORE, 250, None);
         }
         Ok(desktop)
     }
 
-    fn place(&mut self) {
+    fn place(&mut self, repaint_unchanged: bool) {
         let area = span();
         if area.is_empty() {
             return;
@@ -244,6 +259,9 @@ impl Desktop {
         let displays = monitors();
         self.wallpaper.load(area, &displays);
         if displays == self.monitors && area == self.area {
+            if repaint_unchanged {
+                self.repaint();
+            }
             return;
         }
         if !self.monitors.is_empty() {
@@ -306,10 +324,15 @@ impl Desktop {
     // DefView and its transparent list share the wallpaper. Do not present
     // a list-only erase between a drop and the next idle WM_PAINT.
     fn repaint(&self) {
+        self.paint_region(None);
+    }
+
+    fn paint_region(&self, region: Option<Rect>) {
+        let bounds = region.map(RECT::from);
         unsafe {
             let _ = RedrawWindow(
                 Some(self.root.window),
-                None,
+                bounds.as_ref().map(std::ptr::from_ref),
                 None,
                 RDW_ALLCHILDREN | RDW_ERASE | RDW_INVALIDATE | RDW_UPDATENOW,
             );
@@ -331,13 +354,20 @@ impl Desktop {
         let _ = unsafe { KillTimer(Some(window), timer) };
         match timer {
             SLIDE => self.wallpaper.load(self.area, &self.monitors),
-            RESIZE => self.place(),
+            RESIZE => self.place(true),
+            REPAIR => {
+                if let Some(region) = super::trail::finish(window, self.list, self.area) {
+                    self.paint_region(Some(region));
+                    unsafe { SetTimer(Some(window), SAVE, 1200, None) };
+                }
+            }
             RESTORE => {
                 let refreshed = std::mem::take(&mut self.restoring);
-                let _ = self
+                let moved = self
                     .layout
-                    .restore(&self.icons, self.view_area, &self.monitors);
-                if refreshed {
+                    .restore(&self.icons, self.view_area, &self.monitors)
+                    .unwrap_or(false);
+                if refreshed || moved {
                     self.repaint();
                 }
             }
@@ -369,7 +399,7 @@ impl Desktop {
                     if msg.hwnd == window {
                         match msg.message {
                             WORK_CHANGED => {
-                                self.place();
+                                self.place(false);
                                 continue;
                             }
                             wallpaper::CHANGED => {

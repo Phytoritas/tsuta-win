@@ -4,7 +4,6 @@ use super::icons;
 use crate::{Monitor, Rect};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::ScreenToClient;
-use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::SystemServices::MK_LBUTTON;
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -82,7 +81,7 @@ impl Drag {
         // DoDragDrop can run a nested message loop and consume button-up.
         if matches!(msg.message, WM_LBUTTONDOWN | WM_MOUSEMOVE)
             && msg.wParam.0 & MK_LBUTTON.0 as usize != 0
-            && unsafe { GetAsyncKeyState(VK_LBUTTON.0.into()) } >= 0
+            && !primary_pressed()
         {
             let mut point = POINT::default();
             unsafe { GetCursorPos(&mut point) }.ok()?;
@@ -123,11 +122,14 @@ impl Drag {
             if flags & FWF_AUTOARRANGE.0 as u32 != 0 {
                 return None;
             }
+            let mut grid = POINT::default();
             if flags & FWF_SNAPTOGRID.0 as u32 != 0 {
-                let mut grid = POINT::default();
                 view.GetSpacing(&mut grid).ok()?;
                 delta.x = step(delta.x, grid.x);
                 delta.y = step(delta.y, grid.y);
+            }
+            if delta == POINT::default() {
+                return None;
             }
             let mut targets = Vec::new();
             let mut index = -1;
@@ -159,12 +161,36 @@ impl Drag {
             if !targets.iter().any(|(index, _, _)| *index == self.index) {
                 return None;
             }
+            if grid.x > 1 && grid.y > 1 {
+                let mut fixed = Vec::new();
+                let n = SendMessageW(list, LVM_GETITEMCOUNT, None, None).0 as i32;
+                // LVM_GETNEXTITEM above visits selected indices in increasing order.
+                for i in 0..n {
+                    if targets.binary_search_by_key(&i, |t| t.0).is_err() {
+                        fixed.push(position(list, i)?);
+                    }
+                }
+                for screen in monitors {
+                    let work = screen.work.moved(-area.left, -area.top);
+                    if !icons::room_for_drop(work, grid, &fixed, &targets) {
+                        return None;
+                    }
+                }
+            }
+            icons::move_batch(view, &targets, icons::Motion::Drop).ok()?;
+            if icons::name(view, self.index)? != self.name {
+                return None;
+            }
             for (index, before, to) in targets {
-                let item = view.Item(index).ok()?;
-                let move_only = (SVSI_POSITIONITEM.0 | SVSI_NOTAKEFOCUS.0 | SVSI_SELECT.0) as u32;
-                let _ = view.SelectAndPositionItems(1, &item.cast_const(), Some(&to), move_only);
-                CoTaskMemFree(Some(item.cast()));
-                if position(list, index)? == before {
+                if position(list, index)? == before
+                    && SendMessageW(
+                        list,
+                        LVM_GETITEMSTATE,
+                        Some(WPARAM(index as usize)),
+                        Some(LPARAM(LVIS_SELECTED.0 as isize)),
+                    )
+                    .0 != 0
+                {
                     SendMessageW(
                         list,
                         LVM_SETITEMPOSITION32,
@@ -177,6 +203,15 @@ impl Drag {
         }
         Some(())
     }
+}
+
+pub(super) fn primary_pressed() -> bool {
+    let key = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } == 0 {
+        VK_LBUTTON
+    } else {
+        VK_RBUTTON
+    };
+    unsafe { GetAsyncKeyState(key.0.into()) < 0 }
 }
 
 #[cfg(test)]

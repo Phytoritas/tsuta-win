@@ -5,7 +5,7 @@ use crate::parts::{self, body, fact, strong};
 use crate::state::{Command, State, What};
 use crate::words::{self, either};
 use std::time::Duration;
-use tsuta_takeover::settings::{NOTEPAD_EXTENSIONS, NOTEPAD_PAGE, notepad_defaults};
+use tsuta_takeover::settings::{NOTEPAD_EXTENSIONS, NOTEPAD_PAGE, notepad_defaults, notepad_registered};
 use tsuta_takeover::{PARTS, Part, Tool};
 use tsuta_ui::canvas::{Align, Canvas};
 use tsuta_ui::desk::{BELOW_BAR, BUTTON_HEIGHT, BUTTON_RADIUS, ROW_RADIUS};
@@ -21,8 +21,8 @@ const SHELL_NOTE: f32 = 46.0;
 
 fn shell_note() -> &'static str {
     either(
-        "가상 데스크톱과 일부 Store 앱을 쓸 수 없어요. Windows 설정은 탐색기로 전환해 열어요.",
-        "Virtual desktops and some Store apps won’t work. To open Windows Settings, switch to Explorer.",
+        "가상 데스크톱과 일부 Store 앱을 쓸 수 없어요. Windows 전용 설정은 탐색기로 전환해 열어요.",
+        "Virtual desktops and some Store apps won’t work. Windows-only settings may need Explorer.",
     )
 }
 
@@ -72,7 +72,7 @@ impl Pane {
         self.before = state.takeover;
         self.on = PARTS.map(|part| self.before.is_some_and(|before| before.enabled(part)));
         self.defaults.clear();
-        if self.before.is_some_and(|state| state.enabled(Part::Tool(Tool::Notepad))) {
+        if state.session.real && notepad_registered() {
             let status = std::iter::zip(NOTEPAD_EXTENSIONS, notepad_defaults())
                 .map(|(ext, active)| {
                     format!(
@@ -224,8 +224,8 @@ impl Pane {
         match spot {
             Spot::Choice(index) => self.on[index] = !self.on[index],
             Spot::Close => cx.orders.close(),
-            Spot::Defaults => cx.send(Command::System(crate::session::Action::Page("defaultapps"))),
-            Spot::NotepadDefaults => cx.send(Command::System(crate::session::Action::Page(NOTEPAD_PAGE))),
+            Spot::Defaults => cx.send(Command::System(crate::session::Action::NativePage("defaultapps"))),
+            Spot::NotepadDefaults => cx.send(Command::System(crate::session::Action::NativePage(NOTEPAD_PAGE))),
             Spot::Restore => self.on.fill(false),
             Spot::Apply if !confirmed => self.confirm = true,
             Spot::Apply => cx.send(Command::Takeover(self.changes())),

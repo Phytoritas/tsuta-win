@@ -195,7 +195,7 @@ impl App {
 
     pub(crate) fn places_menu(&mut self) -> bool {
         let (locations, linux) = self.extra_places();
-        let entries: Vec<_> = locations
+        let mut entries: Vec<_> = locations
             .into_iter()
             .chain(linux)
             .filter_map(|item| {
@@ -203,9 +203,7 @@ impl App {
                 Some(self.entry(Command::Visit(item), &name, item.sign(), ""))
             })
             .collect();
-        if entries.is_empty() {
-            return false;
-        }
+        entries.insert(0, self.entry(Command::Computer, words().computer, Icon::Computer, ""));
         self.show_menu(Point { x: 10.0, y: self.sidebar_area.y }, entries, None);
         self.menu.as_mut().unwrap().lead = Some(0);
         true

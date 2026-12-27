@@ -249,10 +249,21 @@ fn files(text: &str, answer: &Answer, state: &State) -> Vec<Row> {
         let open = windows(state, move |name| plain && wanted.iter().all(|word| name.contains(&word[..])));
         section(either("열린 창", "Open windows"), open.take(BESIDE), &mut beside);
     }
+    // A file-type filter such as “사진” is not an invitation to edit the
+    // Pictures permission. Keep the shortcut for explicit permission searches.
+    let by_kind =
+        !answer.hits.is_empty() && answer.line.files().is_some_and(|files| !files.kinds.is_empty() && files.words.is_empty());
     let deeds = answer
         .line
         .commands
         .iter()
+        .filter(|called| {
+            !by_kind
+                || !matches!(
+                    deeds::windows::deed(called.id).map(|d| d.command),
+                    Some(Command::System(crate::session::Action::Page(name))) if name.starts_with("privacy-")
+                )
+        })
         .filter(|called| crate::session::available(called.id, state))
         .take(BESIDE)
         .map(|called| Row::Deed(called.id));
@@ -453,8 +464,14 @@ pub fn face(row: &Row, answer: Option<&Answer>, icons: &Icons, view: &View) -> F
 }
 
 pub fn deed_about(command: &Command) -> String {
+    if crate::screens::settings::destination(command).is_some() {
+        return crate::words::hub().to_owned();
+    }
     match command {
-        Command::System(crate::session::Action::Page(_)) => either("Windows 설정", "Windows Settings"),
+        Command::System(crate::session::Action::Page(_) | crate::session::Action::NativePage(_)) => {
+            either("Windows 설정", "Windows Settings")
+        }
+        Command::System(crate::session::Action::Applet(_)) => either("제어판", "Control Panel"),
         Command::System(crate::session::Action::Tool(_)) => either("Windows 도구", "Windows Tools"),
         Command::System(crate::session::Action::EmptyBin) => either("영구 삭제", "Permanent deletion"),
         Command::System(crate::session::Action::Power(_)) => either("전원", "Power"),

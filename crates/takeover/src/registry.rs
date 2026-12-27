@@ -17,6 +17,15 @@ impl Value {
         Self(REG_SZ.0, s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect())
     }
 
+    pub(crate) fn as_text(&self) -> Option<String> {
+        let (pairs, tail) = self.1.as_chunks::<2>();
+        if self.0 != REG_SZ.0 || !tail.is_empty() {
+            return None;
+        }
+        let words: Vec<_> = pairs.iter().copied().map(u16::from_le_bytes).collect();
+        String::from_utf16(words.strip_suffix(&[0])?).ok().filter(|s| !s.contains('\0'))
+    }
+
     pub(crate) fn dword(value: u32) -> Self {
         Self(REG_DWORD.0, value.to_le_bytes().to_vec())
     }
@@ -163,6 +172,16 @@ impl Edit {
         }
         Ok(())
     }
+}
+
+#[test]
+fn install_location_reads_only_a_single_terminated_string() {
+    let path = r"C:\앱\Tsuta Win\";
+    assert_eq!(Value::text(path).as_text().as_deref(), Some(path));
+    assert_eq!(Value::text("one\0two").as_text(), None);
+    assert_eq!(Value::empty().as_text(), None);
+    assert_eq!(Value(REG_SZ.0, vec![0]).as_text(), None);
+    assert_eq!(Value(REG_SZ.0, vec![1, 0]).as_text(), None);
 }
 
 #[test]

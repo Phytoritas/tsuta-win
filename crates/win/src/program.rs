@@ -689,6 +689,9 @@ impl<F: Frames> Program<F> {
     }
 
     fn run(&mut self, mut command: Command, origin: Option<Origin>) {
+        if let Some(page) = crate::screens::settings::destination(&command) {
+            command = Command::Open(Screen::Settings, Part::Settings(page));
+        }
         if let Command::TrayPlaces(places) = command {
             let Some(site) = origin.and_then(|origin| self.sites.get(origin.site)) else { return };
             let places = places.into_iter().map(|(id, area)| (id, site.pixels(area))).collect();

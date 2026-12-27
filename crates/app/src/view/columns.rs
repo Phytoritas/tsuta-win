@@ -1,5 +1,7 @@
 //! The columns with their files, and the branch that joins the open folders.
 
+mod tiles;
+
 use super::*;
 use crate::canvas::{Align, Keep};
 use crate::format::{self, Kind};
@@ -66,6 +68,10 @@ impl App {
             let area = frame.panes[pane];
             if self.find.as_ref().is_some_and(|find| find.pane == pane) {
                 self.paint_found(canvas, area);
+            } else if self.tab().panes[pane].computer.is_some() {
+                self.paint_computer(canvas, pane, area);
+            } else if self.settings.tiles {
+                self.paint_grid(canvas, pane, area);
             } else {
                 self.paint_pane(canvas, pane, area);
             }
@@ -102,7 +108,7 @@ impl App {
         let mut moving = shown.scroll.at != shown.scroll.to;
         for column in &mut shown.columns {
             let place = canvas.snapped(Rect::new(x, area.y, column.width.at as f32, area.h));
-            column.area = place;
+            column.layout(place, false, row_height);
             column.bring_sought(row_height);
             let most = column.max_scroll(row_height);
             if column.listing.is_some() {
@@ -270,6 +276,10 @@ impl App {
         if count == 0 {
             let text = if listing.complete { words().empty_folder } else { "" };
             canvas.text(text, Rect::new(place.x, place.y + 30.0, place.w, 24.0), SMALL.aligned(Align::Center), theme.ink_faint);
+            return;
+        }
+        if column.tiles.is_some() {
+            self.paint_tiles(canvas, pane, index, place, &listing);
             return;
         }
         let first = (scroll / f64::from(row_height)).floor().max(0.0) as usize;

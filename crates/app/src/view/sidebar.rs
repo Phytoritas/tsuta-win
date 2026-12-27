@@ -35,7 +35,7 @@ impl App {
         let (locations, linux) = self.extra_places();
         let tags = if choosing { 0 } else { self.tags.known.len() };
         let more = [recent, tags, linux.len()].into_iter().filter(|count| *count > 0).count() as f32;
-        let rows = recent + favorites + drives + tags + locations.len() + linux.len();
+        let rows = recent + favorites + 1 + drives + tags + locations.len() + linux.len();
         let content = 28.0 * 2.0 + rows as f32 * ROW + 14.0 + more * (14.0 + 28.0);
         self.sidebar_most = f64::from((content - list.h).max(0.0));
         self.sidebar_scroll.to = self.sidebar_scroll.to.clamp(0.0, self.sidebar_most);
@@ -75,6 +75,19 @@ impl App {
             y += 14.0;
             canvas.text(words().locations, Rect::new(18.0, y, list.w - 24.0, 28.0), LABEL, theme.ink_faint);
             y += 28.0;
+            let target = Target::Command(Command::Computer);
+            let sign = Sign::Picture(Emblem::Location(Location::Computer, self.usual_tone()));
+            self.paint_place(
+                canvas,
+                Rect::new(8.0, y, list.w - 16.0, ROW - 1.0),
+                list,
+                sign,
+                words().computer,
+                target,
+                chosen == Some(target),
+                false,
+            );
+            y += ROW;
             for index in 0..drives {
                 self.paint_drive(
                     canvas,
@@ -160,6 +173,9 @@ impl App {
             return Some(Target::Recent(index));
         }
         let pane = self.pane();
+        if pane.computer.is_some() {
+            return Some(Target::Command(Command::Computer));
+        }
         let root = pane.root()?;
         let favorite = || {
             let known = self.settings.favorites.iter().position(|favorite| same_path(Path::new(&favorite.path), root));
@@ -183,7 +199,7 @@ impl App {
         let theme = self.theme;
         let seen = area.overlap(clip);
         self.react(seen, target);
-        if !self.covered && !seen.is_empty() && matches!(target, Target::Place(_)) {
+        if !self.covered && !seen.is_empty() && matches!(target, Target::Place(_) | Target::Command(Command::Computer)) {
             self.speak(seen, name.to_owned(), crate::aloud::Role::Button, false);
         }
         if self.drop.as_ref().is_some_and(|drop| drop.target == target) {

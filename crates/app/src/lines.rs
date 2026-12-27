@@ -4,6 +4,9 @@
 use std::collections::HashSet;
 use trellis_files::api::{Listing, SectionKind};
 
+mod tiles;
+pub use tiles::Tiles;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Line {
     /// Number of an entry in the listing.

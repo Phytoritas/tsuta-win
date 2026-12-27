@@ -500,6 +500,7 @@ pub enum What {
 pub enum Part {
     #[default]
     Usual,
+    Settings(crate::screens::settings::Page),
     Search,
     Run,
     Processor,
@@ -507,6 +508,8 @@ pub enum Part {
     Graphics,
     Startup,
     Bluetooth,
+    PairedDevice(u64),
+    WifiNetwork(u64),
     Weather,
     Music,
     Clips,

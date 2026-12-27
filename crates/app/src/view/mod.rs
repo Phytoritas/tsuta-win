@@ -2,6 +2,7 @@
 
 mod choice;
 mod columns;
+mod computer;
 mod header;
 mod map;
 mod moments;
@@ -151,6 +152,9 @@ impl App {
         }
         for pane in &mut self.tabs[self.tab].panes {
             moving |= pane.scroll.step(seconds, 20.0, 0.25);
+            if let Some(computer) = &mut pane.computer {
+                moving |= computer.scroll.step(seconds, 22.0, 0.25);
+            }
             for column in &mut pane.columns {
                 moving |= column.scroll.step(seconds, 22.0, 0.25);
                 moving |= column.mark.step(seconds, 24.0, 0.01);
@@ -163,6 +167,9 @@ impl App {
 
     /// Two panes leave room for the preview only in a wide window.
     pub fn shows_preview(&self) -> bool {
+        if self.pane().computer.is_some() {
+            return false;
+        }
         let lists = self.width - self.settings.sidebar_width.min(self.width * 0.4) - self.settings.preview_width;
         self.settings.preview && lists > if self.tab().split { 900.0 } else { 340.0 }
     }
@@ -252,7 +259,10 @@ impl App {
 
     fn tell_title(&mut self) {
         let pane = self.pane();
-        let name = pane.folder().map(|folder| self.label(folder, pane.from_drive && pane.columns.len() == 1));
+        let name = pane
+            .folder()
+            .map(|folder| self.label(folder, pane.from_drive && pane.columns.len() == 1))
+            .or_else(|| pane.computer.as_ref().map(|_| words().computer.to_owned()));
         let name = self.choosing.as_ref().map(|choosing| choosing.title.clone()).or(name);
         let title = name.map_or_else(|| "Tsuta Trellis".to_owned(), |name| format!("{name} - Tsuta Trellis"));
         if self.title != title {

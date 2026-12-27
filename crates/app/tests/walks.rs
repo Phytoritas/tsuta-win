@@ -1714,6 +1714,197 @@ fn closing_hides_the_window_and_quitting_ends_it() {
 }
 
 #[test]
+fn tiles_share_selection_and_open_only_on_the_second_click_or_enter() {
+    let mut walk = Walk::new("tiles-enter", &["Alpha\\a.txt", "Beta\\b.txt", "c.txt", "d.txt"]);
+    let tile = |row| Target::Row { pane: 0, column: 0, row };
+    walk.click_on(Target::Command(Command::Tiles), NONE);
+    assert!(walk.app.settings.tiles);
+    let (a, b) = (walk.area(tile(0)), walk.area(tile(1)));
+    assert!(a.x < b.x && a.y == b.y);
+    walk.click_on(tile(0), NONE);
+    assert_eq!(walk.app.pane().folder(), Some(walk.folder.as_path()));
+    assert_eq!(walk.chosen(), [walk.path("Alpha")]);
+    walk.click_on(tile(1), CTRL);
+    assert_eq!(walk.chosen(), [walk.path("Alpha"), walk.path("Beta")]);
+    walk.right_click_at(b);
+    assert!(walk.app.menu.as_ref().unwrap().entries.iter().any(|entry| entry.command == Command::Rename));
+    walk.key(VK_ESCAPE, NONE);
+    walk.click_on(tile(0), NONE);
+    walk.app.mouse_down(a, Button::Left, NONE, 2);
+    walk.release(a);
+    walk.settle();
+    assert_eq!(walk.app.pane().folder(), Some(walk.path("Alpha").as_path()));
+    walk.click_on(Target::Parent(0), NONE);
+    walk.settle();
+    assert_eq!(walk.app.pane().folder(), Some(walk.folder.as_path()));
+    assert_eq!(walk.chosen(), [walk.path("Alpha")]);
+    walk.key(VK_RIGHT, NONE);
+    assert_eq!(walk.chosen(), [walk.path("Beta")]);
+    walk.key(VK_RETURN, NONE);
+    walk.settle();
+    assert_eq!(walk.app.pane().folder(), Some(walk.path("Beta").as_path()));
+    walk.key(VK_UP, ALT);
+    walk.settle();
+    assert_eq!(walk.chosen(), [walk.path("Beta")]);
+    walk.key(VK_RIGHT, NONE);
+    walk.key(VK_F2, NONE);
+    walk.area(Target::Field);
+    walk.letters("renamed");
+    walk.key(VK_RETURN, NONE);
+    walk.settle();
+    assert!(walk.path("renamed.txt").is_file() && !walk.path("c.txt").exists());
+    assert_eq!(walk.chosen(), [walk.path("renamed.txt")]);
+    walk.key(VK_3, CTRL);
+    assert!(!walk.app.settings.tiles);
+    assert_eq!(walk.chosen(), [walk.path("renamed.txt")]);
+    assert!(walk.app.pane().column().unwrap().tiles.is_none());
+    walk.click_on(Target::Command(Command::ViewMenu), NONE);
+    walk.choose(Command::Tiles);
+    assert!(walk.app.settings.tiles);
+    assert_eq!(walk.chosen(), [walk.path("renamed.txt")]);
+}
+
+#[test]
+fn tiled_rows_reflow_scroll_and_fold_without_changing_the_file_under_the_keyboard() {
+    let names: Vec<_> = (0..110).map(|i| format!("name-{i:03}.txt")).collect();
+    let mut walk = Walk::new("tiles-scroll", &names.iter().map(String::as_str).collect::<Vec<_>>());
+    (walk.app.width, walk.app.height) = (640., 430.);
+    walk.key(VK_3, CTRL);
+    let tile = |row| Target::Row { pane: 0, column: 0, row };
+    let crumb = walk.area(Target::Crumb { pane: 0, column: 0 });
+    assert!(walk.area(Target::Parent(0)).x < crumb.x && crumb.x < walk.area(Target::Command(Command::Tiles)).x);
+    let across = walk.app.pane().column().unwrap().tiles.as_ref().unwrap().across;
+    assert!(across > 1);
+    walk.click_on(tile(1), NONE);
+    walk.key(VK_DOWN, NONE);
+    assert_eq!(walk.chosen(), [walk.path(&names[1 + across])]);
+    walk.key(VK_UP, SHIFT);
+    assert_eq!(walk.chosen().len(), across + 1);
+    walk.key(VK_END, NONE);
+    walk.settle();
+    let end = walk.area(tile(109));
+    assert_eq!(walk.chosen(), [walk.path(&names[109])]);
+    walk.app.width = 920.;
+    walk.frame();
+    assert_ne!(end, walk.area(tile(109)));
+    assert_eq!(walk.chosen(), [walk.path(&names[109])]);
+    walk.key(VK_HOME, NONE);
+    walk.settle();
+    let first = walk.area(tile(0));
+    let start = walk.app.pane().column().unwrap().area;
+    walk.press(Point { x: start.x + 1., y: start.y + 1. }, NONE);
+    walk.move_to(walk.area(tile(1)));
+    walk.release(walk.area(tile(1)));
+    assert_eq!(walk.chosen(), [walk.path(&names[0]), walk.path(&names[1])]);
+    walk.app.wheel(first, 0., -4., NONE);
+    walk.settle();
+    assert!(walk.app.pane().column().unwrap().scroll.at > 200.);
+    walk.key(VK_HOME, NONE);
+    walk.key(VK_G, CTRL);
+    walk.settle();
+    let heading = Target::Heading { pane: 0, column: 0, section: 0 };
+    walk.click_on(heading, NONE);
+    assert!(!walk.app.areas.iter().any(|(_, t)| *t == tile(0)));
+    walk.click_on(heading, NONE);
+    walk.area(tile(0));
+}
+
+#[test]
+fn this_pc_is_a_history_destination_not_a_folder_or_a_drop_target() {
+    use trellis_files::api::{Drive, DriveKind};
+    let mut walk = Walk::new("computer", &["test\\a.txt"]);
+    // Both drives stand for private test directories. The machine's drives are never opened.
+    let drive = |letter, root| Drive {
+        letter,
+        root,
+        label: "Test".into(),
+        kind: DriveKind::Fixed,
+        ready: true,
+        capacity: 1000,
+        free: 200,
+        target: None,
+    };
+    let drives = vec![drive('Q', walk.folder.clone()), drive('R', walk.path("test"))];
+    walk.late = Late::Lists;
+    walk.app.drives = drives.clone().into();
+    walk.click_on(Target::Parent(0), NONE);
+    assert!(walk.app.pane().computer.is_some());
+    assert!(walk.app.context().is_none() && walk.app.pane().folder().is_none());
+    let at = walk.area(Target::Volume { pane: 0, letter: 'Q' });
+    assert_eq!(walk.app.drag_over(at, &walk.drag("test\\a.txt")), actions::DropEffect::None);
+    walk.app.drag_leave();
+    walk.requests.clear();
+    for (key, mods) in [(VK_V, CTRL), (VK_X, CTRL), (VK_F2, NONE), (VK_DELETE, NONE), (VK_N, Mods { shift: true, ..CTRL })] {
+        walk.key(key, mods);
+    }
+    assert!(walk.app.editing.is_none() && walk.app.dialogs.is_empty() && !walk.app.is_busy());
+    assert!(!walk.requests.iter().any(|r| matches!(r, Request::PasteFiles { .. } | Request::CopyFiles { .. })));
+    walk.key(VK_LEFT, ALT);
+    assert_eq!(walk.app.pane().folder(), Some(walk.folder.as_path()));
+    walk.key(VK_UP, ALT);
+    assert!(walk.app.pane().computer.is_some());
+    walk.key(VK_HOME, NONE);
+    walk.key(VK_RIGHT, NONE);
+    walk.key(VK_RETURN, NONE);
+    assert_eq!(walk.app.pane().folder(), Some(walk.path("test").as_path()));
+    walk.key(VK_LEFT, ALT);
+    assert!(walk.app.pane().computer.is_some());
+    walk.key(VK_RIGHT, ALT);
+    assert_eq!(walk.app.pane().folder(), Some(walk.path("test").as_path()));
+    walk.click_on(Target::Command(Command::Computer), NONE);
+    walk.key(VK_L, CTRL);
+    walk.area(Target::Field);
+    walk.key(VK_ESCAPE, NONE);
+    walk.click_on(Target::Volume { pane: 0, letter: 'Q' }, NONE);
+    assert_eq!(walk.app.pane().folder(), Some(walk.folder.as_path()));
+    walk.key(VK_2, CTRL);
+    walk.click_on(Target::Parent(1), NONE);
+    assert!(walk.app.tab().panes[1].computer.is_some() && walk.app.tab().panes[0].computer.is_none());
+    walk.click_on(Target::Parent(0), NONE);
+    assert_eq!(walk.app.tab().active, 0);
+    assert!(walk.app.tab().panes.iter().all(|pane| pane.computer.is_some()));
+    walk.click_on(Target::Volume { pane: 1, letter: 'Q' }, NONE);
+    assert_eq!(walk.app.tab().active, 1);
+    assert!(walk.app.tab().panes[0].computer.is_some());
+    walk.key(VK_UP, ALT);
+    walk.key(VK_T, CTRL);
+    assert!(walk.app.pane().computer.is_some() && walk.app.tabs.len() == 2);
+    walk.key(VK_W, CTRL);
+    assert_eq!(walk.app.tabs.len(), 1);
+
+    walk.click_on(Target::Volume { pane: 0, letter: 'Q' }, NONE);
+    walk.key(VK_3, CTRL);
+    walk.app.keep();
+    let settings = Settings { beginning: Beginning::Last, ..walk.app.settings.clone() };
+    let lower = settings.tabs[0].lower.as_ref().unwrap();
+    assert!(lower.computer && lower.folder.is_empty() && lower.root.is_empty());
+    walk.late = Late::Nothing;
+    walk.held.clear();
+    walk.restart(settings);
+    assert!(walk.app.settings.tiles && walk.app.tab().split);
+    assert_eq!(walk.app.pane().folder(), Some(walk.folder.as_path()));
+    assert!(walk.app.tab().panes[1].computer.is_some());
+}
+
+#[test]
+fn parent_follows_the_path_even_when_a_column_was_opened_with_one_click() {
+    let mut walk = Walk::new("parent", &["A\\B\\x.txt"]);
+    walk.click(0, "A", NONE);
+    walk.settle();
+    walk.click(0, "A\\B", NONE);
+    walk.settle();
+    walk.click_on(Target::Parent(0), NONE);
+    assert_eq!(walk.app.pane().folder(), Some(walk.path("A").as_path()));
+    assert_eq!(walk.chosen(), [walk.path("A\\B")]);
+    walk.key(VK_UP, ALT);
+    assert_eq!(walk.app.pane().folder(), Some(walk.folder.as_path()));
+    walk.key(VK_LEFT, ALT);
+    walk.settle();
+    assert_eq!(walk.app.pane().folder(), Some(walk.path("A").as_path()));
+    assert_eq!(walk.chosen(), [walk.path("A\\B")]);
+}
+
+#[test]
 fn a_tiny_window_can_be_drawn() {
     let mut walk = Walk::new("tiny", &["폴더\\안쪽\\a.txt", "b.txt"]);
     let (root, inner) = (walk.folder.clone(), walk.path("폴더\\안쪽"));

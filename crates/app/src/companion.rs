@@ -12,6 +12,7 @@ use tsuta_shell::workspace::link::{Deed, DeedKind, FromTrellis, TrellisTab, Work
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 struct Place {
+    computer: bool,
     root: PathBuf,
     folder: PathBuf,
     drive: bool,
@@ -39,6 +40,7 @@ impl Place {
             })
             .unwrap_or_default();
         Self {
+            computer: pane.computer.is_some(),
             root: pane.root().map(Path::to_owned).unwrap_or_default(),
             folder: pane.folder().map(Path::to_owned).unwrap_or_default(),
             drive: pane.from_drive,
@@ -47,6 +49,10 @@ impl Place {
     }
 
     fn open(self, app: &App, pane: &mut Pane) {
+        if self.computer {
+            pane.show_computer(&app.engine.files, None);
+            return;
+        }
         let root = if self.root.is_absolute() && self.folder.starts_with(&self.root) { &self.root } else { &self.folder };
         pane.from_drive = self.drive;
         pane.show(&app.engine.files, app.settings.view(), root, &self.folder, app.now);
@@ -78,19 +84,19 @@ pub fn snapshot(tab: &Tab) -> TrellisTab {
 pub fn restore(app: &mut App, tabs: Vec<TrellisTab>, active: usize) {
     let mut shown = Vec::new();
     for tab in tabs {
-        if !tab.folder.is_absolute() {
-            continue;
-        }
         let mut rest: Rest = serde_json::from_value(tab.rest).unwrap_or_default();
         let place = if rest.active == 1 { rest.lower.as_mut().unwrap_or(&mut rest.upper) } else { &mut rest.upper };
+        if !place.computer && !tab.folder.is_absolute() {
+            continue;
+        }
         place.folder = tab.folder;
         place.selected = tab.selected;
-        if !rest.upper.folder.is_absolute() {
+        if !rest.upper.computer && !rest.upper.folder.is_absolute() {
             continue;
         }
         let mut open = Tab::default();
         rest.upper.open(app, &mut open.panes[0]);
-        if let Some(lower) = rest.lower.filter(|lower| lower.folder.is_absolute()) {
+        if let Some(lower) = rest.lower.filter(|lower| lower.computer || lower.folder.is_absolute()) {
             lower.open(app, &mut open.panes[1]);
             open.split = true;
             open.active = rest.active.min(1);

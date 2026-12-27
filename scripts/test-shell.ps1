@@ -113,6 +113,26 @@ public static class ShellProbe {
     public static int Shell() {return Owner(GetShellWindow());}
     public static int Tray() {return Owner(Child(IntPtr.Zero,"Shell_TrayWnd"));}
     public static uint Value(string name) {return unchecked((uint)GetProp(GetShellWindow(),"Tsuta.Win."+name).ToInt64());}
+    public static IntPtr SettingsHub(int pid) {
+        var hwnd=IntPtr.Zero;
+        while ((hwnd=FindWindowEx(IntPtr.Zero,hwnd,"TsutaWin",null))!=IntPtr.Zero) {
+            if (Owner(hwnd)==pid && IsWindowVisible(hwnd) && GetProp(hwnd,"Tsuta.Win.SettingsHub").ToInt64()==1)
+                return hwnd;
+        }
+        return IntPtr.Zero;
+    }
+    public static bool DismissSettingsHub(int pid) {
+        var hub=SettingsHub(pid);
+        if (hub==IntPtr.Zero || hub!=GetForegroundWindow()) return false;
+        keybd_event(0x1b,0,0,UIntPtr.Zero);
+        keybd_event(0x1b,0,2,UIntPtr.Zero);
+        return true;
+    }
+    public static bool VisibleFrame(IntPtr hwnd, int owner) {
+        int cloak;
+        return Owner(hwnd)==owner && IsWindowVisible(hwnd) &&
+               (DwmGetWindowAttribute(hwnd,14,out cloak,4)<0 || cloak==0);
+    }
     public static IntPtr SettingsDialog(int stage, int pid) {
         var found=IntPtr.Zero;
         EnumWindows(delegate(IntPtr hwnd, IntPtr unused) {
@@ -827,16 +847,24 @@ function Test-OwnedSession($Data) {
 }
 function Get-VisitPrompt([switch]$Mouse) {
     Assert-ShellOwner
+    $expected = 0
     if ($Mouse) {
         if (![ShellProbe]::MouseSettings($script:activeProbe.process.Id)) { throw 'Mouse settings request rejected.' }
     } else {
-        [ShellProbe]::Chord(0x5b,0x49)
+        $start = [Diagnostics.ProcessStartInfo]::new($exe)
+        $start.UseShellExecute = $false
+        $start.Environment['TSUTA_SHELL_PROBE'] = '1'
+        $start.Environment['HOSTED_OUT'] = $outDirectory
+        $start.ArgumentList.Add('--windows-settings')
+        $start.ArgumentList.Add('ms-settings:sound')
+        $attempt = [Diagnostics.Process]::Start($start)
+        try { $expected = $attempt.Id } finally { $attempt.Dispose() }
     }
-    if (!(Wait-Probe { [ShellProbe]::SettingsDialog(101,0) -ne [IntPtr]::Zero } 10)) {
+    if (!(Wait-Probe { [ShellProbe]::SettingsDialog(101,$expected) -ne [IntPtr]::Zero } 10)) {
         Show-Probe 'no Settings choice' -List
         throw 'Settings did not offer a choice.'
     }
-    $handle = [ShellProbe]::SettingsDialog(101,0)
+    $handle = [ShellProbe]::SettingsDialog(101,$expected)
     $helper = Get-Process -Id ([ShellProbe]::Owner($handle))
     [void]$helper.Handle
     if ($helper.SessionId -ne $session -or $helper.Path -ne $exe -or $helper.Id -eq [ShellProbe]::Shell()) {
@@ -881,24 +909,42 @@ function Test-MousePanel($Data) {
         Wait-Probe { [ShellProbe]::Owner([IntPtr]$panel.hwnd) -ne $panel.pid } 5
     } finally { $helper.Dispose() }
 }
-function Test-SettingsVisit {
-    $record = [ordered]@{ phase='visit' }
+function Test-SettingsHub([int]$Shell) {
+    [ShellProbe]::Chord(0x5b,0x49)
+    if (!(Wait-Probe {
+        $hub = [ShellProbe]::SettingsHub($Shell)
+        $hub -ne [IntPtr]::Zero -and $hub -eq [ShellProbe]::GetForegroundWindow()
+    } 8)) {
+        Show-Probe 'no Tsuta Settings after Win+I' -List
+        throw 'Win+I did not focus Tsuta Settings.'
+    }
+    if (![ShellProbe]::DismissSettingsHub($Shell)) { throw 'Could not send Escape to Tsuta Settings.' }
+    Wait-Probe {
+        [ShellProbe]::SettingsHub($Shell) -eq [IntPtr]::Zero -and
+        [ShellProbe]::SettingsDialog(101,0) -eq [IntPtr]::Zero -and !(Get-SettingsWindow)
+    } 5
+}
+function Test-SettingsVisit([switch]$CloseWindow) {
+    $record = [ordered]@{ phase=$(if ($CloseWindow) { 'visitAuto' } else { 'visit' }) }
     $child = Enter-Shell 'Settings switch' $record
     $helper = $null
     $record.shell = $child.Id
     $script:activeProbe = @{ process=$child; stage='Settings startup'; data=$record }
     try {
         if (!(Wait-Probe { [ShellProbe]::Value('Ready') -eq 1 } 8)) { throw 'Shell not ready for Settings.' }
-        Test-Feature $record 'cancel' {
-            $cancel = Get-VisitPrompt
-            try {
-                Select-VisitButton $cancel 101 2
-                $cancel.WaitForExit(5000) -and !$cancel.ExitCode -and !(Get-SettingsWindow)
-            } finally { $cancel.Dispose() }
+        if (!$CloseWindow) {
+            Test-Feature $record 'hub' { Test-SettingsHub $child.Id }
+            Test-Feature $record 'cancel' {
+                $cancel = Get-VisitPrompt -Mouse
+                try {
+                    Select-VisitButton $cancel 101 2
+                    $cancel.WaitForExit(5000) -and !$cancel.ExitCode -and !(Get-SettingsWindow)
+                } finally { $cancel.Dispose() }
+            }
+            Test-Feature $record 'classic' { Test-MousePanel $record }
         }
-        Test-Feature $record 'classic' { Test-MousePanel $record }
-        if (Get-SettingsWindow) { throw 'Settings already visible before Win+I.' }
-        $script:activeProbe.stage = 'Win+I'
+        if (Get-SettingsWindow) { throw 'Settings already visible before the visit.' }
+        $script:activeProbe.stage = 'Windows Settings request'
         $helper = Get-VisitPrompt
         $record.helper = $helper.Id
         # Only this explicit click is allowed to hand shell ownership away.
@@ -908,13 +954,11 @@ function Test-SettingsVisit {
             Wait-Probe { $child.HasExited -and !$child.ExitCode -and (Test-Owner 'explorer') } 60
         }
         $record.explorerPid = [ShellProbe]::Shell()
-        try {
-            Test-Feature $record 'settings' {
-                # The companion bar has to finish starting after Explorer.
-                try { (Wait-Settings $record 30) -and (Test-Owner 'explorer') }
-                finally { Show-Probe 'Settings visit' -List }
-            }
-        } finally { Close-Settings $record }
+        Test-Feature $record 'settings' {
+            # Leave Settings open through the sign-in and Return checks.
+            try { (Wait-Settings $record 30) -and (Test-Owner 'explorer') }
+            finally { Show-Probe 'Settings visit' -List }
+        }
         Test-Feature $record 'signInRestart' {
             # userinit can immediately start the configured sign-in command
             # again after the desktop exits. Only Resume may reclaim it.
@@ -927,10 +971,35 @@ function Test-SettingsVisit {
                 throw 'Missing button to return to Tsuta.'
             }
             if (!(Test-Owner 'explorer') -or [ShellProbe]::Shell() -ne $record.explorerPid) { throw 'Explorer changed during the visit.' }
-            Select-VisitButton $helper 103 103
+            $app = Get-SettingsWindow
+            if (!$app -or $app.Id -ne $record.settingsPid -or
+                $app.Path -ne (Join-Path $env:windir 'ImmersiveControlPanel\SystemSettings.exe')) {
+                throw 'The original Settings window was not open at Return.'
+            }
+            $frame = [ShellProbe]::AppWindow($app.Id)
+            $record.frame = [ShellProbe]::Describe($frame)
+            $owner = $record.frame.pid
+            if ($frame -eq [IntPtr]::Zero -or ($owner -ne $app.Id -and
+                ($record.frame.process -ne 'ApplicationFrameHost' -or $app.Id -notin $record.frame.hosted))) {
+                throw 'Unexpected Settings frame owner.'
+            }
+            if ($CloseWindow) {
+                if (![ShellProbe]::CloseFrame($app.Id,$frame)) { throw 'Could not dismiss the Settings window.' }
+            } else {
+                Select-VisitButton $helper 103 103
+            }
+            # A host can outlive the app. Check the actual top-level frame,
+            # including the interval before the replacement shell is ready.
+            $record.closed = Wait-Probe {
+                if (![ShellProbe]::VisibleFrame($frame,$owner) -and !(Get-SettingsWindow)) { return $true }
+                if ([ShellProbe]::Shell() -ne $record.explorerPid) { throw 'Shell changed with Settings still visible.' }
+                return $false
+            } 12
+            if (!$record.closed) { throw 'The Settings frame did not close.' }
             Wait-Probe {
                 $helper.HasExited -and !$helper.ExitCode -and [ShellProbe]::Shell() -ne $child.Id -and
-                (Test-Owner 'tsuta-win') -and [ShellProbe]::Value('Ready') -eq 1 -and [ShellProbe]::Icons()
+                (Test-Owner 'tsuta-win') -and [ShellProbe]::Value('Ready') -eq 1 -and [ShellProbe]::Icons() -and
+                ![ShellProbe]::VisibleFrame($frame,$owner) -and !(Get-SettingsWindow)
             } 45
         }
         $record.returnPid = [ShellProbe]::Shell()
@@ -1089,7 +1158,9 @@ try {
         }
     } finally { Restore-Explorer }
 
-    Invoke-Check 'Settings visit' { Test-SettingsVisit }
+    try { Invoke-Check 'Settings visit' { Test-SettingsVisit } }
+    finally { Restore-Explorer }
+    Invoke-Check 'Settings auto-return' { Test-SettingsVisit -CloseWindow }
 } catch {
     Add-Failure 'supervisor' "$($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))"
 } finally {

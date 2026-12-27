@@ -68,6 +68,7 @@ impl Keys {
                 folders: target,
                 hook: None,
                 taskbar: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
+                registered: Vec::new(),
                 changes: 0,
                 _only: only,
             };
@@ -118,6 +119,7 @@ struct Keeper {
     folders: Arc<AtomicIsize>,
     hook: Option<Pump<Hook>>,
     taskbar: u32,
+    registered: Vec<i32>,
     changes: u32,
     _only: Owned,
 }
@@ -126,10 +128,24 @@ impl Keeper {
     fn begin(&mut self) {
         if crate::desktop::active() {
             use windows::Win32::UI::Input::KeyboardAndMouse::*;
-            for (id, key) in [(1, VK_TAB), (2, VK_X)] {
-                let _ = unsafe {
+            for (id, key) in [(1, VK_TAB), (2, VK_X), (3, VK_I)] {
+                // TaskbarCreated can be broadcast more than once. Retrying a
+                // working registration would give a misleading failure report.
+                if self.registered.contains(&id) {
+                    continue;
+                }
+                let result = unsafe {
                     RegisterHotKey(Some(self.window), id, MOD_WIN | MOD_NOREPEAT, key.0.into())
                 };
+                if result.is_ok() {
+                    self.registered.push(id);
+                }
+                if key == VK_I {
+                    crate::desktop::trace(
+                        w!("Tsuta.Win.SettingsKey"),
+                        result.as_ref().err().map_or(1, |e| e.code().0 as u32),
+                    );
+                }
             }
         }
         unsafe {
@@ -204,6 +220,14 @@ impl Listener for Keeper {
         match message {
             WM_HOTKEY if w.0 == 1 && crate::desktop::active() => (self.sink)(Event::TaskView),
             WM_HOTKEY if w.0 == 2 && crate::desktop::active() => (self.sink)(Event::SystemMenu),
+            // Even with bar shortcuts off, the replacement desktop owns Win+I.
+            WM_HOTKEY if w.0 == 3 && crate::desktop::active() => {
+                (self.sink)(Event::Shortcut(Shortcut {
+                    action: WinKey::Settings,
+                    key: windows::Win32::UI::Input::KeyboardAndMouse::VK_I,
+                    time: unsafe { GetMessageTime() as u32 },
+                }));
+            }
             OPEN => {
                 self.trellis.as_ref()?.open(&Place::Home);
             }
@@ -237,6 +261,10 @@ impl Listener for Keeper {
 
 impl Drop for Keeper {
     fn drop(&mut self) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey;
+        for id in &self.registered {
+            let _ = unsafe { UnregisterHotKey(Some(self.window), *id) };
+        }
         self.folders.store(0, Ordering::Relaxed);
         if self.changes != 0 {
             let _ = unsafe { SHChangeNotifyDeregister(self.changes) };

@@ -153,14 +153,21 @@ pub fn state() -> io::Result<State> {
 
 /// A set of switches, applied off the UI thread. Unmentioned choices survive.
 pub fn change(wishes: &[(Part, bool)]) -> io::Result<()> {
-    apply(wishes, false)
+    apply(wishes, Operation::Apply)
 }
 
-fn apply(wishes: &[(Part, bool)], refresh: bool) -> io::Result<()> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Operation {
+    Apply,
+    Refresh,
+    Forget,
+}
+
+fn apply(wishes: &[(Part, bool)], operation: Operation) -> io::Result<()> {
     let _lock = machine::Lock::acquire(&windows::user()?)?;
     let shell = wishes.iter().rev().find(|(part, _)| *part == Part::Shell).map(|(_, on)| *on);
     if shell.is_some() && wishes.iter().all(|(part, _)| *part == Part::Shell) {
-        return local::update(shell, None, false);
+        return local::update(shell, None, operation);
     }
     let (before, mut install) = machine::inspect()?;
     let mut wanted = before;
@@ -171,18 +178,19 @@ fn apply(wishes: &[(Part, bool)], refresh: bool) -> io::Result<()> {
     // A failed upgrade can leave a healthy but *older* protected tool behind.
     // An Apply with no changes repairs registration against the current bundle,
     // rather than pointing new icon IDs at that old program.
-    let refresh_bundle = install.is_some() && (refresh || (wishes.is_empty() && local::inspect(install.as_ref())?.1));
+    let refresh_bundle =
+        install.is_some() && (operation == Operation::Refresh || (wishes.is_empty() && local::inspect(install.as_ref())?.1));
     if before.bits != bits || before.repair || refresh_bundle || (bits == 0 && machine::remnants()?) {
         install = machine::setup(bits)?;
     }
-    let handlers = local::update(None, install.as_ref(), true);
+    let handlers = local::update(None, install.as_ref(), operation);
     if before.bits != bits || before.repair {
         local::changed();
     }
     handlers?;
     // The host switches desktops only on success. Never change sign-in before the other work is done.
     if shell.is_some() {
-        local::update(shell, None, false)?;
+        local::update(shell, None, operation)?;
     }
     Ok(())
 }
@@ -200,7 +208,18 @@ pub fn serve() -> Option<ExitCode> {
                 _ => Err(io::ErrorKind::InvalidInput.into()),
             }
         }
-        "--refresh-components" if args.next().is_none() => apply(&[], true),
+        "--refresh-components" if args.next().is_none() => apply(&[], Operation::Refresh),
+        "--offer-notepad" if args.next().is_none() => {
+            let offer =
+                local::current_setup() && settings::notepad_registered() && settings::needs_choice(settings::notepad_defaults());
+            return Some(if offer { ExitCode::SUCCESS } else { ExitCode::FAILURE });
+        }
+        "--choose-notepad" if args.next().is_none() => {
+            if !local::current_setup() {
+                return Some(ExitCode::FAILURE);
+            }
+            settings::choose_notepad()
+        }
         _ => return None,
     };
     Some(match result {
@@ -213,7 +232,7 @@ pub fn serve() -> Option<ExitCode> {
 }
 
 pub fn forget() -> io::Result<()> {
-    change(&PARTS.map(|part| (part, false)))
+    apply(&PARTS.map(|part| (part, false)), Operation::Forget)
 }
 
 pub fn reader_allowed(owner: &str) -> bool {

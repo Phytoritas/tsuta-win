@@ -44,6 +44,7 @@ impl App {
             tabs: Vec::new(),
             beginning: Beginning::First,
             group: Group::None,
+            tiles: false,
             details: false,
             preview: false,
             window: None,
@@ -132,7 +133,7 @@ impl App {
         let Some(choosing) = &self.choosing else { return true };
         match command {
             GiveFolder | Open | NewFolder | Undo | CopyPath | Refresh | ShowHidden | Back | Forward | Parent | Find
-            | EditPath | Quit | Visit(_) => true,
+            | EditPath | Quit | Visit(_) | Computer => true,
             Rename => self.chosen_folder().is_some_and(|folder| choosing.made.contains(&folder)),
             _ => false,
         }

@@ -24,6 +24,9 @@ fn main() -> ExitCode {
     if let Some(result) = tsuta_takeover::serve() {
         return result;
     }
+    if tsuta_win::pc::serve_preview() {
+        return ExitCode::SUCCESS;
+    }
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() == Some(std::ffi::OsStr::new("--read-tables")) {
         let owner = args.next();

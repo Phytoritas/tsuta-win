@@ -129,7 +129,7 @@ pub(super) fn error(reason: Problem) -> String {
     }
     .into()
 }
-fn network_info(n: &Network) -> String {
+pub(crate) fn network_info(n: &Network) -> String {
     let mut notes = vec![];
     if n.connected {
         notes.push(either("연결됨", "Connected"))

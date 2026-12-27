@@ -1,12 +1,14 @@
 use super::*;
 use tsuta_shell::system::alerts::{Change, Key, Problem, Wish};
 
+pub(super) const SETTINGS_ID: &str = "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
+
 /// Parts of Windows sign their notifications with names that no app has. These are the apps they belong to.
 fn shown_as(app: &str) -> &str {
     if app.starts_with("Windows.Defender") {
         "Microsoft.SecHealthUI_8wekyb3d8bbwe!SecHealthUI"
     } else if app.starts_with("Windows.SystemToast") || app.starts_with("Windows.ActionCenter") {
-        "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"
+        SETTINGS_ID
     } else {
         app
     }

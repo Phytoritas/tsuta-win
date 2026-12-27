@@ -56,6 +56,8 @@ en.Refresh=The Windows components could not be updated. Close the tools and run 
 ko.Refresh=Windows 구성 요소를 업데이트하지 못했어요. 도구를 모두 닫고 다시 설치해 주세요.
 en.Notepad=Notepad
 ko.Notepad=메모장
+en.NotepadDefaults=Open Windows Default apps for Tsuta Notepad
+ko.NotepadDefaults=Windows 기본 앱에서 Tsuta 메모장으로 열 파일 형식 선택
 en.Calculator=Calculator
 ko.Calculator=계산기
 en.Tasks=Task Manager
@@ -111,6 +113,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\{#Program}"; Parameters: "{code:BarOptions}"; Description: "{cm:LaunchProgram,{#Name}}"; Flags: nowait postinstall skipifsilent; Check: OfferWin
+Filename: "{app}\{#Program}"; Parameters: "--choose-notepad"; Description: "{cm:NotepadDefaults}"; Flags: nowait postinstall skipifsilent unchecked; Check: OfferNotepad
 
 [UninstallDelete]
 Type: files; Name: "{app}\{#Program}-*.old"
@@ -126,7 +129,7 @@ const
   Classes = 'Software\Classes\';
 
 var
-  HadTrellis, HadWin, RefreshFailed, StageDesktop: Boolean;
+  HadTrellis, HadWin, RefreshFailed, StageDesktop, ShowNotepadChoice: Boolean;
   Options: String;
   OldWin, OldTrellis, OldTools: String;
 
@@ -151,6 +154,11 @@ end;
 function OfferWin: Boolean;
 begin
   Result := not RefreshFailed and (Options <> '--shell-live');
+end;
+
+function OfferNotepad: Boolean;
+begin
+  Result := ShowNotepadChoice;
 end;
 
 function BarOptions(Param: String): String;
@@ -187,6 +195,7 @@ begin
          (Pos(' --windows-settings ', Line) = 0) and (Pos(' --folder-icons ', Line) = 0) and
          (Pos(' --forget-folder-icons ', Line) = 0) and (Pos(' --leave-shell ', Line) = 0) and
          (Pos(' --quit ', Line) = 0) and (Pos(' --forget ', Line) = 0) and
+         (Pos(' --offer-notepad ', Line) = 0) and (Pos(' --choose-notepad ', Line) = 0) and
          (Pos(' --apply-components ', Line) = 0) and (Pos(' --refresh-components ', Line) = 0) then
       begin
         { Only forward fixed switches. A trial must stay a trial. }
@@ -346,6 +355,8 @@ begin
   end;
   if HadWin and (WizardSilent or (Options = '--shell-live')) then
     ResumeProgram('{#Program}', Options);
+  if not WizardSilent then
+    ShowNotepadChoice := Ask('{#Program}', '--offer-notepad');
 end;
 
 function GetCustomSetupExitCode: Integer;

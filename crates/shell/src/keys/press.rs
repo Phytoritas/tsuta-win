@@ -2,9 +2,9 @@
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 const BUTTONS: [VIRTUAL_KEY; 5] = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2];
-const LETTERS: [VIRTUAL_KEY; 17] = [
-    VK_E, VK_N, VK_A, VK_R, VK_S, VK_Q, VK_V, VK_1, VK_2, VK_3, VK_4, VK_5, VK_6, VK_7, VK_8, VK_9,
-    VK_0,
+const LETTERS: [VIRTUAL_KEY; 18] = [
+    VK_E, VK_N, VK_A, VK_R, VK_S, VK_Q, VK_V, VK_I, VK_1, VK_2, VK_3, VK_4, VK_5, VK_6, VK_7, VK_8,
+    VK_9, VK_0,
 ];
 const SNAP: [VIRTUAL_KEY; 5] = [VK_Z, VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN];
 
@@ -18,6 +18,7 @@ pub enum WinKey {
     Run,
     Search,
     Clipboard,
+    Settings,
     Program(usize),
     NewWindow(usize),
     Menu(usize),
@@ -70,6 +71,7 @@ fn shortcut(key: VIRTUAL_KEY, held: impl Fn(VIRTUAL_KEY) -> bool) -> Option<WinK
         (VK_R, (false, false, false)) => Some(Run),
         (VK_S | VK_Q, (false, false, false)) => Some(Search),
         (VK_V, (false, false, false)) => Some(Clipboard),
+        (VK_I, (false, false, false)) => Some(Settings),
         _ => None,
     }
 }
@@ -335,7 +337,12 @@ mod tests {
             for key in [VK_L, VK_D, VK_LEFT, VK_I, VK_P, VK_TAB, VK_X, VK_SHIFT] {
                 press.key(BOTH, win, true, 0, |_| false);
                 for down in [true, false] {
-                    assert_eq!(press.key(BOTH, key, down, 1, |k| k == win), Pass);
+                    let expected = match (key, down) {
+                        (VK_I, true) => Shortcut(WinKey::Settings),
+                        (VK_I, false) => Eat,
+                        _ => Pass,
+                    };
+                    assert_eq!(press.key(BOTH, key, down, 1, |k| k == win), expected);
                 }
                 assert_eq!(press.key(BOTH, win, false, 2, |k| k == win), Pass);
             }

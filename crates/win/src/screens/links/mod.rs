@@ -11,6 +11,7 @@ use crate::{
     state::{Command, Part, State, What},
     words::either,
 };
+pub(super) use layout::network_info;
 use layout::{Act, FOOT, HEAD, Layout};
 
 /// A network or a device.
@@ -25,6 +26,39 @@ use tsuta_ui::{
     motion::Curve,
     text_field::TextField,
 };
+
+// Part is copyable. Carry a transient identity, not a scan index or the
+// name shown on screen. This only expands a row and cannot pair or connect.
+fn key<T: std::hash::Hash + ?Sized>(id: &T) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut hash = DefaultHasher::new();
+    id.hash(&mut hash);
+    hash.finish()
+}
+
+pub(super) fn device_part(id: &str) -> Part {
+    Part::PairedDevice(key(id))
+}
+
+pub(super) fn network_part(id: &NetworkId) -> Part {
+    Part::WifiNetwork(key(id))
+}
+
+fn initial_target(part: Part, links: &Links) -> Option<Target> {
+    fn unique(mut matches: impl Iterator<Item = Target>) -> Option<Target> {
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    }
+    match part {
+        Part::PairedDevice(_) if links.bluetooth == Some(true) => {
+            unique(links.paired.iter().filter(|d| device_part(&d.id) == part).map(|d| Target::Device(d.id.clone())))
+        }
+        Part::WifiNetwork(_) if links.wifi == Some(true) => {
+            unique(links.networks.iter().filter(|n| network_part(&n.id) == part).map(|n| Target::Network(n.id.clone())))
+        }
+        _ => None,
+    }
+}
 
 #[derive(Default)]
 pub struct Connections {
@@ -160,7 +194,7 @@ impl Connections {
             Act::Settings | Act::Page(_) | Act::Location | Act::System => {
                 cx.send(match act {
                     Act::Location => Command::LocationSettings,
-                    Act::System => Command::NetworkSettings,
+                    Act::System => Command::System(crate::session::Action::NativePage("network-wifi")),
                     Act::Page(page) => Command::Link(Wish::Settings(page)),
                     _ => Command::WindowsSettings,
                 });
@@ -373,9 +407,12 @@ impl Panel for Connections {
         self.profiles = false;
         self.monitors = false;
         self.reveal_for = None;
-        self.bluetooth = cx.part == Part::Bluetooth;
+        self.bluetooth = matches!(cx.part, Part::Bluetooth | Part::PairedDevice(_));
         self.focus = self.bluetooth.then_some(Act::Bluetooth);
         self.by_keys = false;
+        if let Some(target) = initial_target(cx.part, &cx.state.links) {
+            self.activate(Act::Row(target), cx);
+        }
         if !self.begun || cx.stage.all.opacity(cx.now) < 0.001 {
             cx.stage.all.move_to(self.offset(cx), Motion::AT_ONCE);
             cx.stage.all.fade_to(0., Motion::AT_ONCE);

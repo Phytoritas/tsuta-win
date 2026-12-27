@@ -29,6 +29,7 @@ macro_rules! words {
 }
 
 words! {
+    hub: "츠타 설정", "Tsuta Settings";
     takeover: "Windows 대신", "In place of Windows";
     drawer: "모음 서랍", "Drawer";
     collect: "폴더로 모으기", "Collect in folder";

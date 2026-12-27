@@ -7,7 +7,7 @@ use crate::format;
 use crate::goal::{self, Goal, LookedUp};
 use crate::icons::Icon;
 use crate::integrations::Reply;
-use crate::model::{Column, Pane, Reveal, Selection, Tab, same_path};
+use crate::model::{Column, Pane, Reveal, Selection, Spot, Tab, same_path};
 use crate::settings::{Beginning, Group, Order, RECYCLE_BIN};
 use crate::system;
 use crate::text_field::TextField;
@@ -76,6 +76,31 @@ impl App {
         self.go_to(pane, &root, folder, from_drive);
     }
 
+    pub fn go_to_computer(&mut self, pane: usize) {
+        self.leave_view();
+        self.close_find_in(pane);
+        self.press = None;
+        self.first_click = None;
+        let letter = self.tab().panes[pane].folder().and_then(|path| self.drive_of(path)).map(|drive| drive.letter);
+        let shown = &mut self.tabs[self.tab].panes[pane];
+        if shown.computer.is_none() {
+            remember(shown);
+            shown.show_computer(&self.engine.files, letter);
+        }
+        self.tab_mut().active = pane;
+        self.engine.files.refresh_drives();
+        self.choice_changed(false);
+    }
+
+    pub(crate) fn open_volume(&mut self, pane: usize, letter: char) {
+        if let Some(root) = self.drives.iter().find(|drive| drive.letter == letter).map(|drive| drive.root.clone()) {
+            if let Some(computer) = &mut self.tab_mut().panes[pane].computer {
+                computer.letter = Some(letter);
+            }
+            self.go_to(pane, &root, &root, true);
+        }
+    }
+
     /// The first column for a folder that was asked for by its path, and whether it stands for a drive.
     fn start_for(&self, folder: &Path, pane: usize) -> (PathBuf, bool) {
         let root = self.root_for(folder, pane);
@@ -100,6 +125,10 @@ impl App {
         }
         keep_way_back(shown, &folder);
         shown.open_in_next(&self.engine.files, view, column, &name, self.now);
+        if self.settings.tiles {
+            shown.focus = column + 1;
+            self.choice_changed(false);
+        }
         self.show_end(pane);
         self.dirty = true;
     }
@@ -113,7 +142,8 @@ impl App {
         let chosen = &from.selection.chosen;
         let only = chosen.first().copied().filter(|_| chosen.len() == 1);
         // Selecting a placeholder must not open it. Enter still navigates explicitly.
-        let folder = only.filter(|row| from.entry(*row).is_some_and(|entry| entry.folder && !entry.online_only));
+        let folder =
+            only.filter(|row| !self.settings.tiles && from.entry(*row).is_some_and(|entry| entry.folder && !entry.online_only));
         match folder {
             Some(row) => self.open_row(pane, column, row),
             None => {
@@ -167,15 +197,14 @@ impl App {
         } else {
             shown.forward.push(here)
         }
-        shown.from_drive = spot.from_drive;
-        shown.show(&self.engine.files, view, &spot.root, &spot.folder, self.now);
-        let since = shown.focus_now();
-        if let Some(column) = shown.columns.last_mut()
-            && let Some(name) = spot.chosen
-        {
-            column.reveal = Some(Reveal { names: vec![name], since, ..Reveal::default() });
-            if let Some(listing) = column.listing.clone() {
-                column.receive(listing);
+        match spot {
+            Spot::Computer(letter) => shown.show_computer(&self.engine.files, letter),
+            Spot::Folder { from_drive, root, folder, chosen } => {
+                shown.from_drive = from_drive;
+                shown.show(&self.engine.files, view, &root, &folder, self.now);
+                if let Some(name) = chosen {
+                    return_to(shown, name);
+                }
             }
         }
         self.tabs[self.tab].active = pane;
@@ -183,7 +212,7 @@ impl App {
         self.choice_changed(false);
     }
 
-    /// One step towards the drive. At the first column the parent joins on the left.
+    /// Go up from the displayed path, including when the keyboard is still on a folder to its left.
     pub fn go_up(&mut self) {
         let pane = self.tab().active;
         if self.found().is_some() {
@@ -191,22 +220,26 @@ impl App {
             self.close_find();
             return;
         }
-        if self.pane().focus > 0 {
-            let column = self.pane().focus - 1;
-            self.pane_mut().focus = column;
-            self.choose_open_folder(pane, column);
+        let Some(folder) = self.pane().folder().map(Path::to_owned) else {
             return;
+        };
+        let at_drive = self.drives.iter().any(|drive| same_path(&drive.root, &folder));
+        let Some(parent) = folder.parent().filter(|path| path.is_absolute() && !at_drive) else {
+            self.go_to_computer(pane);
+            return;
+        };
+        let (root, from_drive) = if self.pane().columns.len() > 1 {
+            (self.pane().root().unwrap_or(parent).to_owned(), self.pane().from_drive)
+        } else {
+            (parent.to_owned(), false)
+        };
+        self.go_to(pane, &root, parent, from_drive);
+        if let Some(name) = folder.file_name().filter(|_| self.choosing.is_none()) {
+            return_to(self.pane_mut(), name.to_owned());
+        } else if let Some(column) = self.pane_mut().column_mut() {
+            column.selection = Selection::default();
         }
-        let Some(root) = self.pane().root().map(Path::to_owned) else {
-            return;
-        };
-        let Some(parent) = root.parent().map(Path::to_owned) else {
-            return;
-        };
-        let folder = self.pane().folder().unwrap_or(&root).to_owned();
-        self.go_to(pane, &parent, &folder, false);
-        self.pane_mut().focus = 0;
-        self.choose_open_folder(pane, 0);
+        self.choice_changed(false);
     }
 
     /// Puts the keyboard on the folder whose content the next column shows.
@@ -294,11 +327,13 @@ impl App {
         self.close_find();
         let tab = &mut self.tabs[self.tab];
         tab.split = split;
-        if split && tab.panes[1].columns.is_empty() {
+        if split && !tab.panes[1].is_open() {
             let from = tab.panes[0].from_drive;
             let (root, folder) = (tab.panes[0].root().map(Path::to_owned), tab.panes[0].folder().map(Path::to_owned));
             if let (Some(root), Some(folder)) = (root, folder) {
                 self.go_to(1, &root, &folder, from);
+            } else if tab.panes[0].computer.is_some() {
+                self.go_to_computer(1);
             }
         } else if !split && tab.active == 1 {
             tab.panes.swap(0, 1);
@@ -319,12 +354,29 @@ impl App {
 }
 
 fn keep_way_back(pane: &mut Pane, folder: &Path) {
-    if let Some(spot) = pane.spot().filter(|spot| !same_path(&spot.folder, folder)) {
+    if !pane.folder().is_some_and(|here| same_path(here, folder)) {
+        remember(pane);
+    }
+}
+
+fn remember(pane: &mut Pane) {
+    if let Some(spot) = pane.spot() {
         pane.back.push(spot);
         if pane.back.len() > HISTORY {
             pane.back.remove(0);
         }
         pane.forward.clear();
+    }
+}
+
+fn return_to(pane: &mut Pane, name: OsString) {
+    let since = pane.focus_now();
+    let Some(column) = pane.column_mut() else { return };
+    if let Some(row) = column.row_named(&name) {
+        column.selection.only(row);
+        column.seek(false);
+    } else {
+        column.reveal = Some(Reveal { names: vec![name], since, stay: true, ..Reveal::default() });
     }
 }
 
@@ -588,9 +640,11 @@ impl App {
         if path.as_os_str().len() == 2 && text.ends_with(':') {
             path.push("\\");
         }
-        if path.is_relative()
-            && let Some(folder) = self.pane().folder()
-        {
+        if path.is_relative() {
+            let Some(folder) = self.pane().folder() else {
+                self.say(words().enter_path, None, true);
+                return;
+            };
             path = folder.join(path);
         }
         if !self.find_goal(path, new_tab, goal::of_path) {
@@ -878,7 +932,30 @@ impl App {
     }
 
     pub fn run(&mut self, command: Command) {
-        if let Some(context) = self.context() {
+        if !self.allows(command) {
+            return;
+        }
+        let pane = self.tab().active;
+        if let Some(computer) = &self.pane().computer {
+            // Do not synthesize a folder or selected files for the virtual page.
+            match command {
+                Command::Open | Command::GiveFolder => {
+                    if let Some(letter) = computer.letter {
+                        self.open_volume(pane, letter);
+                    }
+                }
+                Command::Properties | Command::CopyPath => {
+                    if let Some(drive) = self.drives.iter().find(|drive| Some(drive.letter) == computer.letter)
+                        && let Some(context) = self.place_context(&drive.root)
+                    {
+                        self.run_on(command, context);
+                    }
+                }
+                _ => self.window_command(command, pane),
+            }
+        } else if matches!(command, Command::Tiles | Command::Computer | Command::Parent) {
+            self.window_command(command, pane);
+        } else if let Some(context) = self.context() {
             self.run_on(command, context);
         }
     }
@@ -942,7 +1019,6 @@ impl App {
                     self.launch(Reply::LaunchFailed, move || system::launch::editor(code, paths));
                 }
             }
-            Command::Visit(item) => self.visit(item),
             Command::Colour(tone) => self.change_colours(if paths.is_empty() { vec![folder] } else { paths }, tone),
             Command::SpaceMap => {
                 self.tab_mut().active = pane;
@@ -993,6 +1069,43 @@ impl App {
                 self.requests.push(Request::WindowsMenu { folder, paths, at });
             }
             Command::AddFavorite => self.add_favorite(&first.filter(|_| one_folder).unwrap_or(folder)),
+            Command::ChooseGroup(section) => {
+                if let Some(column) = self.column_of(pane, &parent) {
+                    self.choose_group(pane, column, section, false);
+                }
+            }
+            Command::OnlyGroup(_) | Command::FoldGroups | Command::UnfoldGroups => {
+                if let Some(column) = self.column_of(pane, &parent) {
+                    self.fold(pane, column, |section, _| match command {
+                        Command::OnlyGroup(open) => section != open,
+                        _ => command == Command::FoldGroups,
+                    });
+                }
+            }
+            Command::Tag(id) => self.toggle_tag(id, &paths),
+            Command::NewTag if count > 0 => self.name_tag(None, paths, at),
+            _ => self.window_command(command, pane),
+        }
+    }
+
+    /// Navigation and preferences work even where no folder is open.
+    fn window_command(&mut self, command: Command, pane: usize) {
+        self.dirty = true;
+        match command {
+            Command::Visit(item) => self.visit(item),
+            Command::Computer => self.go_to_computer(pane),
+            Command::Tiles => {
+                self.end_editing();
+                self.follow_due = None;
+                self.first_click = None;
+                self.settings.tiles = !self.settings.tiles;
+                for shown in self.tabs.iter_mut().flat_map(|tab| &mut tab.panes) {
+                    shown.focus = shown.columns.len().saturating_sub(1);
+                    shown.at_end = true;
+                }
+                self.settings_changed();
+                self.choice_changed(false);
+            }
             Command::RemoveFavorite(index) if index < self.settings.favorites.len() => {
                 self.settings.favorites.remove(index);
                 self.settings_changed();
@@ -1015,19 +1128,6 @@ impl App {
             Command::Group(group) => {
                 self.settings.group = group;
                 self.view_changed();
-            }
-            Command::ChooseGroup(section) => {
-                if let Some(column) = self.column_of(pane, &parent) {
-                    self.choose_group(pane, column, section, false);
-                }
-            }
-            Command::OnlyGroup(_) | Command::FoldGroups | Command::UnfoldGroups => {
-                if let Some(column) = self.column_of(pane, &parent) {
-                    self.fold(pane, column, |section, _| match command {
-                        Command::OnlyGroup(open) => section != open,
-                        _ => command == Command::FoldGroups,
-                    });
-                }
             }
             Command::ShowHidden => {
                 self.settings.show_hidden = !self.settings.show_hidden;
@@ -1074,14 +1174,19 @@ impl App {
                 self.find_in(!(writes && inside));
             }
             Command::EditPath => {
-                if let Some(folder) = self.pane().folder() {
-                    self.edit(Purpose::Path, TextField::new(&folder.to_string_lossy()));
-                }
+                let folder = self.pane().folder().map(Path::to_string_lossy).unwrap_or_default();
+                self.edit(Purpose::Path, TextField::new(&folder));
             }
             Command::NewTab => {
                 let shown = self.pane();
                 if let (Some(root), Some(folder)) = (shown.root().map(Path::to_owned), shown.folder().map(Path::to_owned)) {
                     self.add_tab(&root, &folder);
+                } else if shown.computer.is_some() {
+                    self.leave_view();
+                    self.close_find();
+                    self.tabs.insert(self.tab + 1, Tab::default());
+                    self.tab += 1;
+                    self.go_to_computer(0);
                 }
             }
             Command::CloseTab => self.close_tab(self.tab),
@@ -1117,10 +1222,11 @@ impl App {
                 }
                 self.drop_notice();
             }
-            Command::Tag(id) => self.toggle_tag(id, &paths),
-            Command::NewTag if count > 0 => self.name_tag(None, paths, at),
             Command::ShowTag(id) => self.show_tag(id),
-            Command::EditTag(id) => self.name_tag(Some(id), Vec::new(), at),
+            Command::EditTag(id) => {
+                let at = self.menu.as_ref().map(|menu| menu.at).or(self.mouse).unwrap_or_default();
+                self.name_tag(Some(id), Vec::new(), at);
+            }
             Command::RemoveTag(id) => self.remove_tag(id),
             Command::RestoreTag => self.restore_tag(),
             Command::Tray => {
@@ -1186,11 +1292,18 @@ impl App {
             return;
         };
         let before = shown.selection.clone();
-        let top = shown.lines.group_at((shown.scroll.at / row_height) as usize).map(|(section, _)| section);
+        let top = match &shown.tiles {
+            Some(tiles) => tiles.section_at(shown.scroll.at),
+            None => shown.lines.group_at((shown.scroll.at / row_height) as usize).map(|(section, _)| section),
+        };
         shown.fold(folds);
-        if let Some(line) = top.and_then(|section| shown.lines.of_section(section)) {
+        let position = |section| match &shown.tiles {
+            Some(tiles) => tiles.section_top(section),
+            None => shown.lines.of_section(section).map(|line| line as f64 * row_height),
+        };
+        if let Some(start) = top.and_then(position) {
             let most = shown.max_scroll(row_height as f32);
-            let start = (line as f64 * row_height).min(most);
+            let start = start.min(most);
             if shown.scroll.to.max(shown.scroll.at) > start {
                 shown.scroll = crate::geometry::Glide::still(start);
             }
@@ -1440,7 +1553,7 @@ impl App {
 
     /// How files are put together, sorted and shown, the same for all folders.
     fn open_view_menu(&mut self, at: crate::geometry::Point, context: Context) {
-        use Command::{Descending, Details, ShowHidden, Sort};
+        use Command::{Descending, Details, ShowHidden, Sort, Tiles};
         let settings = &self.settings;
         let (group, order) = (settings.group, settings.order);
         let choices = [
@@ -1452,13 +1565,14 @@ impl App {
             (Sort(Order::Size), words().sort_size, "", order == Order::Size),
             (Sort(Order::Kind), words().sort_kind, "", order == Order::Kind),
             (Descending, words().descending, "", settings.descending),
+            (Tiles, words().tiles, "Ctrl+3", settings.tiles),
             (Details, words().show_details, "", settings.details),
             (ShowHidden, words().show_hidden, "Ctrl+H", settings.show_hidden),
         ];
         let entry = |(command, text, keys, checked)| MenuEntry {
             icon: None,
             checked,
-            line_before: matches!(command, Sort(Order::Name) | Details),
+            line_before: matches!(command, Sort(Order::Name) | Tiles),
             ..self.entry(command, text, Icon::Check, keys)
         };
         let entries = choices.into_iter().map(entry).collect();
@@ -1563,9 +1677,9 @@ impl App {
             return;
         };
         let command = entry.command;
-        match menu.context.clone().or_else(|| self.context()) {
+        match menu.context.clone() {
             Some(context) => self.run_on(command, context),
-            None => self.dirty = true,
+            None => self.run(command),
         }
         // These open another list in place of the menu.
         if !matches!(command, Command::Tags | Command::ViewMenu | Command::FolderColour) {

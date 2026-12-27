@@ -8,6 +8,7 @@
 //!     screen=calendars [with=ready|asking|connected|trouble] [calendars:kakao]
 //!     screen=sheet part=calendar [with=busy-day|empty-day]
 //!     screen=connections [with=crowded|empty|hotspot|mixed]
+//!     screen=settings [part=control|system|display|sound|power|mouse|keyboard|apps|software|access|tsuta]
 //!     screen=load [part=cpu|ram|gpu|startup] [with=empty|crowded]
 //!     screen=snap [with=top|lit|keys|drag] or screen=plate
 //!     screen=picker [with=many|one|long|quarter] [size=900x1600]
@@ -148,7 +149,7 @@ fn main() -> Result<()> {
             }
         }
         Some("drawer") => demo::drawer(&mut state),
-        Some(which) if screen == Some(Screen::Connections) => demo::connections(&mut state, which),
+        Some(which) if matches!(screen, Some(Screen::Connections | Screen::Settings)) => demo::connections(&mut state, which),
         Some(which @ ("desktops" | "crowded-desktops")) => demo::virtual_desktops(&mut state, which == "crowded-desktops"),
         Some(which) if screen == Some(Screen::Calendars) => demo::calendars(&mut state, which),
         Some(which @ ("busy-day" | "empty-day")) if screen == Some(Screen::Sheet) => demo::calendars(&mut state, which),
@@ -201,6 +202,7 @@ fn main() -> Result<()> {
 }
 
 fn part_of(name: &str) -> Part {
+    use tsuta_win::screens::settings::Page;
     match name {
         "weather" => Part::Weather,
         "search" => Part::Search,
@@ -216,6 +218,27 @@ fn part_of(name: &str) -> Part {
         "ram" => Part::Memory,
         "gpu" => Part::Graphics,
         "startup" => Part::Startup,
+        "control" => Part::Settings(Page::Control),
+        "system" => Part::Settings(Page::System),
+        "display" => Part::Settings(Page::Display),
+        "sound" => Part::Settings(Page::Sound),
+        "power" => Part::Settings(Page::Power),
+        "storage" => Part::Settings(Page::Storage),
+        "about" => Part::Settings(Page::About),
+        "devices" => Part::Settings(Page::Devices),
+        "mouse" => Part::Settings(Page::Mouse),
+        "keyboard" => Part::Settings(Page::Keyboard),
+        "network" => Part::Settings(Page::Network),
+        "appearance" => Part::Settings(Page::Appearance),
+        "apps" => Part::Settings(Page::Apps),
+        "software" => Part::Settings(Page::Software),
+        "accounts" => Part::Settings(Page::Accounts),
+        "time" => Part::Settings(Page::Time),
+        "gaming" => Part::Settings(Page::Gaming),
+        "access" => Part::Settings(Page::Access),
+        "privacy" => Part::Settings(Page::Privacy),
+        "update" => Part::Settings(Page::Update),
+        "tsuta" => Part::Settings(Page::Tsuta),
         _ => Part::Usual,
     }
 }

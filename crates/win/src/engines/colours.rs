@@ -137,6 +137,19 @@ impl Engines {
     pub(super) fn start_colours(&mut self, state: &State) {
         self.colours.ready = personal::allowed(self.keeps_room);
         self.follow_colours(state);
+        // The bar can be visible before its first colour change. The same
+        // FIFO runs this hint after applying or restoring the user's choice.
+        if !tsuta_shell::desktop::active()
+            && crate::host::Only::returning_now(&self.home)
+            && let Some(done) = crate::settings_visit::colours_ready()
+        {
+            if self.colours.number == 0 {
+                // Nothing queued, e.g. in high contrast or a trial.
+                done();
+            } else {
+                self.run(done);
+            }
+        }
     }
 
     pub(super) fn follow_colours(&mut self, state: &State) {

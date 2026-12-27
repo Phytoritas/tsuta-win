@@ -7,6 +7,7 @@ mod keys;
 mod minimized;
 mod monitor;
 mod probe;
+mod trail;
 mod visibility;
 mod wallpaper;
 mod watch;

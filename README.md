@@ -65,10 +65,10 @@ Install everything for your account without administrator rights. On a new insta
 | Screen sharing mode | Right-click the leaf to ask Windows to exclude the bar and its panels from captures. This does not start a broadcast or hide other apps. Click **Sharing** on the bar to turn it off. |
 | Drawer | Gather files, links, pictures and text. Collect them in a folder or create a ZIP. |
 | Moments | Choose where to put a download, pause a transfer, read text in a region of the screen or undo one recent action. |
-| Tsuta Trellis | Follow a branch through folders, preview documents, rename a selection and see which app has a file open. |
+| Tsuta Trellis | Browse folders in columns or tiles, preview documents and see the free space on your drives under **Locations → This PC**. |
 
 <details>
-<summary>Look inside nine panels</summary>
+<summary>Look inside the panels</summary>
 
 **Back to the line you copied**
 
@@ -119,6 +119,15 @@ Install everything for your account without administrator rights. On a new insta
   <img src="assets/win-tools-light-en.webp" alt="Task Manager shows five performance graphs beside Find and Replace in Notepad and the keys and values in Registry Editor.">
 </picture>
 
+**Tsuta Settings and Control Panel**
+
+Press <kbd>Win</kbd>+<kbd>I</kbd> or select the gear on the full sheet. Browse the eight Control Panel categories or go to **Apps → Installed desktop apps** to search by app name or publisher.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/media/clips/win-settings-dark-en.webp">
+  <img src="site/media/clips/win-settings-light-en.webp" alt="Tsuta Settings with categories on the left, quick settings in the middle and PC information on the right.">
+</picture>
+
 **Edit Markdown alongside its preview in Notepad**
 
 <picture>
@@ -156,6 +165,15 @@ Tsuta Trellis is a glass file manager for Windows 11. Each folder opens in the n
   <source media="(prefers-reduced-motion: reduce)" srcset="assets/columns-light-en.webp">
   <source media="(prefers-color-scheme: dark)" srcset="assets/tour-dark-en.webp">
   <img src="assets/tour-light-en.webp" alt="A tour of twenty seconds. Folders open to a photo, a PDF is read page by page, the downloads are grouped by type and a map shows what fills the folder.">
+</picture>
+
+**Tile view and This PC**
+
+Choose the grid by the path or press <kbd>Ctrl</kbd>+<kbd>3</kbd> to switch views. The up arrow and <kbd>Alt</kbd>+<kbd>↑</kbd> take you to the parent folder. Go up from a drive root or choose **Locations → This PC** to check free space on each drive.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/media/clips/tiles-dark-en.webp">
+  <img src="site/media/clips/tiles-light-en.webp" alt="Orchard folders and photos in tiles above This PC, with a storage bar and free space for each drive.">
 </picture>
 
 <table>
@@ -267,8 +285,8 @@ Keep `tsuta-trellis.exe`, `tsuta-tools.exe` and the other files beside `tsuta-wi
 
 - **Taskbar.** Right-click the leaf. Turn off **Replace the Windows taskbar** to bring it back, or choose **Quit Tsuta Win**. The taskbar returns when Tsuta Win exits. Windows Explorer draws the desktop until you choose otherwise. **Start with Windows** is in the same menu. While the taskbar is replaced, the <kbd>Win</kbd> key opens At a glance, <kbd>Win</kbd>+<kbd>N</kbd> the notifications and <kbd>Win</kbd>+<kbd>A</kbd> the quick settings. <kbd>Alt</kbd>+<kbd>Tab</kbd> groups the windows by app. The same menu turns both off.
 - **In place of Windows.** Each switch in this pane starts off, and Windows asks an administrator where one is needed. To restore your previous settings, choose **Turn all off**, then **Apply** and **Confirm**. Removing Tsuta Win does the same. If you replace the Explorer desktop, hold <kbd>Shift</kbd> while you sign in to start Explorer for that session. When Tsuta Win ends unexpectedly twice within a minute, Explorer comes back by itself. The tool switches affect only the tools you open from Tsuta Win and Trellis.
-- **Default text editor.** Turn on Notepad under **In place of Windows** and select **Apply**. In Tsuta Notepad, open **File → Default apps** to check the current choices for `.txt`, `.log`, `.md` and `.markdown`. Select **Choose defaults in Windows** to pick Tsuta Notepad for each extension you want.
-- **Windows Settings.** Only while Tsuta Win replaces the desktop, <kbd>Win</kbd>+<kbd>I</kbd> and Settings links in Tsuta ask before switching to Explorer. Tsuta Win opens the page and offers to bring you back. For sound or mouse settings, you can open Control Panel without switching.
+- **Default text editor.** Setup registers Tsuta Notepad with Windows. If any file type is not yet assigned, choose **Open Windows Default apps for Tsuta Notepad** on the last page. For the portable edition, turn on Notepad under **In place of Windows** and select **Apply**. In Notepad, **File → Default apps** shows your choices for `.txt`, `.log`, `.md`, `.markdown` and lets you open Windows to change them.
+- **Tsuta Settings.** Press <kbd>Win</kbd>+<kbd>I</kbd> while Tsuta Win handles the desktop or Windows shortcuts. Search for display, sound, power, storage and Control Panel items. **Open Windows Settings** and some advanced controls open the Windows page. On the Tsuta desktop, you’ll be asked before switching to Explorer.
 - **Theme.** **Use this theme in Windows** in the same menu gives Explorer, Settings and title bars the colors of Tsuta Win. Apps that draw their own title bar keep their look. Your previous colors return when you turn it off or quit Tsuta Win.
 - **Folder icons.** Windows asks an administrator once when you choose a color. Each folder on the desktop gets a hidden `desktop.ini` file, and folders with a picture of their own keep it. The last choice in the wallpaper pane brings the original icons back. The color you chose stays after you quit Tsuta Win.
 - **Folders.** In Trellis, press <kbd>Ctrl</kbd>+<kbd>,</kbd> and go to **Startup and exit**. Turn off **Open folders in Trellis** and **Open Trellis with Win+E** separately. Trellis restores the previous settings for entries that still point to it.
@@ -310,6 +328,7 @@ To send folders back to Windows Explorer, use <kbd>Win</kbd>+<kbd>R</kbd> to ope
 | While <kbd>Alt</kbd> is held | <kbd>Space</kbd>, <kbd>Shift</kbd>+<kbd>Enter</kbd>, <kbd>Delete</kbd> | Show all monitors or only this one, bring the window to this monitor, close it |
 | While the bar replaces the taskbar | <kbd>Win</kbd>, <kbd>Win</kbd>+<kbd>S</kbd>, <kbd>Win</kbd>+<kbd>R</kbd>, <kbd>Win</kbd>+<kbd>V</kbd> | At a glance, search, run a command, clipboard |
 | While the bar replaces the taskbar | <kbd>Win</kbd>+<kbd>N</kbd>, <kbd>Win</kbd>+<kbd>A</kbd> | Notifications with the calendar, quick settings |
+| While Tsuta Win handles the desktop or Windows shortcuts | <kbd>Win</kbd>+<kbd>I</kbd> | Open Tsuta Settings |
 | While the bar replaces the taskbar | <kbd>Win</kbd>+<kbd>1</kbd>–<kbd>Win</kbd>+<kbd>0</kbd>, <kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>1</kbd>–<kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>9</kbd> | Open an app of the bar, go to a desktop |
 | Scenery sounds | <kbd>Ctrl</kbd>+<kbd>1</kbd>–<kbd>Ctrl</kbd>+<kbd>5</kbd>, <kbd>Space</kbd> | Choose a landscape, toggle playback or the focused control |
 | Volume controls | Arrow keys, <kbd>Page Up</kbd>, <kbd>Page Down</kbd>, <kbd>Home</kbd>, <kbd>End</kbd> | Small steps, large steps, minimum and maximum |
@@ -355,6 +374,7 @@ To send folders back to Windows Explorer, use <kbd>Win</kbd>+<kbd>R</kbd> to ope
 | <kbd>Shift</kbd>+<kbd>F10</kbd> | Menu of Windows |
 | <kbd>Ctrl</kbd>+<kbd>T</kbd>, <kbd>Ctrl</kbd>+<kbd>W</kbd>, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> | New tab, close tab, next tab |
 | <kbd>Ctrl</kbd>+<kbd>1</kbd>, <kbd>Ctrl</kbd>+<kbd>2</kbd> | One pane, two panes |
+| <kbd>Ctrl</kbd>+<kbd>3</kbd> | Switch between tiles and columns |
 | <kbd>Tab</kbd> | Go to the other pane |
 | <kbd>Alt</kbd>+<kbd>←</kbd>, <kbd>Alt</kbd>+<kbd>→</kbd>, <kbd>Alt</kbd>+<kbd>↑</kbd> | Back, forward, parent folder |
 | <kbd>Ctrl</kbd>+<kbd>P</kbd>, <kbd>Ctrl</kbd>+<kbd>H</kbd> | Preview pane, hidden items |

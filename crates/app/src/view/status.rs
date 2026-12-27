@@ -78,6 +78,9 @@ impl App {
             };
         }
         let pane = self.pane();
+        if pane.computer.is_some() {
+            return (words().items_status)(self.drives.len() as u64, "", "");
+        }
         let Some(last) = pane.columns.last() else {
             return String::new();
         };

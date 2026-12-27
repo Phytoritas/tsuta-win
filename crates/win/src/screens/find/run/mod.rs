@@ -3,6 +3,7 @@ mod input;
 mod paint;
 
 use super::*;
+use crate::session::Action;
 use std::io;
 use std::sync::Weak;
 use tsuta_shell::run::{self, Change, Completion, History};
@@ -48,7 +49,22 @@ struct Answer {
 enum What {
     History(io::Result<History>),
     Paths(u64, Vec<Completion>),
-    Opened(u64, Option<io::Result<History>>),
+    Opened(u64, Option<Action>, Option<io::Result<History>>),
+}
+
+// Only familiar "control" names from the same table as Start. A path, URI,
+// .cpl, /name, other arguments or elevation still go straight to Windows.
+fn control_panel(line: &str, admin: bool) -> Option<Action> {
+    let program = line.split_ascii_whitespace().next()?;
+    if admin || !(program.eq_ignore_ascii_case("control") || program.eq_ignore_ascii_case("control.exe")) {
+        return None;
+    }
+    let name = line.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+    deeds::windows::ENTRIES.iter().find_map(|entry| {
+        (matches!(entry.action, Action::Page(_) | Action::Tool("control.exe"))
+            && entry.names.iter().any(|alias| alias.eq_ignore_ascii_case(&name)))
+        .then_some(entry.action)
+    })
 }
 
 #[derive(Default)]
@@ -205,8 +221,10 @@ impl Run {
         if self.real {
             let id = self.revision;
             self.work(cx, move || {
-                let saved = run::open(&text, admin).then(|| run::history(&crate::settings::home(), Change::Ran(&text)));
-                What::Opened(id, saved)
+                let hub = control_panel(&text, admin);
+                let saved = (hub.is_some() || run::open(&text, admin))
+                    .then(|| run::history(&crate::settings::home(), Change::Ran(&text)));
+                What::Opened(id, hub, saved)
             });
         }
     }
@@ -229,11 +247,14 @@ impl Run {
         }
         match answer.what {
             What::History(result) => self.take_history(result),
-            What::Opened(id, saved) => {
+            What::Opened(id, hub, saved) => {
                 if let Some(history) = saved {
                     if id == self.revision {
                         if history.is_err() {
                             cx.send(Command::Say(history_error().to_owned()));
+                        }
+                        if let Some(action) = hub {
+                            cx.send(Command::System(action));
                         }
                         cx.orders.close();
                         return;
@@ -297,6 +318,38 @@ impl Run {
 
 fn history_error() -> &'static str {
     either("실행 기록을 저장하거나 읽을 수 없어요", "Couldn’t read or save the Run history")
+}
+
+#[test]
+fn control_names_use_the_hub_but_explicit_windows_targets_keep_their_arguments() {
+    use crate::screens::settings::{Page, destination};
+    for (name, page) in [
+        ("control", Page::Control),
+        ("Control.EXE", Page::Control),
+        ("control Mouse", Page::Mouse),
+        ("CONTROL.EXE   keyboard", Page::Keyboard),
+        ("control sound", Page::Sound),
+        ("control.exe power", Page::Power),
+        ("control power options", Page::Power),
+        ("control display", Page::Display),
+    ] {
+        let action = control_panel(name, false).unwrap();
+        assert_eq!(destination(&Command::System(action)), Some(page));
+        assert_eq!(control_panel(name, true), None);
+    }
+    for address in [
+        "control main.cpl",
+        "control.exe /name Microsoft.Mouse",
+        r"C:\Windows\System32\control.exe",
+        "ms-settings:",
+        "control mouse extra",
+        "control mmsys.cpl,,1",
+        "powercfg.cpl",
+        "control.exe /?",
+        "mouse",
+    ] {
+        assert_eq!(control_panel(address, false), None);
+    }
 }
 
 #[test]

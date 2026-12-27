@@ -1,7 +1,7 @@
 //! Columns, panes and tabs, without drawing or input.
 
 use crate::geometry::{Glide, Rect};
-use crate::lines::Lines;
+use crate::lines::{Line, Lines, Tiles};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -76,20 +76,23 @@ impl Selection {
 
     /// This choice after every row between two heights, counted in lines, changed sides.
     pub fn changed_between(&self, from: f64, to: f64, lines: &Lines) -> Selection {
-        let mut next = Selection { chosen: self.chosen.clone(), ..Selection::default() };
         let (first, last) = (from.min(to).floor().max(0.0), from.max(to).floor().min(lines.count() as f64 - 1.0));
-        if first <= last {
-            let mut ends = None;
-            for row in lines.rows_between(first as usize, last as usize) {
-                if !next.chosen.remove(&row) {
-                    next.chosen.insert(row);
-                }
-                ends = Some((ends.map_or(row, |(upper, _)| upper), row));
+        let rows = lines.rows_between(first as usize, last as usize).filter(|_| first <= last);
+        self.changed_rows(rows, to < from)
+    }
+
+    pub fn changed_rows(&self, rows: impl Iterator<Item = usize>, backwards: bool) -> Selection {
+        let mut next = Selection { chosen: self.chosen.clone(), ..Selection::default() };
+        let mut ends = None;
+        for row in rows {
+            if !next.chosen.remove(&row) {
+                next.chosen.insert(row);
             }
-            if let Some((upper, lower)) = ends {
-                let (lead, anchor) = if to < from { (upper, lower) } else { (lower, upper) };
-                (next.lead, next.anchor) = (Some(lead), Some(anchor));
-            }
+            ends = Some((ends.map_or(row, |(upper, _)| upper), row));
+        }
+        if let Some((upper, lower)) = ends {
+            let (lead, anchor) = if backwards { (upper, lower) } else { (lower, upper) };
+            (next.lead, next.anchor) = (Some(lead), Some(anchor));
         }
         next
     }
@@ -110,6 +113,8 @@ pub struct Focus {
 /// Names to choose as soon as the listing contains them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reveal {
+    /// Returning to the parent selects the old folder without entering it again.
+    pub stay: bool,
     pub names: Vec<OsString>,
     /// Starts renaming right away, after creating a folder.
     pub rename: bool,
@@ -140,6 +145,7 @@ pub struct Column {
     pub folded: HashSet<SectionKind>,
     /// Where the rows and headings of the listing stand.
     pub lines: Lines,
+    pub tiles: Option<Tiles>,
     /// Of the newest state so far, also when the folder could not be read after that.
     pub revision: u64,
     pub failure: Option<Failure>,
@@ -182,6 +188,7 @@ impl Column {
             listing: None,
             folded: HashSet::new(),
             lines: Lines::default(),
+            tiles: None,
             revision: 0,
             failure: None,
             asked: now,
@@ -248,7 +255,10 @@ impl Column {
             }
             let found = self.rows_named(&reveal.names);
             if found.len() > reveal.shown.len() {
-                received = Received { revealed: true, rename: reveal.rename };
+                received = Received { revealed: !reveal.stay, rename: reveal.rename };
+                if reveal.stay {
+                    self.seek(false);
+                }
                 reveal.shown = found.iter().map(|row| listing.entries[*row].name.clone()).collect();
                 let holds: HashSet<_> = found.iter().filter_map(|row| self.lines.section_of(*row)).collect();
                 self.fold(|section, folded| folded && !holds.contains(&section));
@@ -265,6 +275,7 @@ impl Column {
     pub fn fail(&mut self, failure: Failure) {
         self.listing = None;
         self.lines = Lines::default();
+        self.tiles = None;
         self.failure = Some(failure);
         self.selection = Selection::default();
     }
@@ -291,6 +302,9 @@ impl Column {
             Some(listing) => Lines::new(listing, &self.folded),
             None => Lines::default(),
         };
+        if let Some(tiles) = &mut self.tiles {
+            tiles.arrange(&self.lines);
+        }
         self.keep_shown();
     }
 
@@ -358,7 +372,34 @@ impl Column {
     }
 
     pub fn content_height(&self, row_height: f32) -> f64 {
-        self.lines.count() as f64 * f64::from(row_height)
+        self.tiles.as_ref().map_or(self.lines.count() as f64 * f64::from(row_height), |tiles| tiles.content)
+    }
+
+    /// Keep the same names in sight when the layout changes, without measuring the whole listing.
+    pub fn layout(&mut self, area: Rect, tiled: bool, row_height: f32) {
+        let change = tiled != self.tiles.is_some()
+            || self.tiles.as_ref().is_some_and(|tiles| area.w != self.area.w || tiles.heading != row_height);
+        if change {
+            let anchor = self.selection.lead.or_else(|| {
+                if let Some(tiles) = &self.tiles {
+                    let top = self.scroll.at;
+                    tiles.between(top, top + f64::from(self.area.h)).find_map(|(line, _, _)| match line {
+                        Line::Row(row) => Some(row),
+                        _ => None,
+                    })
+                } else {
+                    let first = (self.scroll.at / f64::from(row_height)) as usize;
+                    self.lines.rows_between(first, first + 1).next()
+                }
+            });
+            self.tiles = tiled.then(|| Tiles::new(area.w, row_height, &self.lines));
+            self.area = area;
+            if let Some(row) = anchor {
+                self.bring_row(row, row_height, true);
+                self.scroll.at = self.scroll.to;
+            }
+        }
+        self.area = area;
     }
 
     pub fn max_scroll(&self, row_height: f32) -> f64 {
@@ -381,10 +422,16 @@ impl Column {
         if self.area.h <= 0.0 {
             return;
         }
-        let (height, page) = (f64::from(row_height), f64::from(self.area.h));
-        // The heading of its group stays above it.
-        let top = (line - usize::from(self.lines.has_heading(row))) as f64 * height;
-        let bottom = (line + 1) as f64 * height - page;
+        let page = f64::from(self.area.h);
+        let (top, bottom) = if let Some(tiles) = &self.tiles {
+            let Some(top) = tiles.top(row) else { return };
+            (top, top + f64::from(tiles.height) - page)
+        } else {
+            // The heading of its group stays above it.
+            let height = f64::from(row_height);
+            let top = (line - usize::from(self.lines.has_heading(row))) as f64 * height;
+            (top, (line + 1) as f64 * height - page)
+        };
         let near = if to_middle { 0.0 } else { page };
         if top < self.scroll.to - near || bottom > self.scroll.to + near {
             self.scroll.to = (top + bottom) / 2.0;
@@ -423,16 +470,34 @@ impl Column {
 
 /// A place in the history of a pane.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Spot {
-    pub root: PathBuf,
-    pub folder: PathBuf,
-    pub from_drive: bool,
-    pub chosen: Option<OsString>,
+pub enum Spot {
+    Folder { root: PathBuf, folder: PathBuf, from_drive: bool, chosen: Option<OsString> },
+    Computer(Option<char>),
+}
+
+/// This PC has no filesystem path. Its selection follows the drive letter even if drives come and go.
+#[derive(Default)]
+pub struct Computer {
+    pub letter: Option<char>,
+    pub scroll: Glide,
+}
+
+impl Computer {
+    pub const HEIGHT: f32 = 90.0;
+
+    pub fn across(width: f32) -> usize {
+        ((width / 246.0) as usize).max(1)
+    }
+
+    pub fn content(width: f32, count: usize) -> f64 {
+        count.div_ceil(Self::across(width)) as f64 * f64::from(Self::HEIGHT)
+    }
 }
 
 #[derive(Default)]
 pub struct Pane {
     pub columns: Vec<Column>,
+    pub computer: Option<Computer>,
     /// Its columns are there to choose a folder.
     pub only_folders: bool,
     /// The column the keyboard works in.
@@ -450,6 +515,19 @@ pub struct Pane {
 }
 
 impl Pane {
+    pub fn is_open(&self) -> bool {
+        self.computer.is_some() || !self.columns.is_empty()
+    }
+
+    pub fn show_computer(&mut self, files: &Files, letter: Option<char>) {
+        self.close(files);
+        self.computer = Some(Computer { letter, ..Computer::default() });
+        self.from_drive = false;
+        self.focus = 0;
+        self.scroll = Glide::default();
+        self.given = None;
+    }
+
     pub fn root(&self) -> Option<&Path> {
         self.columns.first().map(|column| column.path.as_path())
     }
@@ -489,8 +567,11 @@ impl Pane {
     }
 
     pub fn spot(&self) -> Option<Spot> {
+        if let Some(computer) = &self.computer {
+            return Some(Spot::Computer(computer.letter));
+        }
         let last = self.columns.last()?;
-        Some(Spot {
+        Some(Spot::Folder {
             root: self.root()?.to_owned(),
             folder: last.path.clone(),
             from_drive: self.from_drive,
@@ -501,6 +582,7 @@ impl Pane {
     /// Shows the folder with one column for each step from the root. Columns that stay keep
     /// their listing, their choice and their scroll position.
     pub fn show(&mut self, files: &Files, view: FolderView, root: &Path, folder: &Path, now: Instant) {
+        self.computer = None;
         let mut kept = std::mem::take(&mut self.columns);
         for path in steps(root, folder) {
             let column = match kept.iter().position(|column| same_path(&column.path, &path)) {

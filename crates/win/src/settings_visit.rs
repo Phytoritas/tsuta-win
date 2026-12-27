@@ -3,13 +3,18 @@
 use crate::host::Only;
 use crate::settings;
 use crate::words::either;
+use std::cell::Cell;
 use std::io;
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::process::{Child, Command};
+use std::time::{Duration, Instant};
 use trellis_words::Language;
 use tsuta_shell::desktop;
+use tsuta_shell::windows::SettingsVisit;
 use windows::Win32::Foundation::*;
-use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, OpenEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
+};
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HRESULT, HSTRING, Owned, PCWSTR, w};
@@ -17,6 +22,30 @@ use windows::core::{HRESULT, HSTRING, Owned, PCWSTR, w};
 const VISIT: i32 = 101;
 const CLASSIC: i32 = 102;
 const RESUME: i32 = 103;
+
+// Only the single visit in this logon session owns this hint, from the end
+// of the old desktop until Settings is dispatched. Not a sign-in marker.
+const COLOURS: PCWSTR = w!("Local\\Tsuta-Win-SettingsVisit-Colours");
+
+fn expect_colours(name: PCWSTR, enabled: bool) -> Option<Owned<HANDLE>> {
+    if !enabled {
+        return None;
+    }
+    let event = unsafe { Owned::new(CreateEventW(None, true, false, name).ok()?) };
+    (unsafe { GetLastError() } != ERROR_ALREADY_EXISTS).then_some(event)
+}
+
+fn notifier(name: PCWSTR) -> Option<impl FnOnce() + Send + 'static> {
+    // Open now, not after the queued work. A late callback must never wake a later visit.
+    let event = unsafe { OwnedHandle::from_raw_handle(OpenEventW(EVENT_MODIFY_STATE, false, name).ok()?.0) };
+    Some(move || {
+        let _ = unsafe { SetEvent(HANDLE(event.as_raw_handle())) };
+    })
+}
+
+pub(crate) fn colours_ready() -> Option<impl FnOnce() + Send + 'static> {
+    notifier(COLOURS)
+}
 
 // Only fixed system applets, never a name, argument or path from the URI.
 fn classic(page: &str) -> Option<(&'static str, &'static str)> {
@@ -40,12 +69,71 @@ struct Visit<'a> {
     owner: HWND,
     returning: bool,
     bar: Option<&'a Child>,
+    settings: Option<SettingsVisit>,
+    gone_since: Cell<Option<Instant>>,
+    automatic: Cell<bool>,
+}
+
+// A redraw or a change of frame can hide the window for a moment.
+fn gone_for(since: &Cell<Option<Instant>>, gone: bool, now: Instant, grace: Duration) -> bool {
+    if !gone {
+        since.set(None);
+        return false;
+    }
+    if let Some(start) = since.get() {
+        return now.duration_since(start) >= grace;
+    }
+    since.set(Some(now));
+    false
 }
 
 impl Visit<'_> {
     fn current(&self) -> bool {
         (unsafe { GetShellWindow() == self.owner })
             && self.bar.is_none_or(|bar| unsafe { WaitForSingleObject(HANDLE(bar.as_raw_handle()), 0) == WAIT_TIMEOUT })
+    }
+
+    fn can_return(&self) -> bool {
+        self.current() && desktop::explorer_owns_desktop()
+    }
+
+    fn tick(&self, window: HWND) {
+        if !self.current() {
+            // A sign-out, explicit quit or update must not leave this dialog behind.
+            let _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+            return;
+        }
+        let Some(settings) = &self.settings else { return };
+        if !self.automatic.get()
+            && gone_for(&self.gone_since, settings.disappeared(), Instant::now(), Duration::from_secs(1))
+            && settings.clear()
+        {
+            let posted = unsafe { PostMessageW(Some(window), TDM_CLICK_BUTTON.0 as u32, WPARAM(RESUME as usize), LPARAM(0)) };
+            self.automatic.set(posted.is_ok());
+        }
+    }
+
+    fn finish(&self) -> bool {
+        let Some(settings) = &self.settings else { return true };
+        // Only the user's explicit Return may ask a window to close.
+        if self.automatic.get() || !settings.tracked() {
+            return settings.clear();
+        }
+        if !self.can_return() {
+            return false;
+        }
+        if !settings.disappeared() && !settings.request_close() {
+            return settings.clear();
+        }
+        self.gone_since.set(None);
+        let started = Instant::now();
+        while self.current() && started.elapsed() < Duration::from_secs(4) {
+            if gone_for(&self.gone_since, settings.disappeared(), Instant::now(), Duration::from_millis(240)) {
+                return settings.clear();
+            }
+            std::thread::sleep(Duration::from_millis(80));
+        }
+        false
     }
 }
 
@@ -56,9 +144,8 @@ unsafe extern "system" fn lifetime(window: HWND, message: u32, _: WPARAM, _: LPA
         let stage = if visit.returning { RESUME } else { VISIT };
         let _ = unsafe { SetPropW(window, w!("Tsuta.Win.SettingsStage"), Some(HANDLE(stage as usize as _))) };
     }
-    if message == TDN_TIMER.0 as u32 && !visit.current() {
-        // A sign-out, explicit quit or update must not leave this dialog behind.
-        let _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    if message == TDN_TIMER.0 as u32 {
+        visit.tick(window);
     }
     S_OK
 }
@@ -97,10 +184,10 @@ fn choose(visit: &Visit, title: &str, text: &str, choices: &[(i32, &str)]) -> io
 
 fn visit(uri: &str) -> io::Result<()> {
     let home = settings::home();
-    if let Ok(bytes) = std::fs::read(home.join(settings::SETTINGS))
-        && let Ok(saved) = serde_json::from_slice::<settings::Settings>(&bytes)
-        && let Some(language) = saved.language.as_deref().and_then(Language::from_code)
-    {
+    let saved = std::fs::read(home.join(settings::SETTINGS))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<settings::Settings>(&bytes).ok());
+    if let Some(language) = saved.as_ref().and_then(|s| s.language.as_deref()).and_then(Language::from_code) {
         language.select();
     }
     let page = uri["ms-settings:".len()..].split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase();
@@ -110,10 +197,17 @@ fn visit(uri: &str) -> io::Result<()> {
         choices.insert(0, (CLASSIC, name));
     }
     let notice = either(
-        "Windows 설정을 쓰려면 탐색기 바탕 화면으로 바꿔야 해요. 설정을 마치면 이 창에서 Tsuta Win으로 돌아올 수 있어요.",
-        "Windows Settings needs the Explorer desktop. When you’re done, use this window to return to Tsuta Win.",
+        "Windows 설정을 쓰는 동안 탐색기 바탕 화면으로 바꿔요. 새로 열린 설정 창을 닫으면 Tsuta Win으로 돌아와요.",
+        "Windows Settings needs the Explorer desktop. Close the new Settings window to return to Tsuta Win.",
     );
-    let desktop_now = Visit { owner: unsafe { GetShellWindow() }, returning: false, bar: None };
+    let desktop_now = Visit {
+        owner: unsafe { GetShellWindow() },
+        returning: false,
+        bar: None,
+        settings: None,
+        gone_since: Cell::default(),
+        automatic: Cell::default(),
+    };
     match choose(&desktop_now, title, notice, &choices)? {
         CLASSIC => {
             let control = crate::session::tool_path("control.exe").ok_or(io::ErrorKind::NotFound)?;
@@ -131,23 +225,50 @@ fn visit(uri: &str) -> io::Result<()> {
     }
     // Use the same path as --leave-shell, without changing the sign-in choice.
     // Even if the companion bar couldn't start, keep the return button.
+    let ready = expect_colours(COLOURS, saved.is_some_and(|s| s.windows_colours));
     let bar = desktop::start_bar().ok();
-    let explorer = Visit { owner: unsafe { GetShellWindow() }, returning: true, bar: bar.as_ref() };
-    let opened = tsuta_takeover::settings::launch(uri).is_ok();
-    let text = if opened {
-        either(
-            "설정을 마친 뒤 돌아오세요. 이 창만 닫으면 이번 로그인 동안 탐색기를 계속 써요.",
-            "Return when you’re done with Settings. Close this window to keep using Explorer for this session.",
-        )
-    } else {
-        either(
-            "설정을 열지 못했어요. 탐색기에서 Win+I로 다시 시도할 수 있어요.",
-            "Settings didn’t open. You can try Win+I on the Explorer desktop.",
-        )
+    let mut explorer = Visit { owner: unsafe { GetShellWindow() }, returning: true, bar: bar.as_ref(), ..desktop_now };
+    if let (Some(ready), Some(child)) = (ready, &bar)
+        && explorer.current()
+    {
+        // The helper has no UI open. Never hold up the bar or require it to succeed.
+        let _ = unsafe { WaitForMultipleObjects(&[*ready, HANDLE(child.as_raw_handle())], false, 250) };
+    }
+    if !explorer.can_return() {
+        return Ok(());
+    }
+    explorer.settings = SettingsVisit::open(uri, || explorer.current()).ok();
+    let mut text = match &explorer.settings {
+        Some(settings) if settings.tracked() => either(
+            "Windows 설정을 닫으면 Tsuta Win으로 돌아가요. 이 안내 창만 닫으면 이번 로그인 동안 탐색기를 계속 써요.",
+            "Closing Settings returns you to Tsuta Win. Close just this dialog to keep Explorer for this session.",
+        ),
+        Some(_) => either(
+            "이미 열려 있거나 새 창인지 확인할 수 없는 설정은 직접 닫고 돌아오세요. 이 안내 창만 닫으면 탐색기를 계속 써요.",
+            "Settings may already have been open. Close it yourself before returning. Close this dialog to keep Explorer.",
+        ),
+        None => either(
+            "설정을 열지 못했어요. 이 창을 닫으면 탐색기를 계속 써요.",
+            "Settings didn’t open. Close this dialog to keep Explorer.",
+        ),
     };
-    let resume = [(RESUME, either("Tsuta Win 바탕 화면으로 돌아가기", "Return to the Tsuta Win desktop"))];
-    if choose(&explorer, title, text, &resume)? == RESUME && desktop::explorer_owns_desktop() {
-        Command::new(std::env::current_exe()?).arg("--shell-live").spawn()?;
+    let label = if explorer.settings.as_ref().is_some_and(SettingsVisit::tracked) {
+        either("설정을 닫고 Tsuta Win으로 돌아가기", "Close Settings and return to Tsuta Win")
+    } else {
+        either("Tsuta Win 바탕 화면으로 돌아가기", "Return to the Tsuta Win desktop")
+    };
+    while explorer.can_return() && choose(&explorer, title, text, &[(RESUME, label)])? == RESUME {
+        if explorer.finish() {
+            if explorer.can_return() {
+                Command::new(std::env::current_exe()?).arg("--shell-live").spawn()?;
+            }
+            break;
+        }
+        explorer.automatic.set(false);
+        text = either(
+            "Windows 설정이 아직 열려 있어요. 설정을 마치고 창을 닫은 뒤 다시 시도해 주세요. 이 안내 창만 닫으면 탐색기를 계속 써요.",
+            "Settings is still open. Finish your changes, close Settings and try again. Close this dialog to keep Explorer.",
+        );
     }
     Ok(())
 }
@@ -177,6 +298,39 @@ pub fn open(uri: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_themed_visit_can_wait_for_its_own_colour_work() {
+        let storage = HSTRING::from(format!(r"Local\Tsuta-Win-Test-Colours-{}", std::process::id()));
+        let name = PCWSTR(storage.as_ptr());
+        assert!(notifier(name).is_none());
+        assert!(expect_colours(name, false).is_none());
+        assert!(notifier(name).is_none());
+        let event = expect_colours(name, true).unwrap();
+        assert!(expect_colours(name, true).is_none());
+        let done = notifier(name).unwrap();
+        assert_eq!(unsafe { WaitForSingleObject(*event, 0) }, WAIT_TIMEOUT);
+        done();
+        assert_eq!(unsafe { WaitForSingleObject(*event, 0) }, WAIT_OBJECT_0);
+        let late = notifier(name).unwrap();
+        drop(event);
+        // A timed-out callback keeps its own event, not a second visit's.
+        assert!(expect_colours(name, true).is_none());
+        late();
+        assert!(notifier(name).is_none());
+    }
+
+    #[test]
+    fn a_briefly_hidden_window_does_not_return_the_desktop() {
+        let since = Cell::default();
+        let start = Instant::now();
+        let check = |ms, gone| gone_for(&since, gone, start + Duration::from_millis(ms), Duration::from_secs(1));
+        assert!(!check(0, true));
+        assert!(!check(800, false));
+        assert!(!check(1200, true));
+        assert!(!check(2100, true));
+        assert!(check(2200, true));
+    }
 
     #[test]
     fn a_return_is_local_to_one_home_and_ends_with_its_last_caller() {

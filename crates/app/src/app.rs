@@ -107,6 +107,8 @@ pub enum Command {
     Back,
     Forward,
     Parent,
+    Computer,
+    Tiles,
     OneView,
     SplitView,
     Settings,
@@ -161,6 +163,13 @@ pub enum Target {
         pane: usize,
         forward: bool,
     },
+    Parent(usize),
+    Volume {
+        pane: usize,
+        letter: char,
+    },
+    ComputerPath(usize),
+    VolumeThumb(usize),
     Crumb {
         pane: usize,
         column: usize,
@@ -971,6 +980,10 @@ impl App {
         for tab in saved.iter().filter(|_| last) {
             let mut open = Tab { split: tab.split, ..Tab::default() };
             for (pane, place) in [(0, Some(&tab.upper)), (1, tab.lower.as_ref())] {
+                if place.is_some_and(|place| place.computer) {
+                    open.panes[pane].show_computer(&self.engine.files, None);
+                    continue;
+                }
                 if let Some(place) =
                     place.filter(|place| !place.folder.is_empty() && !trellis_files::is_wsl(Path::new(&place.folder)))
                 {
@@ -980,11 +993,11 @@ impl App {
                     open.panes[pane].at_end = true;
                 }
             }
-            if open.panes[0].columns.is_empty() && !open.panes[1].columns.is_empty() {
+            if !open.panes[0].is_open() && open.panes[1].is_open() {
                 open.panes.swap(0, 1);
             }
-            if !open.panes[0].columns.is_empty() {
-                open.split &= !open.panes[1].columns.is_empty();
+            if open.panes[0].is_open() {
+                open.split &= open.panes[1].is_open();
                 self.tabs.push(open);
             }
         }
@@ -1058,7 +1071,11 @@ impl App {
     /// Keeps what the next start needs.
     pub fn keep(&mut self) {
         let place = |pane: &Pane| {
+            if pane.computer.is_some() {
+                return Some(OpenPane { computer: true, ..OpenPane::default() });
+            }
             Some(OpenPane {
+                computer: false,
                 root: pane.root()?.to_str()?.to_owned(),
                 folder: pane.folder()?.to_str()?.to_owned(),
                 from_drive: pane.from_drive,

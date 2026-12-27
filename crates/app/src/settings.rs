@@ -83,6 +83,7 @@ impl Placement {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OpenPane {
+    pub computer: bool,
     pub root: String,
     pub folder: String,
     pub from_drive: bool,
@@ -106,6 +107,8 @@ pub struct Settings {
     pub glass: f32,
     pub show_hidden: bool,
     pub compact: bool,
+    /// Show the current folder as tiles instead of the chain of columns.
+    pub tiles: bool,
     /// Date and size beside the names of the last column.
     pub details: bool,
     pub preview: bool,
@@ -133,6 +136,7 @@ impl Default for Settings {
             glass: 0.5,
             show_hidden: false,
             compact: false,
+            tiles: false,
             details: false,
             preview: true,
             preview_width: 300.0,

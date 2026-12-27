@@ -2645,7 +2645,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "trellis-actions"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "trellis-words",
  "tsuta-takeover",
@@ -2655,7 +2655,7 @@ dependencies = [
 
 [[package]]
 name = "trellis-documents"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "base64 0.22.1",
  "calamine",
@@ -2679,7 +2679,7 @@ dependencies = [
 
 [[package]]
 name = "trellis-files"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "bincode",
  "encoding_rs",
@@ -2693,14 +2693,14 @@ dependencies = [
 
 [[package]]
 name = "trellis-words"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "tsuta-agenda"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -2710,7 +2710,7 @@ dependencies = [
 
 [[package]]
 name = "tsuta-audio"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "opus-pure",
  "symphonia",
@@ -2719,7 +2719,7 @@ dependencies = [
 
 [[package]]
 name = "tsuta-index"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "trellis-words",
  "windows",
@@ -2727,7 +2727,7 @@ dependencies = [
 
 [[package]]
 name = "tsuta-shell"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -2739,7 +2739,7 @@ dependencies = [
 
 [[package]]
 name = "tsuta-takeover"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -2748,7 +2748,7 @@ dependencies = [
 
 [[package]]
 name = "tsuta-tools"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "chrono",
  "encoding_rs",
@@ -2772,7 +2772,7 @@ dependencies = [
 
 [[package]]
 name = "tsuta-trellis"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -2791,7 +2791,7 @@ dependencies = [
 
 [[package]]
 name = "tsuta-ui"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -2804,7 +2804,7 @@ dependencies = [
 
 [[package]]
 name = "tsuta-win"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "serde",
  "serde_json",

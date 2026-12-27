@@ -4,7 +4,7 @@ use crate::app::*;
 use crate::commands::{column_context, found_context};
 use crate::format;
 use crate::geometry::{Glide, Point, Rect};
-use crate::model::{Pane, Selection, is_within, same_path};
+use crate::model::{Computer, Pane, Selection, is_within, same_path};
 use crate::settings::{Group, RECYCLE_BIN};
 use crate::text_field::Step;
 use std::collections::HashMap;
@@ -103,7 +103,7 @@ impl App {
                     .columns
                     .get(column)
                     .and_then(|c| c.entry(row))
-                    .is_some_and(|e| e.folder && e.online_only)
+                    .is_some_and(|e| e.folder && (e.online_only || self.settings.tiles))
             {
                 self.open_row(pane, column, row);
             }
@@ -129,6 +129,12 @@ impl App {
             Target::Found(row) => self.press_found(row, button, mods, clicks),
             Target::Space { pane, column } if button == Button::Left => self.press_space(pane, column, mods),
             Target::PaneSpace(pane) if button == Button::Left => {
+                if let Some(computer) = &mut self.tab_mut().panes[pane].computer {
+                    computer.letter = None;
+                    self.tab_mut().active = pane;
+                    self.choice_changed(false);
+                    return;
+                }
                 let last = self.tab().panes[pane].columns.len().saturating_sub(1);
                 self.press_space(pane, last, mods);
             }
@@ -151,6 +157,11 @@ impl App {
             Target::ColumnThumb { pane, column } => {
                 if let Some(pressed) = self.tab().panes[pane].columns.get(column) {
                     self.grab(Grab::Thumb { scroll: pressed.scroll.to });
+                }
+            }
+            Target::VolumeThumb(pane) => {
+                if let Some(computer) = &self.tab().panes[pane].computer {
+                    self.grab(Grab::Thumb { scroll: computer.scroll.to });
                 }
             }
             Target::FoundThumb => {
@@ -221,9 +232,10 @@ impl App {
             (Button::Left, target) => self.click(target),
             (Button::Right, target) => self.right_click(target, point),
             (Button::Middle, Target::Tab(tab)) => self.close_tab(tab),
-            (Button::Middle, Target::Favorite(_) | Target::Drive(_) | Target::Place(_) | Target::Crumb { .. })
-                if self.choosing.is_none() =>
-            {
+            (
+                Button::Middle,
+                Target::Favorite(_) | Target::Drive(_) | Target::Volume { .. } | Target::Place(_) | Target::Crumb { .. },
+            ) if self.choosing.is_none() => {
                 if let Some(folder) = self.folder_of(press.target) {
                     let root = self.root_for(&folder, self.tab().active);
                     self.add_tab(&root, &folder);
@@ -367,6 +379,15 @@ impl App {
             Target::Close => self.close(),
             Target::Command(command) => self.run(command),
             Target::History { pane, forward } => self.travel(pane, forward),
+            Target::Parent(pane) => {
+                self.tab_mut().active = pane;
+                self.go_up();
+            }
+            Target::ComputerPath(pane) => {
+                self.tab_mut().active = pane;
+                self.run(Command::EditPath);
+            }
+            Target::Volume { pane, letter } => self.open_volume(pane, letter),
             Target::Crumb { pane, column } => {
                 self.close_find_in(pane);
                 let shown = &mut self.tab_mut().panes[pane];
@@ -516,8 +537,15 @@ impl App {
                     self.show_menu(point, entries, Some(context));
                 }
             }
-            Target::Drive(_) | Target::Place(_) | Target::Crumb { .. } => {
+            Target::Drive(_) | Target::Volume { .. } | Target::Place(_) | Target::Crumb { .. } => {
                 if let Some(folder) = self.folder_of(target) {
+                    if let Target::Volume { pane, letter } = target {
+                        self.tab_mut().active = pane;
+                        if let Some(computer) = &mut self.pane_mut().computer {
+                            computer.letter = Some(letter);
+                        }
+                        self.choice_changed(false);
+                    }
                     self.open_place_menu(point, &folder);
                 }
             }
@@ -540,6 +568,9 @@ impl App {
                 (path != RECYCLE_BIN).then(|| PathBuf::from(path))
             }
             Target::Drive(index) => Some(self.drives.get(index)?.root.clone()),
+            Target::Volume { letter, .. } => {
+                self.drives.iter().find(|drive| drive.letter == letter).map(|drive| drive.root.clone())
+            }
             Target::Place(place) => self.integrations.folder(place),
             Target::Crumb { pane, column } => Some(self.tab().panes[pane].columns.get(column)?.path.clone()),
             _ => None,
@@ -591,6 +622,13 @@ impl App {
                     let subject = &mut self.subject;
                     subject.read = None;
                     subject.scroll = Glide::still(moved(subject.area, subject.content).clamp(0.0, subject.limits.1));
+                } else if let Target::VolumeThumb(pane) = press.target {
+                    let area = self.tab().panes[pane].area;
+                    let content = Computer::content(area.w, self.drives.len());
+                    if let Some(computer) = &mut self.tab_mut().panes[pane].computer {
+                        let most = (content - f64::from(area.h)).max(0.);
+                        computer.scroll = Glide::still(moved(area, content).clamp(0., most));
+                    }
                 } else if let Target::ColumnThumb { pane, column } = press.target
                     && let Some(shown) = self.tab_mut().panes[pane].columns.get_mut(column)
                 {
@@ -726,11 +764,18 @@ impl App {
             return;
         }
         let split = self.tab().split;
+        let drives = self.drives.len();
+        let tiles = self.settings.tiles;
         for (index, pane) in self.tab_mut().panes.iter_mut().enumerate() {
             if index == 1 && !split || !pane.area.contains(point) {
                 continue;
             }
-            if across != 0.0 {
+            if let Some(computer) = &mut pane.computer {
+                let content = Computer::content(pane.area.w, drives);
+                shift(&mut computer.scroll, (content - f64::from(pane.area.h)).max(0.));
+                continue;
+            }
+            if across != 0.0 && !tiles {
                 let most = f64::from((pane.content_width() - pane.area.w).max(0.0));
                 pane.scroll.to = (pane.scroll.to + f64::from(across * 90.0)).clamp(0.0, most);
                 pane.at_end = pane.scroll.to >= most;
@@ -1056,6 +1101,7 @@ impl App {
             (VK_UP, false, false, true) => Command::Parent,
             (VK_1, true, false, false) => Command::OneView,
             (VK_2, true, false, false) => Command::SplitView,
+            (VK_3, true, false, false) => Command::Tiles,
             (VK_H, true, false, false) => Command::ShowHidden,
             (VK_G, true, false, false) => {
                 Command::Group(if self.settings.group == Group::Extension { Group::None } else { Group::Extension })
@@ -1100,6 +1146,9 @@ impl App {
         if mods.alt {
             return false;
         }
+        if self.pane().computer.is_some() {
+            return self.volume_key(key);
+        }
         let searching = self.found().is_some();
         let (area, row, count) = match self.found() {
             Some(find) => (find.area, find.row, find.found.len()),
@@ -1109,9 +1158,23 @@ impl App {
                 (area, self.row_height(), count)
             }
         };
-        let page = ((area.h / row) as isize - 1).max(1);
+        let grid = self.pane().column().and_then(|column| column.tiles.as_ref()).filter(|_| !searching);
+        let page = grid.map_or_else(
+            || ((area.h / row) as isize - 1).max(1),
+            |tiles| ((area.h / tiles.height) as isize - 1).max(1) * tiles.across as isize,
+        );
         let all = count as isize;
         match key {
+            VK_LEFT | VK_RIGHT if grid.is_some() => self.move_lead(if key == VK_LEFT { -1 } else { 1 }, mods.shift, repeat),
+            VK_UP | VK_DOWN if grid.is_some() => {
+                let down = key == VK_DOWN;
+                let by = self.pane().column().and_then(|column| {
+                    let lead = column.selection.lead?;
+                    let next = grid?.vertical(lead, down).unwrap_or(lead);
+                    Some(column.lines.place_of(next) as isize - column.lines.place_of(lead) as isize)
+                });
+                self.move_lead(by.unwrap_or(if down { 1 } else { -1 }), mods.shift, repeat);
+            }
             VK_UP => self.move_lead(-1, mods.shift, repeat),
             VK_DOWN => self.move_lead(1, mods.shift, repeat),
             VK_PRIOR => self.move_lead(-page, mods.shift, repeat),
@@ -1139,12 +1202,49 @@ impl App {
             }
             VK_LEFT if !searching => {
                 if self.pane().focus > 0 {
-                    self.go_up();
+                    self.choose_open_folder(self.tab().active, self.pane().focus - 1);
                 }
             }
             VK_BACK if searching => self.close_find(),
             VK_BACK => self.go_up(),
             _ => return false,
+        }
+        true
+    }
+
+    fn volume_key(&mut self, key: VIRTUAL_KEY) -> bool {
+        let area = self.pane().area;
+        let across = Computer::across(area.w);
+        let count = self.drives.len();
+        let Some(last) = count.checked_sub(1) else { return false };
+        let letter = self.pane().computer.as_ref().and_then(|computer| computer.letter);
+        let current = self.drives.iter().position(|drive| Some(drive.letter) == letter);
+        let page = across * ((area.h / Computer::HEIGHT) as usize).max(1);
+        let next = match key {
+            VK_HOME => 0,
+            VK_END => last,
+            VK_LEFT => current.map_or(last, |i| i.saturating_sub(1)),
+            VK_RIGHT => current.map_or(0, |i| (i + 1).min(last)),
+            VK_UP => current.map_or(last, |i| if i < across { i } else { i - across }),
+            VK_DOWN => current.map_or(0, |i| if i / across == last / across { i } else { (i + across).min(last) }),
+            VK_PRIOR => current.map_or(0, |i| i.saturating_sub(page)),
+            VK_NEXT => current.map_or(last, |i| (i + page).min(last)),
+            VK_APPS if self.choosing.is_none() => {
+                if let Some(index) = current {
+                    let root = self.drives[index].root.clone();
+                    let target = Target::Volume { pane: self.tab().active, letter: self.drives[index].letter };
+                    let at = self.areas.iter().find(|(_, t)| *t == target).map_or(area.center(), |(area, _)| area.center());
+                    self.open_place_menu(at, &root);
+                }
+                return true;
+            }
+            _ => return false,
+        };
+        let letter = self.drives[next].letter;
+        if let Some(computer) = &mut self.pane_mut().computer {
+            computer.letter = Some(letter);
+            let top = (next / across) as f64 * f64::from(Computer::HEIGHT);
+            computer.scroll.to = computer.scroll.to.min(top).max(top + f64::from(Computer::HEIGHT - area.h)).max(0.);
         }
         true
     }
@@ -1155,6 +1255,9 @@ impl App {
             Some(find) => (find.area, find.row, find.scroll.at, find.selection.lead?),
             None => {
                 let column = self.pane().column()?;
+                if let Some(tiles) = &column.tiles {
+                    return tiles.rect(column.selection.lead?, column.area, column.scroll.at);
+                }
                 (column.area, self.row_height(), column.scroll.at, column.lines.of_row(column.selection.lead?)?)
             }
         };
@@ -1219,7 +1322,7 @@ impl App {
             .get(column)
             .and_then(|column| self.drive_of(&column.path))
             .is_none_or(|drive| !matches!(drive.kind, DriveKind::System | DriveKind::Fixed | DriveKind::Linked));
-        if repeat && slow {
+        if repeat && slow && !self.settings.tiles {
             self.follow_due = Some((self.now + Duration::from_millis(90), pane, column));
             self.choice_changed(true);
         } else {
