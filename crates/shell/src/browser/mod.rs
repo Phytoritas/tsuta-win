@@ -39,7 +39,7 @@ pub(crate) struct Dialogs {
     pub program: PathBuf,
     _watch: Watch,
     _early: Watch,
-    open: HashMap<WindowId, Visit>,
+    open: HashMap<WindowId, (Visit, thread::Thread)>,
     registered: Arc<OnceLock<Browsers>>,
 }
 
@@ -100,8 +100,15 @@ impl Dialogs {
         if event == EVENT_OBJECT_CREATE && !dialog::starting_in_front(id) {
             return;
         }
-        self.open.retain(|window, visit| visit.still_here(*window));
-        if self.open.contains_key(&id) || self.open.len() >= 8 {
+        self.open
+            .retain(|window, (visit, _)| visit.still_here(*window));
+        if let Some((_, worker)) = self.open.get(&id) {
+            // Save As can acquire focus just before its first frame. Wake the
+            // existing observer instead of waiting out its polling interval.
+            worker.unpark();
+            return;
+        }
+        if self.open.len() >= 8 {
             return;
         }
         let Some(visit) = Visit::new(id) else { return };
@@ -112,14 +119,13 @@ impl Dialogs {
         // No process queries, registry enumeration or interprocess messages
         // on the shortcut thread. Remember even a dismissal until the dialog
         // closes: returning from Trellis must not start another picker.
-        if thread::Builder::new()
+        if let Ok(worker) = thread::Builder::new()
             .name("browser file choice".into())
             .spawn(move || {
                 let _ = offer(id, pid, &program, &key, &registered);
             })
-            .is_ok()
         {
-            self.open.insert(id, visit);
+            self.open.insert(id, (visit, worker.thread().clone()));
         }
     }
 }
@@ -228,22 +234,22 @@ fn offer(
         // only a matching file dialog, before any synchronous text reads.
         if cover.is_none() && Dialog::preparing(id, pid) {
             cover = Clip::new(id);
+            if cover.is_none() && dialog::candidate(id) {
+                return None;
+            }
         }
         if cover.as_ref().is_some_and(|clip| !clip.ensure()) {
             return None;
         }
-        if let Some(dialog) = Dialog::read(id)
+        if cover.is_some()
+            && let Some(dialog) = Dialog::read(id)
             && dialog.process == pid
             && dialog.present()
             && process.started()? == born
         {
-            // A hidden sibling may make the early layout ambiguous.
-            if cover.is_none() {
-                cover = Some(Clip::new(id)?);
-            }
             break dialog;
         }
-        thread::sleep(Duration::from_millis(match began.elapsed().as_millis() {
+        thread::park_timeout(Duration::from_millis(match began.elapsed().as_millis() {
             0..=250 => 4,
             251..=600 => 12,
             _ => 45,
