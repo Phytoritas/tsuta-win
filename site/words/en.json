@@ -62,7 +62,7 @@
       "clip": "tiles",
       "still": [2304, 1600],
       "title": "Tiles for photos, This PC for drives",
-      "text": "Choose the grid by the path or press [[Ctrl+3]] to switch between tiles and columns. Use the up arrow or [[Alt+↑]] to open the parent folder. Go up once more from a drive root to open This PC.",
+      "text": "Choose the grid by the path or press [[Ctrl+3]] to switch between tiles and columns. Use the up arrow or [[Alt+Up]] to open the parent folder. Go up once more from a drive root to open This PC.",
       "note": "You can also choose This PC under Locations to check free space and open a drive.",
       "alt": "Orchard folders and photos in tiles above This PC, with a storage bar and free space for each drive."
     },
