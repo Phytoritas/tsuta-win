@@ -170,8 +170,10 @@ fn three_4k_monitors() {
                 let actual = &full[row..][..area.width() as usize * 4];
                 assert!(
                     actual
-                        .chunks_exact(4)
-                        .zip(expected.chunks_exact(3))
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(expected.as_chunks::<3>().0)
                         .all(|(a, b)| &a[..3] == b)
                 );
             }
@@ -186,7 +188,7 @@ fn three_4k_monitors() {
         assert!(full == bytes());
         let mut small = vec![];
         for row in full.chunks_exact_mut(w as usize * 4).step_by(8) {
-            for pixel in row.chunks_exact_mut(4).step_by(8) {
+            for pixel in row.as_chunks_mut::<4>().0.iter_mut().step_by(8) {
                 pixel[3] = 255;
                 small.extend_from_slice(pixel);
             }
