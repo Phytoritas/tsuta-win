@@ -1,5 +1,6 @@
 //! Arm the watchdog before asking the old desktop to leave. An exit code alone
 //! cannot distinguish a sign-out from Task Manager ending a shell process.
+use super::probe::{self, note};
 use crate::windows::Process;
 use std::io;
 use std::path::Path;
@@ -105,6 +106,8 @@ pub(super) fn parent(pid: u32) -> io::Result<Process> {
 }
 
 pub fn watch(pid: u32, home: &Path) -> io::Result<()> {
+    probe::start();
+    note(format_args!("watching {pid}"));
     let myself = std::env::current_exe()?;
     let parent = parent(pid)?;
     let clean = open(pid, "clean")?;
@@ -114,6 +117,10 @@ pub fn watch(pid: u32, home: &Path) -> io::Result<()> {
         SetEvent(*ready)?;
         if WaitForSingleObject(parent.0, INFINITE) != WAIT_OBJECT_0 {
             return Err(io::Error::last_os_error());
+        }
+        let mut code = 0;
+        if GetExitCodeProcess(parent.0, &mut code).is_ok() {
+            note(format_args!("shell {pid} exited 0x{code:08X}"));
         }
     }
     let mut first = None;
@@ -129,18 +136,36 @@ pub fn watch(pid: u32, home: &Path) -> io::Result<()> {
         }
         // A user who started a different shell in the meantime keeps it.
         if !unsafe { GetShellWindow() }.is_invalid() {
+            note("another desktop is already present");
             return Ok(());
         }
         // If a stalled extension or taskbar delayed a requested exit, try
         // Explorer now that all windows of the old process are gone.
-        if unsafe { WaitForSingleObject(*leaving, 0) == WAIT_OBJECT_0 }
-            || fallback(&mut first, Instant::now())
-            || Command::new(&myself)
-                .arg("--shell-recover")
-                .arg(pid.to_string())
-                .status()
-                .is_err()
-        {
+        let returning = unsafe { WaitForSingleObject(*leaving, 0) == WAIT_OBJECT_0 };
+        if returning || fallback(&mut first, Instant::now()) {
+            note(format_args!("restoring Explorer, requested={returning}"));
+            if super::restore().is_ok() {
+                return Ok(());
+            }
+            // Never leave a blank desktop when Explorer itself failed to
+            // initialise. Keep the user on a basic shell until another exit.
+            if !unsafe { GetShellWindow() }.is_invalid() {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            note("Explorer incomplete, attempting a basic desktop");
+            unsafe { ResetEvent(*leaving)? };
+        }
+        let Ok(mut child) = Command::new(&myself)
+            .arg("--shell-recover")
+            .arg(pid.to_string())
+            .spawn()
+        else {
+            return super::restore();
+        };
+        note(format_args!("started recovered shell {}", child.id()));
+        let status = child.wait()?;
+        note(format_args!("recovered shell exited {:?}", status.code()));
+        if status.code() == Some(3) && first.is_some() {
             return super::restore();
         }
     }

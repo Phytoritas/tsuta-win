@@ -75,12 +75,15 @@ fn main() -> ExitCode {
         }
         return ended(done);
     }
-    if has("--quit") {
+    if has("--quit") && !desktop::running() {
         return ended(Only::end_the_other(&home));
     }
-    if given == ["--leave-shell"] {
-        if desktop::running() && !Only::end_the_other(&home) || desktop::restore().is_err() {
+    if given == ["--leave-shell"] || has("--quit") {
+        if desktop::return_to_explorer(|| Only::end_the_other(&home)).is_err() {
             return ExitCode::from(1);
+        }
+        if has("--quit") {
+            return ExitCode::SUCCESS;
         }
         return ended(match Only::claim(&home) {
             Ok(Some(only)) => {
@@ -165,6 +168,9 @@ fn main() -> ExitCode {
                 return ExitCode::from(3);
             }
             host.run(Some(only.quit));
+            if let Some(session) = &mut session {
+                session.stop_services();
+            }
             drop(host);
             ended(session.is_none_or(|session| session.leave().is_ok()))
         }

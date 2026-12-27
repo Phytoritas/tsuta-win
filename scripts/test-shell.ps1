@@ -278,11 +278,28 @@ public static class ShellProbe {
     }
 }
 '@
+$script:activeProbe = $null
+function Assert-ShellOwner {
+    $probe = $script:activeProbe
+    if (!$probe) { return }
+    if ($probe.lost) { throw $probe.lost }
+    $shell = [ShellProbe]::Shell()
+    $tray = [ShellProbe]::Tray()
+    if ($probe.process.Id -eq $shell -and $shell -eq $tray -and !$probe.process.HasExited) { return }
+    $probe.lost = "Lost PID $($probe.process.Id) during $($probe.stage), now shell=$shell tray=$tray."
+    $probe.data.lost = $probe.lost
+    $probe.data.lostAt = [DateTime]::UtcNow.ToString('o')
+    Write-Warning $probe.lost
+    throw $probe.lost
+}
 function Wait-Probe([scriptblock]$Ready, [int]$Seconds=20) {
     $until = [DateTime]::UtcNow.AddSeconds($Seconds)
     do {
         [System.Windows.Forms.Application]::DoEvents()
-        if (& $Ready) { return $true }
+        Assert-ShellOwner
+        $done = & $Ready
+        Assert-ShellOwner
+        if ($done) { return $true }
         Start-Sleep -Milliseconds 100
     } until ([DateTime]::UtcNow -gt $until)
     return $false
@@ -295,8 +312,18 @@ function Add-Failure([string]$Label, [string]$Detail) {
     Write-Warning "$Label - $Detail"
 }
 function Invoke-Check([string]$Label, [scriptblock]$Check) {
-    try { & $Check }
-    catch { Add-Failure $Label "$($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))" }
+    $scope = $script:activeProbe
+    if ($scope) { $outer = $scope.stage; $scope.stage = $Label }
+    try {
+        Assert-ShellOwner
+        & $Check
+        Assert-ShellOwner
+    } catch {
+        if ($scope.lost) { throw }
+        Add-Failure $Label "$($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))"
+    } finally {
+        if ($scope) { $scope.stage = $outer }
+    }
 }
 function Receive-Probe($Work) {
     if (!(Wait-Probe { $Work.IsCompleted } 15)) { throw 'Shell API timed out.' }
@@ -305,7 +332,7 @@ function Receive-Probe($Work) {
 function Show-Probe([string]$Stage, [switch]$List) {
     Invoke-Check "$Stage diagnostics" {
         $values = [ordered]@{}
-        foreach ($name in 'Builder','Controller','Immersive','Taskman','Provider','Hooks','SettingsKey','SettingsActivation',
+        foreach ($name in 'Basic','Builder','Controller','Start','Immersive','Taskman','Provider','Hooks','SettingsKey','SettingsActivation',
                           'SettingsUri','DesktopManager','DesktopAction') {
             $values[$name] = '0x{0:X8}' -f [ShellProbe]::Value($name)
         }
@@ -329,7 +356,9 @@ function Show-Probe([string]$Stage, [switch]$List) {
 function Test-Feature($Data, [string]$Feature, [scriptblock]$Measure) {
     $Data[$Feature] = $false
     Invoke-Check "$($Data.phase) $Feature" {
-        $Data[$Feature] = (& $Measure) -eq $true
+        $passed = (& $Measure) -eq $true
+        Assert-ShellOwner
+        $Data[$Feature] = $passed
         if (!$Data[$Feature]) { throw 'Expected a positive result.' }
     }
 }
@@ -366,7 +395,7 @@ function Close-TestApp($App, [string]$Kind, $Data) {
     $Data["$($Kind)Close"] = $outcome
     # Closing a packaged app may only hide or suspend it. Require process
     # exit even when the window has gone, so the next activation is cold.
-    if (!$App.WaitForExit(5000)) {
+    if (!(Wait-Probe { $App.HasExited } 5)) {
         $outcome.forced = $true
         try { $App.Kill() } catch { if (!$App.HasExited) { throw } }
     }
@@ -444,7 +473,7 @@ function Get-Toast {
     $worker = [Diagnostics.Process]::Start($start)
     try {
         $text = $worker.StandardOutput.ReadToEndAsync()
-        if (!$worker.WaitForExit(30000)) {
+        if (!(Wait-Probe { $worker.HasExited } 30)) {
             $worker.Kill()
             throw 'The toast probe timed out.'
         }
@@ -479,11 +508,24 @@ function Get-DesktopOrder {
     # These are the same two locations used by the bar's desktop strip.
     $root = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer'
     $key = Join-Path $root 'VirtualDesktops'
-    $ids = Get-ItemPropertyValue -LiteralPath $key -Name VirtualDesktopIDs -ErrorAction Ignore
-    $here = Get-ItemPropertyValue -LiteralPath $key -Name CurrentVirtualDesktop -ErrorAction Ignore
+    # Get-ItemPropertyValue throws even with -ErrorAction Ignore when a key
+    # exists but the value has not yet been written on this first sign-in.
+    $desktop = Get-Item -LiteralPath $key -ErrorAction Ignore
+    $ids = $null
+    $here = $null
+    if ($desktop) {
+        try {
+            $ids = $desktop.GetValue('VirtualDesktopIDs')
+            $here = $desktop.GetValue('CurrentVirtualDesktop')
+        } finally { $desktop.Dispose() }
+    }
     if (!$here) {
         $sessionKey = Join-Path $root "SessionInfo\$session\VirtualDesktops"
-        $here = Get-ItemPropertyValue -LiteralPath $sessionKey -Name CurrentVirtualDesktop -ErrorAction Ignore
+        $desktop = Get-Item -LiteralPath $sessionKey -ErrorAction Ignore
+        if ($desktop) {
+            try { $here = $desktop.GetValue('CurrentVirtualDesktop') }
+            finally { $desktop.Dispose() }
+        }
     }
     $order = @(
         for ($i=0; $i+16 -le $ids.Length; $i+=16) {
@@ -516,8 +558,10 @@ function Test-DesktopCycle($Data, $Window) {
                 return $cycle.add.current -eq $cycle.created
             } 5
             if (!$changed) { throw 'Win+Ctrl+D did not select a new desktop.' }
-            $cycle.away = Receive-Probe ([ShellProbe]::Virtual($Window.Handle))
-            $cycle.away.currentHr -eq '0x00000000' -and !$cycle.away.current -and $cycle.away.id -eq $start.current
+            Wait-Probe {
+                $cycle.away = Receive-Probe ([ShellProbe]::Virtual($Window.Handle))
+                $cycle.away.currentHr -eq '0x00000000' -and !$cycle.away.current -and $cycle.away.id -eq $start.current
+            } 3
         }
         Show-Probe "$phase new desktop"
         if (!$cycle.created) { return }
@@ -563,8 +607,10 @@ function Test-DesktopCycle($Data, $Window) {
                     if (!(Wait-Probe { (Get-DesktopOrder).current -eq $start.order[$next] } 5)) { throw 'Cannot return to original desktop.' }
                     $from = $next
                 }
-                $cycle.returned = Receive-Probe ([ShellProbe]::Virtual($Window.Handle))
-                $cycle.returned.success -and $cycle.returned.id -eq $start.current
+                Wait-Probe {
+                    $cycle.returned = Receive-Probe ([ShellProbe]::Virtual($Window.Handle))
+                    $cycle.returned.success -and $cycle.returned.id -eq $start.current
+                } 3
             }
             Show-Probe "$phase closed desktop"
         }
@@ -584,7 +630,7 @@ function Test-Input($Data) {
             [ShellProbe]::Group($first.Handle,'Tsuta.Shell.Probe.A')
             [ShellProbe]::Group($second.Handle,'Tsuta.Shell.Probe.B')
         }
-        if ($Data.phase -eq 'live') {
+        if ($Data.phase -ne 'before') {
             Test-Feature $Data 'client' { Receive-Probe ([ShellProbe]::BarClient($first.Handle)) }
             Test-Feature $Data 'trayClient' { Receive-Probe ([ShellProbe]::TrayClient($first.Handle)) }
         }
@@ -592,29 +638,33 @@ function Test-Input($Data) {
         $focused = Set-ProbeFocus $first
         $second.Show()
         Test-Feature $Data 'focus' { (Set-ProbeFocus $second) -and $entry.Focus() -and $focused }
-        Test-Feature $Data 'virtual' {
-            try {
-                $Data.firstMembership = Receive-Probe ([ShellProbe]::Virtual($second.Handle))
-                $Data.membership = $Data.firstMembership
-                if ($Data.membership.success) { return $true }
-                Wait-Probe {
-                    $Data.membership = Receive-Probe ([ShellProbe]::Virtual($second.Handle))
-                    $Data.membership.success
-                } 3
-            } finally { Show-Probe "$($Data.phase) virtual" -List }
+        if ($Data.phase -ne 'basic') {
+            Test-Feature $Data 'virtual' {
+                try {
+                    $Data.firstMembership = Receive-Probe ([ShellProbe]::Virtual($second.Handle))
+                    $Data.membership = $Data.firstMembership
+                    if ($Data.membership.success) { return $true }
+                    Wait-Probe {
+                        $Data.membership = Receive-Probe ([ShellProbe]::Virtual($second.Handle))
+                        $Data.membership.success
+                    } 3
+                } finally { Show-Probe "$($Data.phase) virtual" -List }
+            }
         }
         Test-Feature $Data 'ime' { [ShellProbe]::Ime($entry.Handle) }
         # Re-establish focus after each failure, never type into another app.
         Test-Switch $Data 'altTab' $second $first
         Test-Switch $Data 'altTabBack' $first $second
-        if ($Data.phase -eq 'live') {
+        if ($Data.phase -ne 'before') {
             Test-Feature $Data 'clipboardPanel' {
                 if (!(Set-ProbeFocus $second) -or !$entry.Focus()) { throw 'No focus on the test field.' }
                 foreach ($sample in 'first shell sample','second shell sample') {
+                    Assert-ShellOwner
                     [System.Windows.Forms.Clipboard]::SetText($sample)
                     Start-Sleep -Milliseconds 300
                     [System.Windows.Forms.Application]::DoEvents()
                 }
+                Assert-ShellOwner
                 [ShellProbe]::Chord(0x5b,0x56)
                 Wait-Probe {
                     [ShellProbe]::Front() -eq $Data.shell -and [ShellProbe]::GetForegroundWindow() -ne [ShellProbe]::GetShellWindow()
@@ -629,7 +679,9 @@ function Test-Input($Data) {
                 [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
             }
         }
-        Invoke-Check "$($Data.phase) desktop cycle" { Test-DesktopCycle $Data $second }
+        if ($Data.phase -ne 'basic') {
+            Invoke-Check "$($Data.phase) desktop cycle" { Test-DesktopCycle $Data $second }
+        }
     } finally {
         foreach ($form in $first,$second) {
             if ($form.IsHandleCreated) {
@@ -650,7 +702,12 @@ function Test-Session($Data) {
     Invoke-Check "$phase appbar" {
         $Data.bar = Receive-Probe ([ShellProbe]::Reserved())
         # This checks for Tsuta's top edge. Explorer normally uses the bottom.
-        if ($phase -eq 'live' -and !$Data.bar) { throw 'No top appbar reservation.' }
+        if ($phase -ne 'before' -and !$Data.bar) { throw 'No top appbar reservation.' }
+    }
+    if ($phase -eq 'basic') {
+        Test-Feature $Data 'basicMode' { Wait-Probe { [ShellProbe]::Value('Basic') -eq 1 } 8 }
+        Invoke-Check "$phase input" { Test-Input $Data }
+        return
     }
     if ($phase -eq 'live') {
         Invoke-Check 'immersive result' {
@@ -675,28 +732,63 @@ function Test-Session($Data) {
         }
     }
     Invoke-Check "$phase input" { Test-Input $Data }
-    Write-Host ($Data | ConvertTo-Json -Depth 7 -Compress)
 }
 function Show-Shell([string]$Stage) {
     Write-Host "[$Stage] shell=$([ShellProbe]::Shell()) tray=$([ShellProbe]::Tray()) icons=$([ShellProbe]::Icons()) snap=$([ShellProbe]::WindowsSnap())"
 }
-function Enter-Shell([string]$Stage) {
+function Enter-Shell([string]$Stage, [string]$Mode, $Record) {
     $start = [Diagnostics.ProcessStartInfo]::new($exe)
     $start.UseShellExecute = $false
-    $start.Environment['TSUTA_SHELL_PROBE'] = '1'
+    $start.Environment['TSUTA_SHELL_PROBE'] = $Mode
+    $start.Environment['HOSTED_OUT'] = $outDirectory
     $start.ArgumentList.Add('--shell-live')
     $child = [Diagnostics.Process]::Start($start)
     try {
-        $ready = Wait-Probe { (Test-Owner 'tsuta-win') -and [ShellProbe]::Icons() } 45
+        $ready = Wait-Probe { $child.HasExited -or ((Test-Owner 'tsuta-win') -and [ShellProbe]::Icons()) } 45
         Show-Shell $Stage
-        if (!$ready) { throw "No complete replacement desktop and tray. Started PID=$($child.Id), exit=$($child.ExitCode)" }
+        if ($child.HasExited) { throw ('PID {0} exited 0x{1:X8} during startup.' -f $child.Id,$child.ExitCode) }
+        if (!$ready) { throw "No complete replacement desktop and tray. Started PID=$($child.Id)." }
         if ($child.Id -ne [ShellProbe]::Shell()) { throw "The initial process $($child.Id) did not keep the desktop." }
-    } finally { $child.Dispose() }
+        return $child
+    } catch {
+        if ($null -ne $Record) {
+            $Record.lost = "$Stage - $($_.Exception.Message)"
+            $Record.lostAt = [DateTime]::UtcNow.ToString('o')
+            $Record.complete = $false
+            $Record.started = $child.Id
+            if ($child.HasExited) { $Record.exit = '0x{0:X8}' -f $child.ExitCode }
+            Write-Host ($Record | ConvertTo-Json -Compress)
+        }
+        $child.Dispose()
+        throw
+    }
+}
+function Test-OwnedSession($Data) {
+    $phase = $Data.phase
+    $child = Enter-Shell "$phase switch" $phase $Data
+    $script:activeProbe = @{ process=$child; stage="$phase startup"; data=$Data }
+    try {
+        Assert-ShellOwner
+        Test-Session $Data
+        Assert-ShellOwner
+        if ($phase -eq 'live' -and $before.store -eq $true -and $Data.store -ne $true) { throw 'Lost Store activation.' }
+        $Data.complete = $true
+    } finally {
+        $script:activeProbe = $null
+        if ($Data.lost) {
+            $Data.complete = $false
+            if ($child.WaitForExit(5000)) { $Data.exit = '0x{0:X8}' -f $child.ExitCode }
+            else { $Data.exit = 'process still running' }
+            Show-Probe "$phase ownership lost" -List
+        }
+        $child.Dispose()
+        Write-Host ($Data | ConvertTo-Json -Depth 7 -Compress)
+    }
 }
 function Invoke-ShellCommand([string]$Argument) {
-    $child = Start-Process -FilePath $exe -ArgumentList $Argument -PassThru
+    $child = Start-Process -FilePath $exe -ArgumentList $Argument -PassThru -WindowStyle Hidden
     try {
-        if (!$child.WaitForExit(45000)) { throw "$Argument timed out." }
+        if (!$child.WaitForExit(90000)) { throw "$Argument timed out." }
         Write-Host "$Argument exit=$($child.ExitCode)"
         if ($child.ExitCode) { throw "$Argument failed." }
     } finally { $child.Dispose() }
@@ -715,6 +807,9 @@ function Test-Crash([int]$Round) {
         $ok = Wait-Probe { [ShellProbe]::Shell() -ne $old -and (Test-Owner $next) } 40
         Show-Shell "crash $Round from $old"
         if (!$ok) { throw "Expected $next to own the desktop and tray." }
+        if ($Round -eq 1 -and !(Wait-Probe { [ShellProbe]::Value('Basic') -eq 1 } 8)) {
+            throw 'Recovered shell did not suppress the immersive controller.'
+        }
     } finally { $owned.Dispose() }
 }
 function Test-RunnerActive {
@@ -723,24 +818,45 @@ function Test-RunnerActive {
 }
 function Restore-Explorer {
     # Each step gets a chance even after a failed or timed-out leave request.
+    if (![ShellProbe]::Shell() -and (Test-RunnerActive)) {
+        # The watcher may still be creating the replacement desktop.
+        [void](Wait-Probe { [ShellProbe]::Shell() -or !(Test-RunnerActive) } 20)
+    }
     Invoke-Check 'cleanup leave' {
         if (Test-Owner 'tsuta-win' -DesktopOnly) { Invoke-ShellCommand '--leave-shell' }
     }
     Invoke-Check 'cleanup quit' {
         if (Test-RunnerActive) { Invoke-ShellCommand '--quit' }
     }
+    Invoke-Check 'repair incomplete desktop' {
+        if (!(Test-Owner 'explorer') -and ![ShellProbe]::Shell()) {
+            Show-Shell 'repair'
+            # This path also repairs a tray-only Explorer after the shell
+            # process has already gone. A second explorer.exe would open a folder.
+            try { Invoke-ShellCommand '--leave-shell' }
+            finally { if ((Test-Owner 'explorer') -and (Test-RunnerActive)) { Invoke-ShellCommand '--quit' } }
+        }
+    }
     Invoke-Check 'cleanup Explorer' {
-        if (![ShellProbe]::Shell() -and !(Wait-Probe { [ShellProbe]::Shell() } 3)) {
+        if (![ShellProbe]::Shell() -and ![ShellProbe]::Tray()) {
             Write-Host 'Starting Explorer on the unclaimed desktop.'
             Start-Process -FilePath $explorer
         }
-        $restored = Wait-Probe { Test-Owner 'explorer' }
-        Show-Shell 'restored'
-        if (!$restored) { throw 'Explorer did not recover both desktop and tray.' }
+        if (!(Wait-Probe { Test-Owner 'explorer' })) {
+            Show-Probe 'incomplete recovery' -List
+            if (![ShellProbe]::Shell()) {
+                # A working fallback desktop is better than leaving no shell
+                # if Windows itself cannot restart. Still fail this test.
+                $fallback = Enter-Shell 'last resort desktop' 'basic'
+                $fallback.Dispose()
+            }
+            throw 'Explorer did not recover both desktop and tray.'
+        }
     }
     Invoke-Check 'cleanup processes' {
         if (!(Wait-Probe { !(Test-RunnerActive) } 10)) { throw 'A test process is still running.' }
     }
+    Show-Shell 'restored'
 }
 $session = (Get-Process -Id $PID).SessionId
 if (![Environment]::UserInteractive -or $session -eq 0) {
@@ -750,30 +866,21 @@ Add-Type -AssemblyName System.Windows.Forms
 $explorer = Join-Path $env:windir 'explorer.exe'
 if ([ShellProbe]::Shell() -and !(Test-Owner 'explorer')) { throw 'The current desktop is not Explorer.' }
 
+$outDirectory = if ($env:HOSTED_OUT) { $env:HOSTED_OUT } else { Join-Path $env:RUNNER_TEMP 'shell-results' }
+[void][IO.Directory]::CreateDirectory($outDirectory)
+. (Join-Path $PSScriptRoot 'shell-errors.ps1')
+
 $before = [ordered]@{ phase='before' }
+$basic = [ordered]@{ phase='basic' }
 $live = [ordered]@{ phase='live' }
 try {
+    Invoke-Check 'configure crash capture' { Enable-ShellDumps }
     Invoke-Check 'baseline' { Test-Session $before }
-    Invoke-Check 'first switch' { Enter-Shell 'first switch' }
-    if (!(Test-Owner 'tsuta-win' -DesktopOnly)) {
-        # A failed startup can leave an ordinary bar. Reset, then give the
-        # remaining tests an independent chance without losing the failure.
-        Restore-Explorer
-        Invoke-Check 'switch retry' { Enter-Shell 'switch retry' }
-    }
-    Invoke-Check 'live' {
-        if (!(Test-Owner 'tsuta-win' -DesktopOnly)) {
-            $live.blocked = 'No Tsuta desktop for appbar, tray, startup, app activation, toast and input checks.'
-            Write-Host ($live | ConvertTo-Json -Compress)
-            throw $live.blocked
-        }
-        Test-Session $live
-        if ($before.store -eq $true -and $live.store -ne $true) { throw 'Lost Store activation.' }
-    }
-    Invoke-Check 'ownership after activation' {
-        Show-Shell 'after activation'
-        if (!(Test-Owner 'tsuta-win') -or [ShellProbe]::Shell() -ne $live.shell) { throw 'Shell changed during the live probes.' }
-    }
+    Write-Host ($before | ConvertTo-Json -Depth 7 -Compress)
+
+    # Independently prove that the desktop, tray, Alt+Tab, clipboard and
+    # recovery work even if Windows refuses or crashes its shell services.
+    Invoke-Check 'basic' { Test-OwnedSession $basic }
     foreach ($round in 1..2) { Invoke-Check "crash $round" { Test-Crash $round } }
     Invoke-Check 'Windows snap after recovery' {
         $snap = [ShellProbe]::WindowsSnap()
@@ -784,17 +891,40 @@ try {
         Add-Failure 'automatic recovery' 'Restoring Explorer before a separate live return test.'
         Restore-Explorer
     }
-    Invoke-Check 'second switch' { Enter-Shell 'second switch' }
-    Invoke-Check 'live return' {
-        if (!(Test-Owner 'tsuta-win' -DesktopOnly)) { throw 'No Tsuta desktop to leave.' }
-        Invoke-ShellCommand '--leave-shell'
-        if (!(Wait-Probe { Test-Owner 'explorer' })) { throw 'Explorer did not resume desktop and tray ownership.' }
-        Show-Shell 'live return'
+    try {
+        Invoke-Check 'basic return' {
+            $child = Enter-Shell 'return switch' 'basic'
+            try {
+                if (!(Wait-Probe { [ShellProbe]::Value('Basic') -eq 1 -and $child.Id -eq [ShellProbe]::Shell() } 8)) {
+                    throw 'No basic desktop to leave.'
+                }
+                Invoke-ShellCommand '--leave-shell'
+                if (!(Wait-Probe { Test-Owner 'explorer' })) { throw 'Explorer did not resume desktop and tray ownership.' }
+                Show-Shell 'basic return'
+            } finally { $child.Dispose() }
+        }
+    } finally { Restore-Explorer }
+
+    # Only one attempt at Windows services. The owner guard stops input,
+    # COM calls and positive attribution as soon as the initial PID changes.
+    Invoke-Check 'live' { Test-OwnedSession $live }
+    if ($live.lost) {
+        Invoke-Check 'live recovery' {
+            if (!(Wait-Probe {
+                (Test-Owner 'tsuta-win') -and [ShellProbe]::Value('Basic') -eq 1 -and [ShellProbe]::Icons()
+            } 30)) { throw 'Did not get a recovered desktop without Windows services.' }
+            Show-Shell 'recovered without services'
+        }
     }
 } catch {
     Add-Failure 'supervisor' "$($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))"
 } finally {
-    Restore-Explorer
+    $script:activeProbe = $null
+    try { Restore-Explorer }
+    finally {
+        try { Invoke-Check 'shell report' { Show-ShellErrors } }
+        finally { Disable-ShellDumps }
+    }
 }
 Write-Host (@{phase='summary'; failures=$failures} | ConvertTo-Json -Compress)
 if ($failures.Count) { throw ('Shell checks failed for ' + ($failures -join ', ')) }
