@@ -2,7 +2,7 @@
 //! An unknown layout, including an arbitrary Edit in a browser, is a no-op.
 use crate::WindowId;
 use crate::text::wide;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -144,6 +144,16 @@ fn directory(address: &str) -> Option<PathBuf> {
     (drive.is_ascii_alphabetic() && !text[2..].contains(':')).then(|| PathBuf::from(text))
 }
 
+/// The native folder picker treats a typed path as navigation, even when
+/// already there. An empty edit confirms the folder currently in the view.
+fn native_text<'a>(kind: Kind, current: Option<&Path>, value: &'a str) -> &'a str {
+    if kind == Kind::Folder && current == Some(Path::new(value)) {
+        ""
+    } else {
+        value
+    }
+}
+
 impl Dialog {
     pub fn read(window: WindowId) -> Option<Self> {
         let w = window.handle();
@@ -201,6 +211,7 @@ impl Dialog {
     }
 
     pub fn fill(&self, value: &str) -> Option<()> {
+        let value = native_text(self.kind, self.directory.as_deref(), value);
         let letters = wide(value);
         if !self.current() || !candidate(self.window) {
             return None;
@@ -210,6 +221,21 @@ impl Dialog {
             return None;
         }
         (read(edit)?.as_str() == value).then_some(())
+    }
+}
+
+#[test]
+fn only_an_already_open_folder_uses_native_current_folder_confirmation() {
+    let here = r"C:\선택한 폴더";
+    let current = Some(Path::new(here));
+    assert_eq!(native_text(Kind::Folder, current, here), "");
+    assert_eq!(native_text(Kind::Folder, None, here), here);
+    assert_eq!(
+        native_text(Kind::Folder, Some(Path::new(r"C:\")), here),
+        here
+    );
+    for kind in [Kind::Files, Kind::Save] {
+        assert_eq!(native_text(kind, current, here), here);
     }
 }
 
