@@ -116,6 +116,9 @@ const FULL: f32 = 0.9;
 /// The pointer rests so long before a preview comes, and is away so long before it goes.
 const LINGER: Duration = Duration::from_millis(350);
 const LEAVES: Duration = Duration::from_millis(250);
+/// A window or a tray item can disappear and return in the same handoff.
+/// Keep the existing hit targets until the new row survives this interval.
+const ROW_WAIT: Duration = Duration::from_millis(150);
 /// A program is moved, once the pointer went so far.
 const DRAG: f32 = 6.0;
 /// How often the bar can give something up to become narrower.
@@ -146,6 +149,8 @@ pub struct Bar {
     /// Only windows, clock and bell, for the other monitors.
     slim: bool,
     spots: Vec<Spot>,
+    row_at: Option<Instant>,
+    melted: bool,
     pub(crate) buttons: apps::Buttons,
     hover: apps::Hover,
     /// Programs that did not fit.
@@ -176,6 +181,8 @@ impl Bar {
         Bar {
             slim,
             spots: Vec::new(),
+            row_at: None,
+            melted: false,
             buttons: apps::Buttons::default(),
             hover: apps::Hover::default(),
             rest: Vec::new(),
@@ -290,8 +297,8 @@ impl Bar {
         let mut x = clock.x - NEXT + 2.0 - SIGN / 2.0;
         parts.push((Piece::Sound, around(x, SIGN)));
         x -= PITCH;
-        if let Some(battery) = state.power.as_ref().and_then(|power| power.battery.as_ref()) {
-            let words = 4.0 + canvas.width(&format!("{}%", battery.percent), plain(10.5, state.dark));
+        if state.power.as_ref().is_some_and(|power| power.battery.is_some()) {
+            let words = 4.0 + canvas.width("100%", plain(10.5, state.dark));
             parts.push((Piece::Battery, Rect::new(x - SIGN / 2.0 - words, 0.0, SIGN + words, BAR_HEIGHT)));
             x -= PITCH + words;
         }
@@ -367,7 +374,9 @@ impl Bar {
                     (app.icon.as_ref().map(address), app.windows.len().min(1), app.is_active(), app.wants_attention()).hash(hash);
                 }
             }
-            Piece::Processor | Piece::Memory | Piece::Graphics => gauge(&piece, state).map(|gauge| gauge.name).hash(hash),
+            Piece::Processor | Piece::Memory | Piece::Graphics => {
+                (gauge(&piece, state).map(|gauge| gauge.name), self.is_lit(&piece, state)).hash(hash);
+            }
             Piece::Typing => typing(state).hash(hash),
             Piece::Desktop => state.session.desktops.current.hash(hash),
             Piece::Network => (network(state) as usize, self.is_lit(&piece, state)).hash(hash),
@@ -443,10 +452,21 @@ impl Bar {
     }
 
     /// Lays out again and asks to paint what looks different now.
-    fn settle(&mut self, cx: &mut Cx) {
+    fn settle(&mut self, cx: &mut Cx, live: bool) {
         let view = cx.view;
         let (spots, rest) = self.lay_out(cx.canvas, &view);
-        if self.spots.len() != spots.len() || self.spots.iter().zip(&spots).any(|(a, b)| a.piece != b.piece || a.area != b.area) {
+        let same_row = self.spots.len() == spots.len() && self.spots.iter().zip(&spots).all(|(a, b)| a.piece == b.piece);
+        if live && !same_row && !self.spots.is_empty() {
+            // Do not restart this clock on unrelated updates, or a stream
+            // of events could keep an actual new window off the bar.
+            let due = *self.row_at.get_or_insert(view.now + ROW_WAIT);
+            if view.now < due {
+                cx.orders.wake_at(due);
+                return;
+            }
+        }
+        self.row_at = None;
+        if !same_row || self.spots.iter().zip(&spots).any(|(a, b)| a.area != b.area) {
             self.buttons.set(spots.iter().map(|spot| (&spot.piece, spot.area)), view.scale);
         }
         if !self.slim && view.state.settings.instead {
@@ -454,19 +474,31 @@ impl Bar {
                 Piece::Tray(id) => Some((id.clone(), spot.body.centered(16.0, 16.0).moved(view.room.bar.x, view.room.bar.y))),
                 _ => None,
             };
-            let changed = spots.len() != self.spots.len()
-                || spots.iter().zip(&self.spots).any(|(a, b)| a.piece != b.piece || a.body != b.body);
-            if changed {
+            let pinned = |spot: &&Spot| matches!(spot.piece, Piece::Tray(_));
+            fn placement(spot: &Spot) -> (&Piece, Rect) {
+                (&spot.piece, spot.body)
+            }
+            if self.spots.is_empty()
+                || spots.iter().filter(pinned).map(placement).ne(self.spots.iter().filter(pinned).map(placement))
+            {
                 cx.send(Command::TrayPlaces(spots.iter().filter_map(picture).collect()));
             }
         }
-        let differs =
-            |one: &Spot, others: &[Spot]| !others.iter().any(|other| other.piece == one.piece && other.look == one.look);
-        for area in spots.iter().filter(|spot| differs(spot, &self.spots)).map(Self::whole) {
-            cx.orders.repaint_area(area);
-        }
-        for area in self.spots.iter().filter(|spot| differs(spot, &spots)).map(Self::whole) {
-            cx.orders.repaint_area(area);
+        if same_row {
+            for (old, new) in self.spots.iter().zip(&spots) {
+                if old.look != new.look {
+                    cx.orders.repaint_area(around(Self::whole(old), Self::whole(new)));
+                }
+            }
+        } else {
+            let differs =
+                |one: &Spot, others: &[Spot]| !others.iter().any(|other| other.piece == one.piece && other.look == one.look);
+            for area in spots.iter().filter(|spot| differs(spot, &self.spots)).map(Self::whole) {
+                cx.orders.repaint_area(area);
+            }
+            for area in self.spots.iter().filter(|spot| differs(spot, &spots)).map(Self::whole) {
+                cx.orders.repaint_area(area);
+            }
         }
         (self.spots, self.rest) = (spots, rest);
         self.touch(cx);
@@ -606,6 +638,9 @@ impl Bar {
     }
 
     fn click(&mut self, piece: &Piece, button: Button, clicks: u32, mods: Mods, cx: &mut Cx) {
+        if matches!(piece, Piece::Tray(id) if tray(cx.state, id).is_none()) {
+            return;
+        }
         if let Some(area) = self.anchor(piece) {
             cx.orders.from(area);
         }
@@ -977,17 +1012,25 @@ impl Panel for Bar {
         let clock = large.number(stage);
         stage.above.add(clock.layer());
         self.dials = Some(Dials { small, large, gauges, clock });
-        self.settle(cx);
+        self.melted = cx.state.melts(cx.room.monitor);
+        self.settle(cx, false);
         cx.orders.repaint();
     }
 
     fn changed(&mut self, what: What, cx: &mut Cx) {
         match what {
             What::Moments => self.progress(cx),
-            // The bar changes its ground when a sheet opens, and all colours with the theme.
-            What::Screens | What::Settings => {
-                self.settle(cx);
+            What::Settings => {
+                self.settle(cx, false);
                 cx.orders.repaint();
+            }
+            What::Screens => {
+                let melted = cx.state.melts(cx.room.monitor);
+                if melted != self.melted {
+                    self.melted = melted;
+                    cx.orders.repaint();
+                }
+                self.settle(cx, true);
             }
             What::Clock
             | What::VirtualDesktops
@@ -1004,7 +1047,7 @@ impl Panel for Bar {
             | What::Quiet
             | What::Weather
             | What::Scenery
-            | What::Tidying => self.settle(cx),
+            | What::Tidying => self.settle(cx, true),
             _ => {}
         }
     }
@@ -1117,6 +1160,13 @@ impl Panel for Bar {
     }
 
     fn woke(&mut self, cx: &mut Cx) {
+        if let Some(due) = self.row_at {
+            if cx.now >= due {
+                self.settle(cx, false);
+            } else {
+                cx.orders.wake_at(due);
+            }
+        }
         match self.hover.wake(cx.now) {
             Err(time) => cx.orders.wake_at(time),
             Ok(Some(key)) => {
@@ -1199,7 +1249,11 @@ fn left(canvas: &mut Canvas, state: &State, less: usize) -> Vec<(Piece, Rect)> {
     // Each with its width and the space behind it.
     let mut sizes = vec![(Piece::Weather, 24.0 + weather, APART)];
     if let Some(song) = &state.song {
-        let title = if less >= LEAST { 0.0 } else { 6.0 + canvas.width(&song.title, bold(12.0)).min(TITLE) };
+        let title = match less {
+            0 => 6.0 + TITLE,
+            LEAST.. => 0.0,
+            _ => 6.0 + canvas.width(&song.title, bold(12.0)).min(TITLE),
+        };
         // The slot of the sign has room at both sides already.
         sizes.extend([(Piece::Song, COVER + title, 4.0), (Piece::PlayPause, PLAY, APART - 4.0)]);
     }
@@ -1602,6 +1656,93 @@ mod tests {
             bar.ask(&state, &mut canvas, |p, cx| p.changed(What::Moments, cx));
             assert_eq!(bar.orders.paint.is_some(), paint);
         }
+    }
+
+    #[test]
+    fn short_lived_apps_and_tray_icons_do_not_move_buttons_or_redirect_clicks() {
+        let _turn = words::speak(Language::Korean);
+        let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
+        let mut state = demo::state(false);
+        state.settings.instead = true;
+        let mut shown = shown(&state, 1920.0, false, &mut canvas);
+        let mut bar = Bar::new(false);
+        shown.ask(&state, &mut canvas, |_, cx| bar.layers(cx));
+        let start = bar.anchor(&Piece::Start).unwrap();
+        let first = state.tray.remove(0);
+        let missing = Piece::Tray(first.id.clone());
+        let old = bar.anchor(&missing).unwrap();
+        let now = Instant::now();
+        shown.orders = Orders::default();
+        shown.ask(&state, &mut canvas, |_, cx| {
+            cx.view.now = now;
+            bar.changed(What::Tray, cx);
+            bar.click(&missing, Button::Left, 1, Mods::default(), cx);
+        });
+        assert_eq!(shown.orders.wake, Some(now + ROW_WAIT));
+        assert!(shown.orders.commands.is_empty());
+        assert_eq!(bar.anchor(&missing), Some(old));
+        state.tray.insert(0, first);
+        shown.ask(&state, &mut canvas, |_, cx| {
+            cx.view.now = now + ROW_WAIT / 2;
+            bar.changed(What::Tray, cx);
+        });
+        assert!(bar.row_at.is_none());
+        assert!(shown.orders.paint.is_none());
+        assert!(shown.orders.commands.is_empty());
+        let app = state.apps.pop().unwrap();
+        shown.ask(&state, &mut canvas, |_, cx| {
+            cx.view.now = now;
+            bar.changed(What::Windows, cx);
+            cx.view.now = now + ROW_WAIT / 2;
+            bar.changed(What::Clock, cx);
+            bar.woke(cx);
+        });
+        assert_eq!(bar.anchor(&Piece::Start), Some(start));
+        assert_eq!(bar.row_at, Some(now + ROW_WAIT));
+        state.apps.push(app);
+        shown.ask(&state, &mut canvas, |_, cx| bar.changed(What::Windows, cx));
+        assert!(bar.row_at.is_none());
+        assert_eq!(bar.anchor(&Piece::Start), Some(start));
+        state.apps.pop();
+        shown.ask(&state, &mut canvas, |_, cx| {
+            cx.view.now = now;
+            bar.changed(What::Windows, cx);
+            cx.view.now = now + ROW_WAIT;
+            bar.woke(cx);
+        });
+        assert_ne!(bar.anchor(&Piece::Start), Some(start));
+        assert!(!shown.orders.commands.iter().any(|command| matches!(command, Command::TrayPlaces(_))));
+    }
+
+    #[test]
+    fn changing_song_titles_and_battery_digits_keep_neighbours_in_place() {
+        let _turn = words::speak(Language::Korean);
+        let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
+        let mut state = demo::state(false);
+        let mut positions = |title: &str, percent| {
+            state.song.as_mut().unwrap().title = title.to_owned();
+            let battery = Battery { percent, charging: false, left: None };
+            state.power = Some(PowerState { battery: Some(battery), plugged: false, saving: false, screen_on: true });
+            let (spots, _) = laid_out(&state, 1920.0, false, &mut canvas);
+            spots.into_iter().map(|spot| (spot.piece, spot.body)).collect::<Vec<_>>()
+        };
+        assert_eq!(positions("A", 7), positions("A title that fills the entire available width", 100));
+    }
+
+    #[test]
+    fn a_panel_on_another_monitor_does_not_repaint_the_entire_bar() {
+        let _turn = words::speak(Language::Korean);
+        let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
+        let mut state = demo::state(false);
+        let mut shown = shown(&state, 1920.0, true, &mut canvas);
+        shown.orders = Orders::default();
+        state.melted = Some(2);
+        state.open.push(Screen::Load);
+        shown.ask(&state, &mut canvas, |panel, cx| panel.changed(What::Screens, cx));
+        assert_eq!(shown.orders.paint, None);
+        state.melted = Some(1);
+        shown.ask(&state, &mut canvas, |panel, cx| panel.changed(What::Screens, cx));
+        assert_eq!(shown.orders.paint, Some(Paint::All));
     }
 
     #[test]

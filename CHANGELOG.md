@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Kept taskbar icons in place across brief window and tray changes. Short focus changes no longer hide the whole bar, and opening a panel on one monitor no longer repaints every bar.
 - Window previews now line up with the app icon on secondary taskbars, including when moving between monitors showing the same app. Empty space to the left no longer activates the first app.
 - Pinned and hidden tray icons use app names instead of numbered placeholders. Slack keeps its name when the workspace or notification status changes. Window previews and the switcher also fall back to the app name when a window has no title.
 - Reduced flashes of the Windows file picker when opening, saving or cancelling in a supported browser. Trellis can cover the picker before its first visible frame and keep it covered while it closes. Windows still handles errors and overwrite prompts.

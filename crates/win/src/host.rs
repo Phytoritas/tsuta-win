@@ -617,9 +617,14 @@ impl Host {
         for change in changes {
             match change {
                 BarChange::Placed { monitor, area } => {
-                    let known = self.placed.iter().position(|(known, ..)| known.name == monitor.name);
-                    let covered = known.is_some_and(|known| self.placed.remove(known).2);
-                    self.placed.push((monitor, area, covered));
+                    if let Some((known, before, _)) = self.placed.iter_mut().find(|(known, ..)| known.name == monitor.name) {
+                        if *known == monitor && *before == area {
+                            continue;
+                        }
+                        (*known, *before) = (monitor, area);
+                    } else {
+                        self.placed.push((monitor, area, false));
+                    }
                     self.monitors_at = Some(Instant::now());
                 }
                 BarChange::Gone { monitor } => {
@@ -627,7 +632,9 @@ impl Host {
                     self.monitors_at = Some(Instant::now());
                 }
                 BarChange::Covered { monitor, covered } => {
-                    if let Some(place) = self.placed.iter_mut().find(|(known, ..)| known.name == monitor) {
+                    if let Some(place) = self.placed.iter_mut().find(|(known, ..)| known.name == monitor)
+                        && place.2 != covered
+                    {
                         place.2 = covered;
                         self.program.borrow_mut().cover(place.0.handle, covered);
                     }
