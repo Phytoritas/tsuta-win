@@ -39,6 +39,9 @@ var
 function Attributes(Filename: String): LongWord;
   external 'GetFileAttributesW@kernel32.dll stdcall';
 
+function DeleteCopy(Filename: String): Integer;
+  external 'DeleteFileW@kernel32.dll stdcall';
+
 function Link(Path: String): Boolean;
 var
   Bits: LongWord;
@@ -93,8 +96,34 @@ begin
 end;
 
 function RemoveCopy(Path: String): Boolean;
+var
+  Attempt, Code: Integer;
 begin
-  Result := not FileExists(Path) or (not Link(Path) and DeleteFile(Path));
+  { The task can be gone before Windows releases the mapped program. }
+  Result := False;
+  for Attempt := 1 to 150 do
+  begin
+    if Link(Path) then
+    begin
+      Log('Refusing to remove a link: ' + Path);
+      Exit;
+    end;
+    if DeleteCopy(Path) <> 0 then
+    begin
+      Result := True;
+      Exit;
+    end;
+    Code := DLLGetLastError;
+    if (Code = 2) or (Code = 3) then
+    begin
+      Result := True;
+      Exit;
+    end;
+    if (Attempt = 1) or (Attempt = 150) then
+      Log('Removing ' + Path + ': ' + IntToStr(Code) + ' ' + SysErrorMessage(Code));
+    if (Code <> 5) and (Code <> 32) and (Code <> 33) then Exit;
+    Sleep(100);
+  end;
 end;
 
 function ReleaseOlder: Boolean;
@@ -132,8 +161,15 @@ begin
   end;
   if Step <> ssPostInstall then Exit;
   if NeedFile('{#Program}', '{#WinHash}') or NeedFile('{#Tools}', '{#ToolsHash}') then Abort;
-  if not Exec(Bundle + '\{#Program}', '--apply-components ' + Owner + ' ' + Parts,
-              Bundle, SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then Abort;
+  Log('Applying Windows components ' + Parts);
+  if not ExecAndLogOutput(Bundle + '\{#Program}', '--apply-components ' + Owner + ' ' + Parts,
+                          Bundle, SW_HIDE, ewWaitUntilTerminated, Code, nil) then
+  begin
+    Log('Cannot start the protected program: ' + SysErrorMessage(Code));
+    Abort;
+  end;
+  Log('Applying Windows components returned ' + IntToStr(Code));
+  if Code <> 0 then Abort;
   Complete := ReleaseOlder;
   if Parts = '0' then
   begin
@@ -141,7 +177,11 @@ begin
     RemoveDir(Account);
     RemoveDir(Root);
     RemoveDir(ExtractFileDir(Root));
-    if not RegDeleteValue(HKLM, Packages, Owner) then Abort;
+    if not RegDeleteValue(HKLM, Packages, Owner) then
+    begin
+      Log('Could not clear the component package registration');
+      Abort;
+    end;
     RegDeleteKeyIfEmpty(HKLM, Packages);
     RegDeleteKeyIfEmpty(HKLM, 'Software\Tsuta Win\Components');
   end;

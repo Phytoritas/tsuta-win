@@ -32,6 +32,7 @@ fn description(owner: &str, exe: &Path) -> String {
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
     <StartWhenAvailable>true</StartWhenAvailable>
+    <Enabled>true</Enabled>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
   </Settings>
   <Actions Context="Reader"><Exec><Command>{command}</Command><Arguments>--read-tables {owner}</Arguments></Exec></Actions>
@@ -115,20 +116,37 @@ pub(crate) fn prepare(owner: &str, wanted: Option<&Path>, known: bool) -> io::Re
     }
 }
 
+// A queued task may not have an instance yet. A disabled task can still have
+// an old instance. Do not use the state of the reader pipe to decide either.
+fn active(task: &IRegisteredTask) -> io::Result<bool> {
+    unsafe { Ok(matches!(task.State()?, TASK_STATE_QUEUED | TASK_STATE_RUNNING) || task.GetInstances(0)?.Count()? != 0) }
+}
+
+fn stop(task: &IRegisteredTask) -> io::Result<()> {
+    // An instance that failed while we were removing it may already be gone.
+    // Stop also covers a task whose trigger fired just before it was disabled.
+    let stopped = unsafe { task.Stop(0) };
+    let start = Instant::now();
+    while active(task)? {
+        if let Err(error) = stopped {
+            return Err(error.into());
+        }
+        if start.elapsed() >= Duration::from_secs(30) {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "The file reader did not stop"));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
 impl Reader {
     pub(crate) fn set(&self, owner: &str, wanted: Option<&Path>) -> io::Result<()> {
         unsafe {
             let flags = if let Some(task) = &self.existing {
-                if task.GetInstances(0)?.Count()? != 0 {
-                    task.Stop(0)?;
-                    let start = Instant::now();
-                    while task.GetInstances(0)?.Count()? != 0 {
-                        if start.elapsed() >= Duration::from_secs(30) {
-                            return Err(io::ErrorKind::TimedOut.into());
-                        }
-                        std::thread::sleep(Duration::from_millis(50));
-                    }
+                if task.Enabled()?.as_bool() {
+                    task.SetEnabled(false.into())?;
                 }
+                stop(task)?;
                 if wanted.is_none() {
                     self.root.DeleteTask(&self.name, 0)?;
                     return Ok(());

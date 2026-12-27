@@ -166,6 +166,25 @@ impl Edit {
 }
 
 #[test]
+fn removes_file_associations_with_unnamed_and_empty_values() {
+    let root = HKEY_CURRENT_USER;
+    let path = format!(r"Software\Tsuta Test\Handlers {}", std::process::id());
+    let mut edits = [
+        Edit::prepare(root, &path, "", Value::text("Notepad")).unwrap(),
+        Edit::prepare(root, &format!(r"{path}\OpenWithProgids"), "Tsuta.Win.notepad", Value::empty()).unwrap(),
+    ];
+    for edit in &mut edits {
+        edit.absent.retain(|key| key.starts_with(&path));
+        edit.apply(root).unwrap();
+    }
+    for edit in edits.iter().rev() {
+        assert!(edit.applied(root).unwrap());
+        edit.restore(root).unwrap();
+    }
+    assert!(Key::open(root, &path, KEY_READ).unwrap().is_none());
+}
+
+#[test]
 fn restores_only_our_value_and_keeps_the_previous_type() {
     let path = format!(r"Software\Tsuta Test\Takeover {}", std::process::id());
     let root = HKEY_CURRENT_USER;

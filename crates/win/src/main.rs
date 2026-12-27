@@ -63,7 +63,8 @@ fn main() -> ExitCode {
     if has("--forget") {
         let Ok(Some(_only)) = Only::claim(&home) else { return ExitCode::from(2) };
         let trial = has("--trial") || std::env::var_os("TSUTA_HOME").is_some();
-        if !trial && tsuta_takeover::forget().is_err() {
+        if !trial && let Err(error) = tsuta_takeover::forget() {
+            eprintln!("Restoring Windows components: {error}");
             return ExitCode::FAILURE;
         }
         let wall = forget_wallpaper(&home, has("--trial"));
@@ -71,7 +72,13 @@ fn main() -> ExitCode {
         let folders = forget_folder_icons(&home, has("--trial"));
         let taskbar = has("--trial") || tsuta_shell::bars::give_back_taskbar(&home);
         let startup = Startup::of_this(PROGRAM).is_none_or(|startup| startup.forget().is_ok());
-        return ended(startup && wall && colours && folders && taskbar);
+        let done = startup && wall && colours && folders && taskbar;
+        if !done {
+            eprintln!(
+                "Restoring Windows settings: startup={startup} wallpaper={wall} colours={colours} folders={folders} taskbar={taskbar}"
+            );
+        }
+        return ended(done);
     }
     if has("--quit") {
         return ended(Only::end_the_other(&home));
