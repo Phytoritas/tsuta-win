@@ -1018,8 +1018,27 @@ $outDirectory = if ($env:HOSTED_OUT) { $env:HOSTED_OUT } else { Join-Path $env:R
 
 $before = [ordered]@{ phase='before' }
 $live = [ordered]@{ phase='live' }
+$runnerDialogs = [Collections.Generic.List[object]]::new()
 try {
     Invoke-Check 'configure crash capture' { Enable-ShellDumps }
+    # Some hosted images start with a paging file notice over the center
+    # of the desktop. Leave it open, but out of the Alt+Tab and pixel tests.
+    # Never hide a dialog opened during a test or by one of the programs.
+    Invoke-Check 'prepare runner desktop' {
+        foreach ($app in [ShellProbe]::Windows()) {
+            if (!$app.visible -or $app.iconic -or $app.cls -ne '#32770' -or
+                $app.process -ne 'SystemPropertiesPerformance') { continue }
+            $window = [IntPtr]$app.hwnd
+            $process = Get-Process -Id $app.pid -ErrorAction Ignore
+            if (!$process -or $process.SessionId -ne $session -or
+                $process.Path -ne (Join-Path ([Environment]::SystemDirectory) 'SystemPropertiesPerformance.exe') -or
+                [ShellProbe]::Owner($window) -ne $app.pid) { continue }
+            $runnerDialogs.Add($app)
+            [void][DesktopPixels]::ShowWindowAsync($window,0)
+            if (!(Wait-Probe { ![DesktopPixels]::IsWindowVisible($window) } 4)) { throw 'Runner notice still visible.' }
+            Write-Host 'Temporarily hid the runner System Properties notice.'
+        }
+    }
     Invoke-Check 'baseline' { Test-Session $before }
     Write-Host ($before | ConvertTo-Json -Depth 7 -Compress)
 
@@ -1063,7 +1082,15 @@ try {
     try { Restore-Explorer }
     finally {
         try { Invoke-Check 'shell report' { Show-ShellErrors } }
-        finally { Disable-ShellDumps }
+        finally {
+            foreach ($app in $runnerDialogs) {
+                $window = [IntPtr]$app.hwnd
+                if ([ShellProbe]::Owner($window) -eq $app.pid) {
+                    [void][DesktopPixels]::ShowWindowAsync($window,4)
+                }
+            }
+            Disable-ShellDumps
+        }
     }
 }
 Write-Host (@{phase='summary'; failures=$failures} | ConvertTo-Json -Compress)
