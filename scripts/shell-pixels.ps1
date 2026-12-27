@@ -23,6 +23,8 @@ public static class DesktopPixels {
     [DllImport("user32.dll")] public static extern IntPtr GetTaskmanWindow();
     [DllImport("shell32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)] public static extern void SHChangeNotify(int kind,uint flags,string first,IntPtr second);
     [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr window, uint id, ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out IAccessible items);
+    [DllImport("oleacc.dll")] static extern int AccessibleChildren(IAccessible items, int start, int count,
+        [Out,MarshalAs(UnmanagedType.LPArray,SizeParamIndex=2)] object[] children,out int got);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window,out Rect bounds);
     [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(long point);
@@ -60,12 +62,27 @@ public static class DesktopPixels {
         Marshal.ThrowExceptionForHR(AccessibleObjectFromWindow(list, 0xfffffffc, ref id, out items));
         try {
             int n = items.accChildCount;
+            if (n==0) return Array.Empty<Icon>();
+            // The desktop includes a hidden child window. Its IDispatch is not
+            // the next item ID, so 1..accChildCount ends with E_INVALIDARG.
+            var children = new object[n];
+            Marshal.ThrowExceptionForHR(AccessibleChildren(items,0,n,children,out int got));
             var icons = new Icon[n];
-            for(int i=1; i<=n; ++i) {
-                var item = new Icon { Name = items.get_accName(i) };
-                items.accLocation(out item.Left,out item.Top,out item.Width,out item.Height,i);
-                icons[i-1] = item;
+            int used = 0;
+            for(int i=0; i<got; ++i) {
+                var child = children[i] as IAccessible;
+                var source = child ?? items;
+                object key = child==null ? children[i] : 0;
+                try {
+                    if (source.get_accRole(key) is not 0x22) continue; // ROLE_SYSTEM_LISTITEM
+                    var item = new Icon { Name = source.get_accName(key) };
+                    source.accLocation(out item.Left,out item.Top,out item.Width,out item.Height,key);
+                    icons[used++] = item;
+                } finally {
+                    if (child!=null && Marshal.IsComObject(child)) Marshal.ReleaseComObject(child);
+                }
             }
+            Array.Resize(ref icons,used);
             return icons;
         } finally { Marshal.ReleaseComObject(items); }
     }
@@ -183,6 +200,7 @@ function New-PixelFixture {
     $fixture.baseline = [DesktopPixels]::Items($oldList)
     Write-Host "[Explorer] $($fixture.baseline -join ' | ')"
     if (!$found) { throw "Explorer did not show the test folder $($fixture.name)." }
+    if ($fixture.baseline.Count -ne [DesktopPixels]::Count($oldList)) { throw 'Incomplete Explorer icon list.' }
 }
 
 function Restore-PixelFixture {
@@ -223,7 +241,30 @@ function Test-Pixel($Image, [int]$X, [int]$Y, [Drawing.Color]$Expected) {
            [Math]::Abs($actual.G-$Expected.G) -le 3 -and [Math]::Abs($actual.B-$Expected.B) -le 3
 }
 
-function Test-Pattern([string]$Name,[string[]]$Colours) {
+function Test-PaintedIcons([IntPtr]$List,$Picture,$Left,$Right) {
+    $icons = [DesktopPixels]::Items($List)
+    if (!$icons.Count -or $icons.Count -ne [DesktopPixels]::Count($List) -or
+        $icons.Count -ne $fixture.baseline.Count) { return $false }
+    foreach ($icon in $icons) {
+        $x = [int]($icon.Left + $icon.Width/2)
+        $y = $icon.Top + 1
+        if ($x -lt 0 -or $x -ge $Picture.Width -or $y -lt 0 -or $y -ge $Picture.Height -or
+            ![DesktopPixels]::Over($List,$x,$y)) { return $false }
+        # Check the icon itself. A label or a populated but not yet painted
+        # list must not make the wallpaper screenshot look complete.
+        $painted = $false
+        for ($j=$y; !$painted -and $j -lt $icon.Top+$icon.Height/2; $j+=3) {
+            for ($i=$x-8; $i -le $x+8; $i+=4) {
+                $expected = if ($i -lt $Picture.Width/2) { $Left } else { $Right }
+                if (!(Test-Pixel $Picture $i $j $expected)) { $painted = $true; break }
+            }
+        }
+        if (!$painted) { return $false }
+    }
+    return $true
+}
+
+function Test-Pattern([string]$Name,[string[]]$Colours,[IntPtr]$List) {
     $left = [Drawing.ColorTranslator]::FromHtml($Colours[0])
     $right = [Drawing.ColorTranslator]::FromHtml($Colours[1])
     $ok = Wait-Probe {
@@ -235,7 +276,7 @@ function Test-Pattern([string]$Name,[string[]]$Colours) {
                     if (!(Test-Pixel $picture ($x*$fixture.width) ($y*$fixture.height) $expected)) { return $false }
                 }
             }
-            return $true
+            return Test-PaintedIcons $List $picture $left $right
         } finally { $picture.Dispose() }
     } 8
     $picture = Get-DesktopPicture $Name
@@ -341,12 +382,13 @@ function Test-MoveIcon([IntPtr]$List) {
 function Test-DesktopPixels($Data) {
     if (!$script:activeProbe -or !$fixture) { throw 'No test desktop fixture.' }
     $list = Get-IconList
-    Test-Feature $Data 'wallpaper' { Test-Pattern 'picture' $fixture.first }
+    Test-Feature $Data 'wallpaper' { Test-Pattern 'picture' $fixture.first $list }
     Test-Feature $Data 'visibleIcons' {
         [void](Wait-Probe { $null -ne (Get-TestIcon $list) } 6)
         $shown = [DesktopPixels]::Items($list)
         Write-Host "[Tsuta] $($shown -join ' | ')"
         if (!$fixture.baseline) { throw 'Missing Explorer icon list.' }
+        if ($shown.Count -ne [DesktopPixels]::Count($list)) { throw 'Incomplete Tsuta icon list.' }
         $diff = @(Compare-Object @($fixture.baseline.Name) @($shown.Name))
         if ($diff.Count) { Write-Host ($diff | ConvertTo-Json -Compress) }
         $diff.Count -eq 0
@@ -407,11 +449,11 @@ function Test-DesktopPixels($Data) {
     }
     Test-Feature $Data 'wallpaperChanged' {
         [DesktopPixels]::Change($fixture.two)
-        Test-Pattern 'changed' $fixture.second
+        Test-Pattern 'changed' $fixture.second $list
     }
     Test-Feature $Data 'solid' {
         if (![DesktopPixels]::SetSysColors(1,[int[]]@(1),[uint32[]]@(0x60402E))) { throw 'SetSysColors failed.' }
         [DesktopPixels]::Change('')
-        Test-Pattern 'solid' @('#2E4060','#2E4060')
+        Test-Pattern 'solid' @('#2E4060','#2E4060') $list
     }
 }
