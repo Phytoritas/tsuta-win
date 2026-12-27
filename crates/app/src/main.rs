@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use tsuta_trellis::choosing::Question;
+use tsuta_trellis::choosing::{Question, browser};
 use tsuta_trellis::system::{self, Setting};
 use tsuta_trellis::window::{self, Wish};
 
@@ -18,6 +18,13 @@ enum Asked {
 }
 
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).as_deref() == Some(OsStr::new("--browser-picker")) {
+        let Some(request) = browser::BrowserRequest::parse(std::env::args_os().skip(2)) else {
+            return ExitCode::from(2);
+        };
+        let answer = window::browser_picker(request);
+        return ExitCode::from(browser::reply(answer, std::io::stdout().lock()));
+    }
     if std::env::args_os().nth(1).as_deref() == Some(OsStr::new("--properties")) {
         let given: Vec<_> = std::env::args_os().skip(2).map(PathBuf::from).collect();
         let paths = if given.is_empty() { trellis_actions::desktop::property_paths() } else { Ok(given) };

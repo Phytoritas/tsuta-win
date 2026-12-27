@@ -1,0 +1,325 @@
+//! A Trellis companion to a browser's common file dialog. Windows owns the
+//! original dialog throughout, including its filters, overwrite check and OK.
+//! A picker supplies text only, never a keystroke or a click.
+mod dialog;
+mod registry;
+
+use crate::WindowId;
+use crate::pump::Watch;
+use crate::windows::{Process, process_of};
+use crate::workspace::link::Identity;
+use dialog::{Dialog, Kind};
+use registry::Browsers;
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, OnceLock, Weak};
+use std::thread;
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::*;
+use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{GUID, HSTRING};
+
+/// Dialogs are owned windows, so most of them never appear on the taskbar.
+/// Follow foreground changes on the same pump that owns the folder setting.
+pub(crate) struct Dialogs {
+    pub program: PathBuf,
+    _watch: Watch,
+    open: HashMap<WindowId, Visit>,
+    registered: Arc<OnceLock<Browsers>>,
+}
+
+impl Dialogs {
+    pub fn watch(window: HWND, program: PathBuf) -> Option<Self> {
+        if !program.is_absolute()
+            || !program
+                .file_name()?
+                .eq_ignore_ascii_case("tsuta-trellis.exe")
+        {
+            return None;
+        }
+        let events = [
+            (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            (EVENT_SYSTEM_DIALOGSTART, EVENT_SYSTEM_DIALOGEND),
+        ];
+        let watch = Watch::new(window, 0, &events);
+        watch.is_complete(events.len()).then(|| Self {
+            program,
+            _watch: watch,
+            open: HashMap::new(),
+            registered: Arc::default(),
+        })
+    }
+
+    /// The shell has reported an association change. Do not interrupt a
+    /// pending native confirmation or forget an already dismissed picker.
+    pub fn associations_changed(&mut self) {
+        self.registered = Arc::default();
+    }
+
+    pub fn event(&mut self, event: u32, id: WindowId) {
+        if event == EVENT_SYSTEM_DIALOGEND {
+            self.open.remove(&id);
+            return;
+        }
+        self.open.retain(|window, visit| visit.still_here(*window));
+        if !matches!(event, EVENT_SYSTEM_FOREGROUND | EVENT_SYSTEM_DIALOGSTART)
+            || self.open.contains_key(&id)
+            || self.open.len() >= 8
+            || !dialog::candidate(id)
+        {
+            return;
+        }
+        let Some(visit) = Visit::new(id) else { return };
+        let key = Arc::downgrade(&visit.key);
+        let pid = visit.process;
+        let program = self.program.clone();
+        let registered = self.registered.clone();
+        // No process queries, registry enumeration or interprocess messages
+        // on the shortcut thread. Remember even a dismissal until the dialog
+        // closes: returning from Trellis must not start another picker.
+        if thread::Builder::new()
+            .name("browser file choice".into())
+            .spawn(move || {
+                let _ = offer(id, pid, &program, &key, &registered);
+            })
+            .is_ok()
+        {
+            self.open.insert(id, visit);
+        }
+    }
+}
+
+/// The same lifetime signal as the folder chooser. Disabling the integration,
+/// losing the browser or shutting down must also dismiss its companion.
+struct Visit {
+    thread: u32,
+    process: u32,
+    key: Arc<String>,
+    mutex: HANDLE,
+}
+
+impl Visit {
+    fn new(id: WindowId) -> Option<Self> {
+        let mut process = 0;
+        let thread = unsafe { GetWindowThreadProcessId(id.handle(), Some(&mut process)) };
+        if thread == 0 || process == 0 || process == std::process::id() {
+            return None;
+        }
+        let key = Arc::new(format!(r"Local\TsutaWin-choose-{:?}", GUID::new().ok()?));
+        let mutex = unsafe { CreateMutexW(None, true, &HSTRING::from(key.as_str())) }.ok()?;
+        Some(Self {
+            thread,
+            process,
+            key,
+            mutex,
+        })
+    }
+
+    fn still_here(&self, id: WindowId) -> bool {
+        let mut process = 0;
+        let thread = unsafe { GetWindowThreadProcessId(id.handle(), Some(&mut process)) };
+        thread == self.thread
+            && process == self.process
+            && unsafe { IsWindowVisible(id.handle()) }.as_bool()
+    }
+}
+
+impl Drop for Visit {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = ReleaseMutex(self.mutex);
+            let _ = CloseHandle(self.mutex);
+        }
+    }
+}
+
+fn session(pid: u32) -> Option<u32> {
+    let mut session = 0;
+    unsafe { ProcessIdToSessionId(pid, &mut session) }.ok()?;
+    Some(session)
+}
+
+/// Verify the image that actually created the dialog, not just the name or
+/// icon of the program in front of it. A browser may run this in a separate
+/// instance of its executable. Never trust an arbitrary app with a browser owner.
+fn browser(id: WindowId, pid: u32, registered: &OnceLock<Browsers>) -> Option<Process> {
+    if process_of(id.handle()) != pid || session(pid)? != session(std::process::id())? {
+        return None;
+    }
+    let process = Process::open(pid)?;
+    let caller = Identity::of(process.0).ok()?;
+    let own = Identity::own().ok()?;
+    if caller.user.is_empty() || caller != own || !caller.is_welcome(&own) {
+        return None;
+    }
+    let program = process.path()?;
+    if !registered.get_or_init(Browsers::read).contains(&program) {
+        return None;
+    }
+    Some(process)
+}
+
+fn offer(
+    id: WindowId,
+    pid: u32,
+    program: &Path,
+    key: &Weak<String>,
+    registered: &OnceLock<Browsers>,
+) -> Option<()> {
+    let began = Instant::now();
+    let process = browser(id, pid, registered)?;
+    let born = process.started()?;
+    let dialog = loop {
+        // The initial foreground event can arrive before the shell view.
+        if key.strong_count() == 0
+            || !dialog::candidate(id)
+            || began.elapsed() > Duration::from_secs(2)
+        {
+            return None;
+        }
+        if let Some(dialog) = Dialog::read(id) {
+            break dialog;
+        }
+        thread::sleep(Duration::from_millis(45));
+    };
+    let signal = key.upgrade()?.as_ref().clone();
+    if dialog.process != pid
+        || !dialog.current()
+        || process.started()? != born
+        || began.elapsed() > Duration::from_secs(2)
+    {
+        return None;
+    }
+    let paths = choose(program, &dialog, &signal)?;
+    let value = answer(dialog.kind, &paths)?;
+    // The installed chooser has closed. If someone else has the foreground,
+    // never pull it back or write into a background window.
+    let end = Instant::now() + Duration::from_millis(160);
+    while unsafe { GetForegroundWindow() }.is_invalid() && Instant::now() < end {
+        thread::sleep(Duration::from_millis(10));
+    }
+    if key.strong_count() == 0 || process.started()? != born {
+        return None;
+    }
+    dialog.fill(&value)
+}
+
+fn choose(program: &Path, dialog: &Dialog, signal: &str) -> Option<Vec<PathBuf>> {
+    let mut cmd = Command::new(program);
+    cmd.arg("--browser-picker")
+        .arg(match dialog.kind {
+            Kind::Files => "files",
+            Kind::Folder => "folder",
+            Kind::Save => "save",
+        })
+        .arg("--owner")
+        .arg(dialog.window.0.to_string())
+        .env("TSUTA_FOLDER_QUESTION", signal)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if let Some(folder) = &dialog.directory {
+        cmd.arg("--start").arg(folder);
+    }
+    if dialog.kind == Kind::Save
+        && !dialog.original.is_empty()
+        && !dialog.original.contains(['\\', '/', ':', '"', '\r', '\n'])
+    {
+        cmd.arg("--name").arg(&dialog.original);
+    }
+    let mut child = cmd.spawn().ok()?;
+    let _ = unsafe { AllowSetForegroundWindow(child.id()) };
+    let mut data = Vec::new();
+    let read = child.stdout.take()?.take(512 * 1024).read_to_end(&mut data);
+    let status = child.wait().ok()?;
+    read.ok()?;
+    if !status.success() || data.len() == 512 * 1024 {
+        return None;
+    }
+    serde_json::from_slice(&data).ok()
+}
+
+/// Windows treats quotes as separators when the site accepts several files.
+/// The browser itself decides whether that many files and those types are OK.
+fn answer(kind: Kind, paths: &[PathBuf]) -> Option<String> {
+    let first = paths.first()?;
+    if paths.len() > 1 && kind != Kind::Files {
+        return None;
+    }
+    let mut value = String::new();
+    for path in paths {
+        let text = path.to_str()?;
+        if !path.is_absolute()
+            || path.parent() != first.parent()
+            || text.contains(['"', '\0', '\n', '\r'])
+            || (kind != Kind::Folder && path.file_name().is_none())
+        {
+            return None;
+        }
+        if paths.len() == 1 {
+            value.push_str(text);
+        } else {
+            if !value.is_empty() {
+                value.push(' ');
+            }
+            value.push('"');
+            value.push_str(text);
+            value.push('"');
+        }
+    }
+    (value.encode_utf16().count() < 32_767).then_some(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_selection_preserves_full_paths_across_folders_and_languages() {
+        let a: PathBuf = r"C:\내 자료\가 나.txt".into();
+        let b: PathBuf = r"C:\내 자료\둘 2.txt".into();
+        for kind in [Kind::Files, Kind::Save] {
+            assert_eq!(
+                answer(kind, std::slice::from_ref(&a)).as_deref(),
+                a.to_str()
+            );
+        }
+        assert_eq!(
+            answer(Kind::Files, &[a, b]).as_deref(),
+            Some(r#""C:\내 자료\가 나.txt" "C:\내 자료\둘 2.txt""#)
+        );
+        assert_eq!(
+            answer(Kind::Folder, &[r"D:\".into()]).as_deref(),
+            Some(r"D:\")
+        );
+    }
+
+    #[test]
+    fn ambiguous_or_truncated_picks_do_not_replace_the_native_value() {
+        let two = &[r"D:\dir\a.txt".into(), r"D:\dir\b.txt".into()];
+        for kind in [Kind::Save, Kind::Folder] {
+            assert_eq!(answer(kind, two), None);
+        }
+        assert_eq!(answer(Kind::Files, &[]), None);
+        assert_eq!(
+            answer(Kind::Files, &[two[0].clone(), r"C:\dir\a.txt".into()]),
+            None
+        );
+        for path in [
+            r"local.txt",
+            r"C:local.txt",
+            r#""D:\a.txt""#,
+            r#"D:\a"b.txt"#,
+            "D:\\a\nb",
+            "D:\\a\0b",
+        ] {
+            assert_eq!(answer(Kind::Files, &[path.into()]), None);
+        }
+        let wide = format!("C:\\{}", "📁".repeat(16382));
+        assert_eq!(answer(Kind::Files, &[wide.into()]), None);
+    }
+}

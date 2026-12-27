@@ -60,7 +60,7 @@ impl App {
 
     pub fn mouse_down(&mut self, point: Point, button: Button, mods: Mods, clicks: u32) {
         // One folder is chosen at a time, so no key changes what a click means there.
-        let mods = if self.choosing.is_some() { Mods::default() } else { mods };
+        let mods = if self.folders_only() { Mods::default() } else { mods };
         self.reconsider();
         self.mouse_move(point, mods);
         self.end_band();
@@ -94,7 +94,14 @@ impl App {
             && matches!(first.target, Target::Row { .. })
         {
             if let Some(file) = first.file.as_ref().filter(|_| clicks == 2 && button == Button::Left) {
-                self.open_file(file);
+                if self.browser_mode().is_some() {
+                    // A refresh between clicks must not submit a different file.
+                    if first.target == target && self.chosen_item().is_some_and(|(path, _)| path == *file) {
+                        self.decide();
+                    }
+                } else {
+                    self.open_file(file);
+                }
             } else if clicks == 2
                 && button == Button::Left
                 && first.target == target
@@ -256,7 +263,7 @@ impl App {
     /// Clicking elsewhere keeps a new name and drops a half typed path.
     fn leave_field(&mut self, target: Target) {
         match self.editing.as_ref().map(|editing| &editing.purpose) {
-            Some(Purpose::Rename { .. } | Purpose::Favorite(_) | Purpose::Path) => self.end_editing(),
+            Some(Purpose::Rename { .. } | Purpose::Favorite(_) | Purpose::Path | Purpose::SaveName) => self.end_editing(),
             Some(Purpose::Find) if !matches!(target, Target::ClearFind | Target::FindIn(_)) => {
                 self.cancel_editing();
                 if self.find.as_ref().is_some_and(|find| find.text.trim().is_empty()) {
@@ -373,6 +380,7 @@ impl App {
 
     fn click(&mut self, target: Target) {
         match target {
+            Target::SaveName => self.edit_save_name(),
             Target::Property(button) => self.property_button(button),
             Target::Minimize => self.requests.push(Request::Minimize),
             Target::Maximize => self.requests.push(Request::ToggleMaximize),
@@ -419,7 +427,8 @@ impl App {
                 let pane = self.tab().active;
                 match self.folder_of(target) {
                     Some(folder) => self.go_to(pane, &folder, &folder, matches!(target, Target::Drive(_))),
-                    None => self.engine.actions.open(Path::new(RECYCLE_BIN)),
+                    None if self.choosing.is_none() => self.engine.actions.open(Path::new(RECYCLE_BIN)),
+                    None => {}
                 }
             }
             Target::Tag(index) => {
@@ -594,7 +603,7 @@ impl App {
                 }
             }
             Some(Grab::Band) => self.stretch_band(point, across.hypot(down) > DRAG_DISTANCE),
-            Some(Grab::Files) if across.hypot(down) > DRAG_DISTANCE && !mods.shift => {
+            Some(Grab::Files) if self.choosing.is_none() && across.hypot(down) > DRAG_DISTANCE && !mods.shift => {
                 let items = self.pressed_files(press.target);
                 self.grab(Grab::Done);
                 if !items.is_empty() {
@@ -827,6 +836,11 @@ impl App {
 impl App {
     /// Returns true when the key was used.
     pub fn key(&mut self, key: VIRTUAL_KEY, mods: Mods, repeat: bool) -> bool {
+        if key == VK_ESCAPE && self.browser_mode().is_some() {
+            self.reconsider();
+            self.quit();
+            return true;
+        }
         if self.is_pulling() {
             // Other keys wait until the mouse button goes up.
             if key == VK_ESCAPE {
@@ -1035,6 +1049,7 @@ impl App {
         };
         let step = if mods.ctrl { Step::Word } else { Step::Letter };
         let is_find = editing.purpose == Purpose::Find;
+        let is_save = editing.purpose == Purpose::SaveName;
         let is_rename = matches!(editing.purpose, Purpose::Rename { .. });
         editing.since = self.now;
         let paste = Request::PasteText { field: editing.id };
@@ -1062,6 +1077,11 @@ impl App {
             }
             VK_V if mods.ctrl => self.requests.push(paste),
             VK_INSERT if mods.shift => self.requests.push(paste),
+            VK_RETURN if is_save => {
+                self.finish_editing();
+                self.run(Command::GiveFolder);
+            }
+            VK_TAB if is_save => self.end_editing(),
             VK_RETURN => {
                 self.finish_editing();
             }
@@ -1119,6 +1139,10 @@ impl App {
 
     fn list_key(&mut self, key: VIRTUAL_KEY, mods: Mods, repeat: bool) -> bool {
         let command = match (key, mods.ctrl, mods.shift, mods.alt) {
+            (VK_TAB | VK_F2, false, _, false) if self.browser_mode() == Some(crate::choosing::browser::Mode::Save) => {
+                self.edit_save_name();
+                return true;
+            }
             (VK_RETURN, false, false, false) if self.choosing.is_some() => Command::GiveFolder,
             (VK_RETURN, false, false, false) => Command::Open,
             (VK_RETURN, false, false, true) => Command::Properties,
@@ -1267,7 +1291,7 @@ impl App {
 
     pub fn move_lead(&mut self, by: isize, extend: bool, repeat: bool) {
         let row_height = self.row_height();
-        let extend = extend && self.choosing.is_none();
+        let extend = extend && !self.folders_only();
         let place = |lead: Option<usize>, count: usize| {
             let last = count as isize - 1;
             match lead {
@@ -1551,6 +1575,9 @@ impl App {
     }
 
     fn drop_place(&self, point: Point) -> Option<(Option<PathBuf>, Target)> {
+        if self.browser_mode().is_some() {
+            return None;
+        }
         let target = self.target_at(point)?;
         let folder_at = |pane: &Pane, column: usize| pane.columns.get(column).map(|column| column.path.clone());
         match target {

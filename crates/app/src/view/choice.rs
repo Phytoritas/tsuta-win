@@ -1,9 +1,11 @@
 //! The bar at the bottom while a folder is chosen for another program.
 
 use super::*;
+use crate::aloud::Role;
 use crate::canvas::Keep;
+use crate::choosing::browser::{Mode, valid_name};
 use std::path::Path;
-use trellis_words::words;
+use trellis_words::{Language, words};
 
 const NAME: Style = Style::new(14.5, Weight::Bold);
 
@@ -13,6 +15,10 @@ impl App {
         let theme = self.theme;
         let line = Rect::new(area.x + 1.0, area.y, area.w - 2.0, 1.0);
         canvas.fill(line, theme.rim.fade(if theme.dark { 0.3 } else { 0.8 }));
+        if let Some(mode) = self.browser_mode() {
+            self.paint_browser_choice(canvas, area, mode);
+            return;
+        }
         let Some(folder) = self.chosen_folder() else {
             let row = Rect::new(area.x + 20.0, area.center().y - 18.0, area.w - 38.0, 36.0);
             self.paint_button(canvas, row, words().cancel, (theme.hover, theme.ink), Target::Command(Command::Quit));
@@ -53,6 +59,97 @@ impl App {
         if canvas.text(&path, below, SMALL, theme.ink_soft) {
             self.hint(below, &path);
         }
+    }
+
+    fn paint_browser_choice(&mut self, canvas: &mut Canvas, area: Rect, mode: Mode) {
+        let theme = self.theme;
+        let ko = Language::current() == Language::Korean;
+        let folder = self.chosen_folder();
+        let (caption, ready, opens) = match mode {
+            Mode::Files => {
+                let count = self.found().map_or_else(
+                    || self.pane().column().map_or(0, |column| column.selection.chosen.len()),
+                    |find| find.selection.chosen.len(),
+                );
+                if let Some((path, entry)) = self.chosen_item() {
+                    (self.folder_name(&path), true, entry.folder)
+                } else if count > 0 {
+                    let label = if ko { format!("항목 {count}개 선택") } else { format!("{count} items selected") };
+                    (label, true, false)
+                } else {
+                    let label = if ko {
+                        "파일 선택  ·  Ctrl 또는 Shift로 여러 개 선택"
+                    } else {
+                        "Choose files  ·  Ctrl or Shift for multiple"
+                    };
+                    (label.into(), false, false)
+                }
+            }
+            Mode::Folder | Mode::Save => {
+                let ready = folder.as_ref().is_some_and(|folder| self.can_open(folder) != Some(false));
+                let path = folder.as_ref().map_or_else(|| words().computer.to_owned(), |path| path.display().to_string());
+                (path, ready && (mode != Mode::Save || valid_name(self.save_name())), false)
+            }
+        };
+        let y = area.y + if mode == Mode::Save { 30.0 } else { 11.0 };
+        let row = Rect::new(area.x + 20.0, y, area.w - 38.0, 36.0);
+        let next = if opens { words().open.to_owned() } else { self.choosing.as_ref().unwrap().button.clone() };
+        let back = if ko { "Windows로 돌아가기" } else { "Use Windows" };
+        let (colors, action) = if ready {
+            ((theme.accent, theme.on_accent()), Target::Command(Command::GiveFolder))
+        } else {
+            ((theme.hover, theme.ink_faint), Target::Blank)
+        };
+        let mut left = row;
+        for (name, colors, target, hint) in
+            [(next.as_str(), colors, action, "Enter"), (back, (theme.hover, theme.ink), Target::Command(Command::Quit), "Esc")]
+        {
+            let button = self.paint_button(canvas, left, name, colors, target);
+            self.hint(button, hint);
+            if target != Target::Blank {
+                self.speak(button, name.into(), Role::Button, false);
+            }
+            left.w = button.x - 8.0 - left.x;
+        }
+        left.w = (left.w - 10.0).max(0.0);
+        let (label, style, ink) = if mode == Mode::Save {
+            let name = if ko { "파일 이름" } else { "File name" };
+            let width = canvas.width(name, SMALL_BOLD).ceil() + 12.0;
+            canvas.text(name, Rect { w: width, ..left }, SMALL_BOLD, theme.ink);
+            let field = Rect::new(left.x + width, left.y, (left.w - width).max(0.0), left.h);
+            let editing = self.editing.as_ref().is_some_and(|editing| editing.purpose == Purpose::SaveName);
+            let text = field.inset(10.0, 0.0);
+            self.react(field, Target::SaveName);
+            canvas.round(field, 10.0, theme.hover);
+            if editing {
+                canvas.outline(field, 10.0, 1.5, theme.accent);
+                self.paint_field(canvas, text, BODY, theme.ink);
+            } else {
+                canvas.outline(field, 10.0, 1.0, theme.rim);
+                canvas.text(self.save_name(), text, BODY.keeping(Keep::Ends), theme.ink);
+                self.hint(field, "F2");
+            }
+            self.speak(field, name.into(), Role::Field(self.save_name().into()), editing);
+            (Rect { y: area.y + 5.0, h: 21.0, ..row }, SMALL, theme.ink_soft)
+        } else {
+            (left, NAME, theme.ink)
+        };
+        if canvas.text(&caption, label, style.keeping(Keep::Ends), ink) {
+            self.hint(label, &caption);
+        }
+        let below = Rect { y: row.bottom() + 3.0, h: 20.0, ..row };
+        let confirm =
+            if ko { "마지막 확인은 Windows 창에서 합니다." } else { "Confirm your choice in the Windows dialog." };
+        let (note, color) = if let Some(notice) = &self.notice {
+            (notice.text.as_str(), if notice.bad { theme.danger } else { theme.ink_soft })
+        } else if mode == Mode::Save && !valid_name(self.save_name()) {
+            let note = if ko { "유효한 파일 이름을 입력하세요." } else { "Enter a valid file name." };
+            (note, theme.danger)
+        } else {
+            (confirm, theme.ink_soft)
+        };
+        canvas.text(note, below, SMALL, color);
+        self.speak(below, note.into(), Role::Text, false);
     }
 
     /// How the folder is called in the lists, and a drive by its name.

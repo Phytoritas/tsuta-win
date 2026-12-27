@@ -180,7 +180,12 @@ impl App {
         let header = Rect::new(0.0, 0.0, width, HEADER);
         let side = self.settings.sidebar_width.min(width * 0.4);
         if self.choosing.is_some() {
-            let status = Rect::new(0.0, height - CHOICE, width, CHOICE);
+            let foot = match self.browser_mode() {
+                Some(crate::choosing::browser::Mode::Save) => 100.0,
+                Some(_) => 78.0,
+                None => CHOICE,
+            };
+            let status = Rect::new(0.0, height - foot, width, foot);
             let lists = Rect::new(side, HEADER, width - side, status.y - HEADER);
             let sidebar = Rect { x: 0.0, w: side, ..lists };
             let panes = [lists, Rect::default()];

@@ -5,7 +5,7 @@ mod win;
 use crate::aloud;
 use crate::app::{App, Button, Command, Mods, Progress, Request, Target};
 use crate::canvas::Canvas;
-use crate::choosing::Question;
+use crate::choosing::{Choosing, Question, browser::BrowserRequest};
 use crate::engine::{Engine, Event, Results, WM_RESULTS};
 use crate::geometry::Point;
 use crate::graphics::{Device, Surface, graphics_card};
@@ -45,6 +45,7 @@ const EXTRA: PCWSTR = w!("TsutaTrellisExtra");
 const CLASS: PCWSTR = w!("TsutaTrellisWindow");
 /// Another class, so nobody who looks for the usual window finds one that only waits for an answer.
 const CHOOSER: PCWSTR = w!("TsutaTrellisChooser");
+const BROWSER_PICKER: PCWSTR = w!("TsutaTrellisBrowserPicker");
 const PROPERTIES: PCWSTR = w!("TsutaTrellisProperties");
 const TIMER: usize = 1;
 /// Looks whether the window that waits for a folder is still there.
@@ -84,8 +85,7 @@ pub struct Wish {
 struct Window {
     handle: HWND,
     bin_watch: u32,
-    /// The window of another program that waits for a folder.
-    owner: Option<HWND>,
+    owner: Option<Owner>,
     state: RefCell<State>,
     drops: RefCell<Option<shell::DropRegistration>>,
     /// When the timer fires.
@@ -170,8 +170,55 @@ pub fn choose(question: Question) -> Result<Option<PathBuf>> {
     let app = App::to_choose(engine, settings, question, Instant::now());
     let style = WS_OVERLAPPEDWINDOW & !(WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
     let area = first_area(CHOOSING, owner);
-    let opening = Opening { class: CHOOSER, style, owner, area, placement: None, hidden: false };
-    live(app, opening, None, Some(waiting))
+    let opening = Opening { class: CHOOSER, style, owner: owner.map(Owner::Folder), area, placement: None, hidden: false };
+    Ok(live(app, opening, None, Some(waiting))?.and_then(|choice| choice.answer))
+}
+
+#[derive(Clone, Copy)]
+enum Owner {
+    Folder(HWND),
+    /// Keep this external dialog enabled and retain its original identity throughout.
+    Browser(BrowserOwner),
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct BrowserOwner {
+    handle: HWND,
+    process: u32,
+    thread: u32,
+}
+
+impl BrowserOwner {
+    fn read(handle: HWND) -> Option<Self> {
+        let mut process = 0;
+        let thread = unsafe { GetWindowThreadProcessId(handle, Some(&mut process)) };
+        (thread != 0 && process != 0 && unsafe { IsWindowVisible(handle).as_bool() }).then_some(Self { handle, process, thread })
+    }
+
+    fn present(self) -> bool {
+        Self::read(self.handle) == Some(self)
+    }
+}
+
+/// An owned picker beside the original Windows dialog. If that dialog closes,
+/// changes identity or loses the foreground during startup, leave it alone.
+pub fn browser_picker(request: BrowserRequest) -> Result<Option<Vec<PathBuf>>> {
+    let Some(dialog) = BrowserOwner::read(HWND(request.owner as *mut _)) else { return Ok(None) };
+    let Some(waiting) = questions::Waiting::begin()? else { return Ok(None) };
+    begin()?;
+    let mut engine = Engine::for_a_question();
+    let settings = Settings::load(&mut engine.store);
+    let app = App::for_browser(engine, settings, request, Instant::now());
+    let style = WS_OVERLAPPEDWINDOW & !(WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
+    let area = first_area(CHOOSING, Some(dialog.handle));
+    let owner = Some(Owner::Browser(dialog));
+    let opening = Opening { class: BROWSER_PICKER, style, owner, area, placement: None, hidden: false };
+    if !dialog.present() {
+        unsafe { OleUninitialize() };
+        return Ok(None);
+    }
+    let answer = live(app, opening, None, Some(waiting))?;
+    Ok(answer.filter(|_| dialog.present()).and_then(Choosing::picked_paths))
 }
 
 /// No restored tabs, tray icon, hotkey or connection to a running Trellis.
@@ -207,8 +254,8 @@ fn begin() -> Result<()> {
 struct Opening {
     class: PCWSTR,
     style: WINDOW_STYLE,
-    /// It stays above this window, which takes no input until the end.
-    owner: Option<HWND>,
+    /// It stays above this window. Only the original folder chooser disables its owner.
+    owner: Option<Owner>,
     area: RECT,
     /// Where it was the last time.
     placement: Option<Placement>,
@@ -219,6 +266,7 @@ struct Opening {
 fn create(mut app: App, opening: Opening) -> Result<Rc<Window>> {
     let Opening { class, style, owner, area, placement, hidden } = opening;
     let choosing = app.choosing.is_some();
+    let browser = matches!(owner, Some(Owner::Browser(_)));
     let detached = app.detached.is_some();
     unsafe {
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
@@ -241,7 +289,10 @@ fn create(mut app: App, opening: Opening) -> Result<Rc<Window>> {
             area.top,
             width,
             height,
-            owner,
+            owner.map(|owner| match owner {
+                Owner::Folder(handle) => handle,
+                Owner::Browser(dialog) => dialog.handle,
+            }),
             None,
             Some(instance),
             None,
@@ -272,7 +323,7 @@ fn create(mut app: App, opening: Opening) -> Result<Rc<Window>> {
                 half: None,
             }),
             drops: RefCell::new(None),
-            bin_watch: if detached || system::trial() { 0 } else { watch_bin(handle) },
+            bin_watch: if detached || browser || system::trial() { 0 } else { watch_bin(handle) },
             timer: Cell::new(None),
             card: load_card(handle.0 as isize),
             taskbar: OnceCell::new(),
@@ -302,7 +353,15 @@ fn create(mut app: App, opening: Opening) -> Result<Rc<Window>> {
         }
         let maximized = placement.is_some_and(|placement| placement.maximized);
         window.first_show.set(Some(first_show(maximized)));
-        window.hold_owner(true);
+        if let Some(Owner::Browser(dialog)) = owner {
+            if !dialog.present() || GetForegroundWindow() != dialog.handle || SetTimer(Some(handle), OWNER_TIMER, 250, None) == 0
+            {
+                window.cancel_question();
+                return Ok(window);
+            }
+        } else {
+            window.hold_owner(true);
+        }
         if !hidden {
             if choosing || detached {
                 window.appear();
@@ -314,7 +373,7 @@ fn create(mut app: App, opening: Opening) -> Result<Rc<Window>> {
         if !hidden && !detached {
             window.with(|state| state.app.read_places());
         }
-        if class != EXTRA && !detached {
+        if class != EXTRA && !detached && !browser {
             let _ = PostMessageW(Some(handle), WM_READY, WPARAM(0), LPARAM(0));
         }
         Ok(window)
@@ -332,13 +391,15 @@ fn watch_bin(handle: HWND) -> u32 {
     }
 }
 
-fn live(app: App, opening: Opening, only: Option<Only>, waiting: Option<questions::Waiting>) -> Result<Option<PathBuf>> {
+fn live(app: App, opening: Opening, only: Option<Only>, waiting: Option<questions::Waiting>) -> Result<Option<Choosing>> {
     let detached = app.detached.is_some();
+    let browser = app.browser_mode().is_some();
     let enabled = !detached && app.choosing.is_none() && (app.resident || settings::own_home().is_some());
     let window = create(app, opening)?;
     let card = detached.then(|| window.clone());
     let question = window.state.borrow().app.choosing.is_some().then(|| window.clone());
     let mut desk = win::Desk::new(window, enabled);
+    desk.after();
     desk.call();
     unsafe {
         let mut message = MSG::default();
@@ -358,19 +419,22 @@ fn live(app: App, opening: Opening, only: Option<Only>, waiting: Option<question
             desk.after();
         }
         drop(desk);
-        shell::keep_clipboard();
+        if !browser {
+            shell::keep_clipboard();
+        }
         // Windows may be busy for a while with work that is done already, or a window of its menu is still open.
         // Another start does not have to wait for that.
         drop(only);
-        let answer =
-            question.and_then(|window| window.state.borrow_mut().app.choosing.take()).and_then(|choosing| choosing.answer);
+        let answer = question.and_then(|window| window.state.borrow_mut().app.choosing.take());
         let native = card.and_then(|window| window.state.borrow_mut().app.detached.take());
         if let Some(card) = native.filter(|card| !card.native.is_empty()) {
             let _ = trellis_actions::desktop::windows_properties(&card.native);
         }
         trellis_actions::wait_for_shell();
         OleUninitialize();
-        Ok(answer)
+        // A lost caller may race with the final click, leaving no next message
+        // on which the normal cancellation loop would see its signal.
+        Ok(answer.filter(|_| !browser || !waiting.as_ref().is_some_and(questions::Waiting::cancelled)))
     }
 }
 
@@ -760,8 +824,12 @@ impl Window {
             }
             WM_TIMER if wparam.0 == OWNER_TIMER => {
                 // Windows only cuts the tie when the window of another program goes away.
-                if self.owner.is_some_and(|owner| !unsafe { IsWindow(Some(owner)) }.as_bool()) {
-                    self.with(|state| state.app.close());
+                match self.owner {
+                    Some(Owner::Browser(dialog)) if !dialog.present() => self.cancel_question(),
+                    Some(Owner::Folder(owner)) if !unsafe { IsWindow(Some(owner)) }.as_bool() => {
+                        self.with(|state| state.app.close());
+                    }
+                    _ => {}
                 }
                 DONE
             }
@@ -851,7 +919,13 @@ impl Window {
                 }
                 None
             }
-            WM_COPYDATA if self.closing.get() || self.state.try_borrow().is_ok_and(|state| state.app.detached.is_some()) => DONE,
+            WM_COPYDATA
+                if matches!(self.owner, Some(Owner::Browser(_)))
+                    || self.closing.get()
+                    || self.state.try_borrow().is_ok_and(|state| state.app.detached.is_some()) =>
+            {
+                DONE
+            }
             WM_COPYDATA => {
                 let data = unsafe { &*(lparam.0 as *const COPYDATASTRUCT) };
                 if data.dwData == END {
@@ -1347,7 +1421,7 @@ impl Window {
 
     /// The program that waits for a folder takes no input until it has the answer.
     fn hold_owner(&self, hold: bool) {
-        if let Some(owner) = self.owner {
+        if let Some(Owner::Folder(owner)) = self.owner {
             let _ = unsafe { EnableWindow(owner, !hold) };
             if hold {
                 unsafe { SetTimer(Some(self.handle), OWNER_TIMER, 500, None) };
@@ -1443,8 +1517,7 @@ impl Window {
         }
         self.with(|state| {
             if let Some(question) = &mut state.app.choosing {
-                question.answer = None;
-                question.wanted = None;
+                question.cancel();
                 state.app.requests.push(Request::Close);
             }
         });

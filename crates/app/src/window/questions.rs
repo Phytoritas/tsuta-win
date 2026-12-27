@@ -57,6 +57,10 @@ impl Waiting {
         unsafe { WaitForMultipleObjects(&handles[..count], false, ms) }
     }
 
+    pub(super) fn cancelled(&self) -> bool {
+        self.wait(0) != WAIT_TIMEOUT
+    }
+
     /// Wait for messages and cancellation together, without a timer or another thread.
     pub(super) fn next(&self, message: &mut MSG) -> bool {
         let (handles, count) = self.handles();

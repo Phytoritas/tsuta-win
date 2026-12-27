@@ -148,6 +148,7 @@ pub enum Command {
 /// Everything that reacts to the mouse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
+    SaveName,
     Property(crate::properties::Button),
     Names(crate::names::Button),
     /// Covers what lies below it.
@@ -350,6 +351,7 @@ impl Context {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Purpose {
+    SaveName,
     Names,
     Path,
     Find,
@@ -970,7 +972,7 @@ impl App {
         if self.choosing.is_some() {
             let folder = start.unwrap_or_else(|| self.first_place());
             self.tabs.push(Tab::default());
-            self.pane_mut().only_folders = true;
+            self.pane_mut().only_folders = self.folders_only();
             let root = self.root_for(&folder, 0);
             self.go_to(0, &root, &folder, false);
             return;
@@ -1070,6 +1072,10 @@ impl App {
 
     /// Keeps what the next start needs.
     pub fn keep(&mut self) {
+        if self.browser_mode().is_some() {
+            self.save_due = None;
+            return;
+        }
         let place = |pane: &Pane| {
             if pane.computer.is_some() {
                 return Some(OpenPane { computer: true, ..OpenPane::default() });
@@ -1387,7 +1393,7 @@ impl App {
                 }
             }
             FilesEvent::Search { id, found, folders_read, complete } => {
-                let only_folders = self.choosing.is_some();
+                let only_folders = self.folders_only();
                 if let Some(find) = self.find.as_mut().filter(|find| find.id == Some(id)) {
                     find.found.extend(found.into_iter().filter(|found| !only_folders || found.entry.folder));
                     find.folders_read = folders_read;

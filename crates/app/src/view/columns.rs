@@ -607,7 +607,8 @@ impl App {
                 return;
             }
         }
-        if kind.has_thumbnail() && !entry.online_only && self.choosing.is_none() && !trellis_files::is_wsl(path) {
+        let pictures = self.choosing.is_none() || !self.folders_only() && kind == Kind::Picture;
+        if kind.has_thumbnail() && !entry.online_only && pictures && !trellis_files::is_wsl(path) {
             let edge = (area.w * canvas.scale()).round() as u32;
             let key = ThumbnailKey { path: path.to_owned(), modified: entry.modified, size: entry.size, edge };
             let frame = self.frame;
@@ -728,7 +729,7 @@ impl App {
         }
         self.react(area, Target::FoundSpace);
         let chosen_color = if self.found().is_some() { theme.chosen } else { theme.resting };
-        let start = self.find.as_ref().filter(|_| self.choosing.is_some()).map(|find| self.label(&find.root, false));
+        let start = self.find.as_ref().filter(|_| self.folders_only()).map(|find| self.label(&find.root, false));
         let line = self.row_height();
         let Some(find) = &mut self.find else { return };
         find.area = area;

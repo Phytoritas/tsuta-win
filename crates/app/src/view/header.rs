@@ -39,7 +39,7 @@ impl App {
         let mut path = side;
         if let Some(question) = &self.choosing {
             const PATH: f32 = 4.0 + 72.0 + 66.0;
-            let room = right - 12.0 - PATH;
+            let room = right - 12.0 - PATH - if question.browser.is_some() { 30.0 } else { 0.0 };
             let wanted = side.max(start + canvas.width(&question.title, style).ceil() + 8.0);
             // Without the fonts of Windows 11 the question is a little wider.
             find_width = find_width.min((room - wanted).max(88.0));
@@ -178,7 +178,7 @@ impl App {
         let narrow = area.w < 60.0;
         let icon = if narrow { area.centered(17.0, 17.0) } else { Rect::new(area.x + 11.0, area.center().y - 8.5, 17.0, 17.0) };
         canvas.icon(Icon::Search, icon, 1.5, theme.ink_soft);
-        let choosing = self.choosing.is_some();
+        let choosing = self.folders_only();
         let hint = if choosing { words().folder_hint } else { words().search_hint };
         self.hint(area, hint);
         if narrow {
@@ -212,7 +212,7 @@ impl App {
     fn paint_path(&mut self, canvas: &mut Canvas, pane: usize, area: Rect) {
         let theme = self.theme;
         let middle = area.center().y;
-        let controls = if self.choosing.is_some() { 2 } else { 3 };
+        let controls = if self.choosing.is_some() && self.browser_mode().is_none() { 2 } else { 3 };
         let capsule = Rect::new(area.x + 2.0, middle - CAPSULE / 2.0, 30.0 * controls as f32, CAPSULE);
         self.capsule(canvas, capsule);
         let shown = &self.tab().panes[pane];

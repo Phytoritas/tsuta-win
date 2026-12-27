@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.4
+
+### New
+
+- When **Open folders in Trellis** is on and Tsuta Win is running, Trellis also helps choose files, folders and download locations in supported Windows browser dialogs. It recognizes browsers registered with Windows, including per-user installations, without changing the default browser.
+- Pick files from the same folder with Ctrl or Shift, or edit the suggested download name. **Continue** fills in the original dialog. Review the selection there before opening or saving. Press Esc or return to Windows to use the original controls instead.
+- Browser pages, automatic downloads and nonstandard pickers stay with the browser. The browser still checks file types, asks before overwriting files and handles the transfer.
+
 ## 0.3.3
 
 ### New

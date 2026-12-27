@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 use trellis_words::words;
 
+pub mod browser;
+use browser::{Browser, Mode};
+
 /// The names of folders need this much room, however narrow the sidebar of the usual window is.
 const SIDEBAR: f32 = 212.0;
 
@@ -26,6 +29,7 @@ pub struct Question {
 }
 
 pub struct Choosing {
+    pub(crate) browser: Option<Browser>,
     pub recent: Vec<PathBuf>,
     pub title: String,
     pub button: String,
@@ -40,6 +44,10 @@ pub struct Choosing {
 impl App {
     /// An app that does nothing but ask for a folder. It looks like the usual one and keeps nothing.
     pub fn to_choose(engine: Engine, settings: Settings, question: Question, now: Instant) -> App {
+        Self::picker(engine, settings, question, None, now)
+    }
+
+    fn picker(engine: Engine, settings: Settings, question: Question, browser: Option<Browser>, now: Instant) -> App {
         let mut settings = Settings {
             tabs: Vec::new(),
             beginning: Beginning::First,
@@ -54,6 +62,7 @@ impl App {
         settings.favorites.retain(|favorite| Path::new(&favorite.path).is_absolute());
         let start = question.start.or_else(|| question.recent.first().cloned());
         let choosing = Choosing {
+            browser,
             recent: question.recent,
             title: question.title.unwrap_or_else(|| words().choose_title.into()),
             button: question.button.unwrap_or_else(|| words().choose_folder.into()),
@@ -61,7 +70,8 @@ impl App {
             wanted: None,
             answer: None,
         };
-        App::begin(engine, settings, start, Some(choosing), now)
+        let tags = choosing.browser.as_ref().map(|_| crate::tags::Tags::default());
+        App::with_tags(engine, settings, start, Some(choosing), now, tags)
     }
 
     /// The folder the main button gives back. That is the one chosen where the keyboard is, or else the one whose
@@ -93,6 +103,14 @@ impl App {
 
     /// The user takes the folder that is chosen now.
     pub fn decide(&mut self) {
+        if self.browser_mode() == Some(Mode::Files) {
+            self.pick_files();
+            return;
+        }
+        if self.browser_mode() == Some(Mode::Save) && !browser::valid_name(self.save_name()) {
+            self.edit_save_name();
+            return;
+        }
         // A folder that is just being made gets its name first.
         if self.asked.values().any(|asked| asked.renamed.is_none()) {
             return;
@@ -131,6 +149,12 @@ impl App {
     pub fn allows(&self, command: Command) -> bool {
         use Command::*;
         let Some(choosing) = &self.choosing else { return true };
+        if choosing.browser.is_some() {
+            return matches!(
+                command,
+                GiveFolder | Open | Refresh | ShowHidden | Back | Forward | Parent | Find | EditPath | Quit | Visit(_) | Computer
+            ) || command == ChooseAll && self.browser_mode() == Some(Mode::Files);
+        }
         match command {
             GiveFolder | Open | NewFolder | Undo | CopyPath | Refresh | ShowHidden | Back | Forward | Parent | Find
             | EditPath | Quit | Visit(_) | Computer => true,
@@ -151,6 +175,13 @@ impl App {
     /// The menu for a folder, or for the space beside the names.
     pub fn choosing_menu(&self, context: &Context) -> Vec<MenuEntry> {
         use Command::*;
+        if self.browser_mode().is_some() {
+            let hidden = self.entry(ShowHidden, words().show_hidden, Icon::Check, "Ctrl+H");
+            return vec![
+                self.entry(Refresh, words().refresh, Icon::Refresh, "F5"),
+                MenuEntry { icon: None, checked: self.settings.show_hidden, ..hidden },
+            ];
+        }
         let line = |entry: MenuEntry| MenuEntry { line_before: true, ..entry };
         let new = self.entry(NewFolder, words().new_folder, Icon::Plus, "Ctrl+Shift+N");
         let copy = self.entry(CopyPath, words().copy_path, Icon::Link, "Ctrl+Shift+C");

@@ -9,8 +9,9 @@ pub use press::{Shortcut, WinKey};
 pub use switch::{Switch, SwitchAction};
 
 use crate::bars::Mode;
+use crate::browser::Dialogs;
 use crate::explorer::{Explorer, Place, Trellis, cabinet};
-use crate::pump::{Ear, Listener, Pump, WM_OWN};
+use crate::pump::{Ear, Listener, Pump, WM_OWN, WM_SEEN};
 use crate::windows::{Windows, trellis_path};
 use crate::workspace::link::{Owned, TrellisLink};
 use crate::{Event, Service, Sink, Trouble};
@@ -65,6 +66,7 @@ impl Keys {
                 link,
                 trellis: None,
                 explorer: None,
+                dialogs: None,
                 folders: target,
                 hook: None,
                 taskbar: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
@@ -116,6 +118,7 @@ struct Keeper {
     link: Option<Arc<Mutex<TrellisLink>>>,
     trellis: Option<Trellis>,
     explorer: Option<Explorer>,
+    dialogs: Option<Dialogs>,
     folders: Arc<AtomicIsize>,
     hook: Option<Pump<Hook>>,
     taskbar: u32,
@@ -184,9 +187,13 @@ impl Keeper {
         {
             (take.folders, take.trellis) = choices(name, value);
             take.trellis |= crate::desktop::active();
+            if take.folders && self.dialogs.as_ref().is_none_or(|d| d.program != program) {
+                self.dialogs = Dialogs::watch(self.window, program.clone());
+            }
             self.trellis = Some(Trellis::new(program, self.link.clone()));
         }
         if !take.folders {
+            self.dialogs = None;
             self.folders.store(0, Ordering::Relaxed);
             self.explorer = None;
         } else if self.explorer.is_none() {
@@ -243,9 +250,16 @@ impl Listener for Keeper {
                 );
                 if !locked.is_invalid() {
                     let _ = SHChangeNotification_Unlock(locked);
+                    if let Some(dialogs) = &mut self.dialogs {
+                        dialogs.associations_changed();
+                    }
                     self.read();
                 }
             },
+            WM_SEEN => self
+                .dialogs
+                .as_mut()?
+                .event(w.0 as u32, crate::WindowId(l.0)),
             OPENED => self.explorer.as_mut()?.opened(
                 crate::WindowId(l.0),
                 w.0 as u32,

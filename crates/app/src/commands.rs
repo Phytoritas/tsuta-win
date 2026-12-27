@@ -382,7 +382,7 @@ fn return_to(pane: &mut Pane, name: OsString) {
 
 /// The preview.
 impl App {
-    fn chosen_item(&self) -> Option<(PathBuf, Entry)> {
+    pub(crate) fn chosen_item(&self) -> Option<(PathBuf, Entry)> {
         let only = |selection: &Selection| selection.chosen.first().copied().filter(|_| selection.chosen.len() == 1);
         if let Some(find) = self.found() {
             let found = find.found.get(only(&find.selection)?)?;
@@ -517,7 +517,10 @@ impl App {
 
     /// Keeps a new name as if Enter had been pressed, and drops everything else that was typed.
     pub fn end_editing(&mut self) {
-        let keeps = matches!(&self.editing, Some(Editing { purpose: Purpose::Rename { .. } | Purpose::Favorite(_), .. }));
+        let keeps = matches!(
+            &self.editing,
+            Some(Editing { purpose: Purpose::Rename { .. } | Purpose::Favorite(_) | Purpose::SaveName, .. })
+        );
         if !keeps || !self.finish_editing() {
             self.cancel_editing();
         }
@@ -571,6 +574,10 @@ impl App {
         editing.field.settle();
         let text = editing.field.text().trim().to_owned();
         match editing.purpose.clone() {
+            Purpose::SaveName => {
+                let name = editing.field.text().to_owned();
+                self.keep_save_name(name);
+            }
             Purpose::Names => {
                 self.names_button(crate::names::Button::Apply);
                 return self.batch.is_none();
@@ -670,6 +677,9 @@ impl App {
 
     /// Opens a file with its program. A shortcut to a folder leads there.
     pub fn open_file(&mut self, path: &Path) {
+        if self.choosing.is_some() {
+            return;
+        }
         let is_shortcut = path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("lnk"));
         if !is_shortcut || !self.find_goal(path.to_owned(), false, goal::of_shortcut) {
             self.engine.actions.open(path);
@@ -709,6 +719,7 @@ impl App {
         let folder = match goal {
             Goal::Folder(folder) => folder,
             Goal::File => path.parent().unwrap_or(&path).to_owned(),
+            Goal::Program if self.choosing.is_some() => return,
             Goal::Program => return self.engine.actions.open(&path),
             Goal::Nothing => {
                 return self.say((words().path_missing)(&path.to_string_lossy()), None, true);
@@ -731,7 +742,7 @@ impl App {
             let root = self.root_for(&folder, self.tab().active);
             self.add_tab(&root, &folder);
         }
-        if is_file && self.choosing.is_none() {
+        if is_file && !self.folders_only() {
             self.reveal_in(beside.unwrap_or(self.tab().active), &[path], false);
         }
     }
@@ -953,6 +964,9 @@ impl App {
                 }
                 _ => self.window_command(command, pane),
             }
+        } else if command == Command::GiveFolder && self.browser_mode().is_some() {
+            // Do not clone a potentially large Ctrl+A selection before validating it.
+            self.decide();
         } else if matches!(command, Command::Tiles | Command::Computer | Command::Parent) {
             self.window_command(command, pane);
         } else if let Some(context) = self.context() {
@@ -986,6 +1000,7 @@ impl App {
         let Context { pane, folder, parent, items } = context;
         match command {
             Command::GiveFolder => self.decide(),
+            Command::Open if self.browser_mode().is_some() && !one_folder => self.decide(),
             Command::Open => match first {
                 Some(path) if one_folder => self.enter(pane, &path),
                 Some(_) if count > OPEN_AT_ONCE => {
@@ -1357,8 +1372,12 @@ impl App {
     }
 
     fn choose_all(&mut self) {
+        let files_only = self.browser_mode().is_some();
         if let Some(find) = self.found_mut() {
             find.selection.all(find.found.len());
+            if files_only {
+                find.selection.chosen.retain(|row| !find.found[*row].entry.folder);
+            }
             self.choice_changed(false);
             return;
         }
@@ -1376,6 +1395,9 @@ impl App {
         };
         if column.lines.rows() > 0 {
             column.choose_all();
+            if files_only && let Some(listing) = &column.listing {
+                column.selection.chosen.retain(|row| !listing.entries[*row].folder);
+            }
             self.follow_choice(pane, focus);
         }
     }
