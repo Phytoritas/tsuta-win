@@ -1,11 +1,18 @@
 //! Read-only markup. No scripts, browser, HTTP client or notebook kernel.
 mod html;
+mod preview;
+#[cfg(not(feature = "formats"))]
+use crate::flow::measures::*;
+#[cfg(feature = "formats")]
+use crate::{api::Document, flow::package::*};
 use crate::{
-    api::{Document, Ink, Trouble},
-    flow::{package::*, *},
+    api::{Ink, Trouble},
+    flow::*,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use html::Images;
+pub use preview::Markdown;
+#[cfg(feature = "formats")]
 use serde_json::Value;
 use std::path::Path;
 
@@ -49,6 +56,7 @@ fn embedded(base64: &str) -> Option<Source> {
         .collect::<Vec<_>>();
     Some(Source::Bytes(STANDARD.decode(encoded).ok()?.into()))
 }
+#[cfg(feature = "formats")]
 fn decode(bytes: &[u8]) -> String {
     if let Some((enc, offset)) = encoding_rs::Encoding::for_bom(bytes) {
         return enc.decode(&bytes[offset..]).0.into_owned();
@@ -69,6 +77,7 @@ fn markdown(s: &str, ink: Ink, images: Images) -> Vec<Block> {
     pulldown_cmark::html::push_html(&mut html, Parser::new_ext(s, flags));
     html::read(&html, ink, images)
 }
+#[cfg(feature = "formats")]
 fn lines(value: &Value) -> String {
     if let Some(a) = value.as_array() {
         a.iter().filter_map(|v| v.as_str()).collect()
@@ -76,6 +85,7 @@ fn lines(value: &Value) -> String {
         value.as_str().unwrap_or("").to_owned()
     }
 }
+#[cfg(feature = "formats")]
 fn code(blocks: &mut Vec<Block>, ink: Ink, text: &str, input: bool) {
     let mut p = paragraph(ink);
     p.left = 10.;
@@ -88,6 +98,7 @@ fn code(blocks: &mut Vec<Block>, ink: Ink, text: &str, input: bool) {
     p.add(text.trim_end());
     blocks.push(p.into())
 }
+#[cfg(feature = "formats")]
 fn notebook(data: &[u8], ink: Ink, path: &Path) -> Result<Vec<Block>, Trouble> {
     let doc: Value = serde_json::from_slice(data).map_err(|_| Trouble::Broken)?;
     let cells = doc["cells"].as_array().ok_or(Trouble::Broken)?;
@@ -136,6 +147,7 @@ fn notebook(data: &[u8], ink: Ink, path: &Path) -> Result<Vec<Block>, Trouble> {
     }
     Ok(blocks)
 }
+#[cfg(feature = "formats")]
 fn epub(bytes: &[u8], ink: Ink) -> Result<Vec<Block>, Trouble> {
     let pkg = Package::new(bytes)?;
     let container = pkg.xml("META-INF/container.xml")?;
@@ -179,6 +191,7 @@ fn epub(bytes: &[u8], ink: Ink) -> Result<Vec<Block>, Trouble> {
     }
     Ok(blocks)
 }
+#[cfg(feature = "formats")]
 pub fn open(path: &Path, bytes: &[u8], ink: Ink) -> Result<Box<dyn Document>, Trouble> {
     let ext = path
         .extension()
@@ -208,5 +221,5 @@ pub fn open(path: &Path, bytes: &[u8], ink: Ink) -> Result<Box<dyn Document>, Tr
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "formats"))]
 mod tests;

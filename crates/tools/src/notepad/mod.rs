@@ -1,6 +1,7 @@
 mod document;
 mod encoding;
 mod lines;
+mod markdown;
 mod printing;
 mod search;
 mod session;
@@ -13,7 +14,7 @@ use session::Journal;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const NEW: u64 = 1;
 const OPEN: u64 = 2;
@@ -49,9 +50,21 @@ const ZOOM_OUT: u64 = 31;
 const RESET: u64 = 32;
 const LIST: u64 = 33;
 const REOPEN: u64 = 34;
+const TOGGLE: u64 = 35;
+const SPLIT: u64 = 36;
+const PREVIEW: u64 = 37;
+const DEFAULTS: u64 = 38;
+const READ_SCROLL: u64 = 39;
 const TAB: u64 = 100;
 const ENCODINGS: [Encoding; 6] =
     [Encoding::Utf8, Encoding::Utf8Bom, Encoding::Le, Encoding::Be, Encoding::Korean, Encoding::Western];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mode {
+    Source,
+    Preview,
+    Split,
+}
 
 struct Notepad {
     tabs: Vec<Document>,
@@ -72,6 +85,9 @@ struct Notepad {
     wrap: bool,
     numbers: bool,
     zoom: u16,
+    preview: markdown::Preview,
+    reading: bool,
+    last_edit: Option<Instant>,
 }
 
 impl Default for Notepad {
@@ -95,6 +111,9 @@ impl Default for Notepad {
             wrap: true,
             numbers: true,
             zoom: 15,
+            preview: Default::default(),
+            reading: false,
+            last_edit: None,
         }
     }
 }
@@ -164,6 +183,8 @@ impl Notepad {
 
     fn select(&mut self, index: usize) {
         self.active = index.min(self.tabs.len() - 1);
+        self.preview = Default::default();
+        self.reading = false;
         self.lines = Default::default();
         self.rows.clear();
         self.follow = true;
@@ -197,7 +218,11 @@ impl Notepad {
         {
             return Ok(false);
         }
+        let moved = doc.path() != Some(&path);
         self.doc_mut().save(&path)?;
+        if moved {
+            self.preview = Default::default();
+        }
         self.changed = true;
         self.flush()?;
         Ok(true)
@@ -222,6 +247,8 @@ impl Notepad {
     }
 
     fn edited(&mut self) {
+        self.preview.edited();
+        self.last_edit = Some(Instant::now());
         self.empty_match = None;
         self.changed = true;
         self.follow = true;
@@ -231,6 +258,7 @@ impl Notepad {
     fn search(&mut self, action: u64) -> io::Result<()> {
         let pattern = Document::search(&self.query, self.regex, self.case).map_err(io::Error::other)?;
         if action == REPLACE || action == ALL {
+            self.edit_source();
             let replacement = self.replacement.clone();
             let regex = self.regex;
             let count = self.doc_mut().substitute(&pattern, &replacement, regex, action == ALL)?;
@@ -272,6 +300,29 @@ impl Notepad {
         ])
     }
 
+    fn choose_defaults(&self, cx: &Context) -> io::Result<()> {
+        use tsuta_takeover::settings::{self, NOTEPAD_EXTENSIONS};
+        if !settings::notepad_registered() {
+            cx.notice("Tsuta Notepad", tr(
+                "먼저 Tsuta Win의 ‘Windows 대신’에서 메모장을 켜고 적용해 주세요.",
+                "First enable Notepad in Tsuta Win under “In place of Windows” and select Apply.",
+            ));
+            return Ok(());
+        }
+        let labels = std::iter::zip(NOTEPAD_EXTENSIONS, settings::notepad_defaults()).map(|(ext, selected)| {
+            let state = match selected {
+                Some(true) => tr("Tsuta 메모장이 기본 앱이에요", "Tsuta Notepad is the default"),
+                Some(false) => tr("다른 앱으로 열려요", "Opens in another app"),
+                None => tr("기본 앱을 확인할 수 없어요", "Default unavailable"),
+            };
+            format!("{ext}     {state}")
+        }).collect::<Vec<_>>();
+        let mut entries = vec![(DEFAULTS, tr("Windows에서 기본 앱 선택", "Choose defaults in Windows")), (0, "")];
+        entries.extend(labels.iter().map(|s| (DEFAULTS, s.as_str())));
+        if cx.menu(&entries) == Some(DEFAULTS) { settings::choose_notepad()?; }
+        Ok(())
+    }
+
     fn command(&mut self, cx: &mut Context, id: u64) -> io::Result<()> {
         self.message.clear();
         let choice = match id {
@@ -282,17 +333,29 @@ impl Notepad {
                 (SAVE, tr("저장", "Save")),
                 (SAVE_AS, tr("다른 이름으로 저장", "Save as")),
                 (PRINT, tr("인쇄", "Print")),
+                (DEFAULTS, tr("기본 앱 설정", "Default apps")),
                 (CLOSE, tr("탭 닫기", "Close tab")),
             ]),
             TOOLS => self.edit_menu(cx),
-            VIEW => cx.menu(&[
-                (WRAP, tr("자동 줄 바꿈", "Word wrap")),
-                (NUMBERS, tr("줄 번호", "Line numbers")),
-                (ZOOM_IN, tr("확대", "Zoom in")),
-                (ZOOM_OUT, tr("축소", "Zoom out")),
-                (RESET, tr("기본 크기", "Reset zoom")),
-                (ENCODING, tr("문자 인코딩", "Encoding")),
-            ]),
+            VIEW => {
+                let mut entries = Vec::new();
+                if self.doc().is_markdown() {
+                    entries.extend([
+                        (TOGGLE, tr("원문과 미리 보기 전환\tCtrl+Shift+V", "Toggle preview\tCtrl+Shift+V")),
+                        (SPLIT, tr("나란히 보기\tCtrl+Alt+V", "Side by side\tCtrl+Alt+V")),
+                        (0, ""),
+                    ]);
+                }
+                entries.extend([
+                    (WRAP, tr("자동 줄 바꿈", "Word wrap")),
+                    (NUMBERS, tr("줄 번호", "Line numbers")),
+                    (ZOOM_IN, tr("확대", "Zoom in")),
+                    (ZOOM_OUT, tr("축소", "Zoom out")),
+                    (RESET, tr("기본 크기", "Reset zoom")),
+                    (ENCODING, tr("문자 인코딩", "Encoding")),
+                ]);
+                cx.menu(&entries)
+            }
             LIST => {
                 let names = self.tabs.iter().map(Document::name).collect::<Vec<_>>();
                 let entries = names.iter().enumerate().map(|(i, s)| (TAB + i as u64, s.as_str())).collect::<Vec<_>>();
@@ -307,14 +370,16 @@ impl Notepad {
                 self.select(self.tabs.len() - 1);
             }
             OPEN => {
-                if let Some(path) = cx.open_file("txt") {
+                if let Some(path) = cx.open_file("") {
                     self.add(&path, None)?;
                 }
             }
             SAVE | SAVE_AS => {
                 self.save(cx, id == SAVE_AS)?;
             }
-            PRINT => printing::print(cx.hwnd, self.doc()).map_err(io::Error::other)?,
+            PRINT => printing::print(cx.hwnd, self.doc(), self.reading()).map_err(io::Error::other)?,
+            DEFAULTS => self.choose_defaults(cx)?,
+            TOGGLE | SPLIT => self.switch(id),
             CLOSE => {
                 if self.doc().dirty()
                     && !cx.confirm(
@@ -334,7 +399,7 @@ impl Notepad {
             FIND => {
                 let selected = self.doc().selected();
                 if selected.len() <= 4096 && !selected.is_empty() {
-                    self.query = self.doc().text(selected);
+                    self.query = self.selection();
                 }
                 self.finding = true;
                 cx.focus(QUERY);
@@ -383,17 +448,18 @@ impl Notepad {
                 }
             }
             UNDO | REDO => {
+                self.edit_source();
                 self.doc_mut().undo(id == REDO);
                 self.edited();
             }
             COPY | CUT => {
                 let selection = self.doc().selected();
-                if !selection.is_empty() && cx.copy_text(&self.doc().text(selection)) && id == CUT {
+                if !selection.is_empty() && cx.copy_text(&self.selection()) && id == CUT && !self.reading() {
                     self.text("")?;
                 }
             }
             PASTE => {
-                if let Some(s) = cx.paste() {
+                if !self.reading() && let Some(s) = cx.paste() {
                     self.text(&s)?;
                 }
             }
@@ -414,7 +480,7 @@ impl Notepad {
                     self.follow = true;
                 }
             }
-            ZOOM_IN => self.zoom = self.zoom.saturating_add(1),
+            ZOOM_IN => self.zoom = self.zoom.saturating_add(1).min(90),
             ZOOM_OUT => self.zoom = self.zoom.saturating_sub(1).max(6),
             RESET => self.zoom = 15,
             id if id >= TAB => self.select((id - TAB) as usize),
@@ -439,6 +505,8 @@ impl Notepad {
                 89 => REDO,
                 67 => COPY,
                 88 => CUT,
+                86 if cx.shift && self.doc().is_markdown() => TOGGLE,
+                86 if cx.alt && self.doc().is_markdown() => SPLIT,
                 86 => PASTE,
                 65 => SELECT,
                 71 => GOTO,
@@ -456,6 +524,16 @@ impl Notepad {
             };
             if id != 0 {
                 return self.command(cx, id);
+            }
+        }
+        if self.reading() {
+            match key {
+                38 | 40 | 33 | 34 => {
+                    self.read_scroll(key);
+                    return Ok(());
+                }
+                8 | 46 | 13 | 9 => return Ok(()),
+                _ => {}
             }
         }
         let doc = self.doc();
@@ -553,10 +631,16 @@ impl Tool for Notepad {
         {
             ui.tab(button(i as f32 * 57., 32., 55.), id, label, id == FIND && self.finding);
         }
-        if area.w > 460. {
+        let mut y = 64.;
+        if self.doc().is_markdown() {
+            let mode = self.doc().mode();
+            let (x, row) = if area.w < 490. { y += 31.; (0., 63.) } else { (area.w - 204., 32.) };
+            let label = if mode == Mode::Preview { tr("원문 편집", "Edit source") } else { tr("미리 보기", "Preview") };
+            ui.button(button(x, row, 101.), TOGGLE, label);
+            ui.tab(button(x + 104., row, 100.), SPLIT, tr("나란히 보기", "Side by side"), mode == Mode::Split);
+        } else if area.w > 460. {
             ui.tab(button(area.w - 114., 32., 112.), WRAP, tr("자동 줄 바꿈", "Word wrap"), self.wrap);
         }
-        let mut y = 64.;
         if self.finding {
             let split = area.w < 610.;
             let width = if split { area.w * 0.5 } else { (area.w - 318.) * 0.5 };
@@ -581,7 +665,7 @@ impl Tool for Notepad {
             ui.icon_button(button(area.w - 27., y, 27.), 55, Icon::Close, tr("찾기 닫기", "Close search"));
             y += 31.;
         }
-        self.draw_text(ui, Rect::new(area.x, area.y + y, area.w, area.h - y - 29.));
+        self.draw_document(ui, Rect::new(area.x, area.y + y, area.w, area.h - y - 29.));
         let bottom = area.h - 27.;
         let eol = match self.doc().eol() {
             "\n" => "LF",
@@ -601,9 +685,10 @@ impl Tool for Notepad {
         let tick = matches!(event, Event::Tick);
         let result = (|| -> io::Result<()> {
             match event {
-                Event::Tick if self.changed => self.flush()?,
+                // Rendering also wakes the window with Tick. Wait for typing to pause before journaling.
+                Event::Tick if self.changed && self.last_edit.is_none_or(|t| t.elapsed() >= Duration::from_millis(1100)) => self.flush()?,
                 Event::Key(key) => self.key(cx, key)?,
-                Event::Text(text) => self.text(&text)?,
+                Event::Text(text) if !self.reading() => self.text(&text)?,
                 Event::Input(QUERY, value) => {
                     self.empty_match = None;
                     self.query = value;
@@ -612,6 +697,7 @@ impl Tool for Notepad {
                 Event::Submit(QUERY) => self.search(NEXT)?,
                 Event::Submit(WITH) => self.search(REPLACE)?,
                 Event::Click(EDIT) | Event::Drag(EDIT) | Event::Double(EDIT) => {
+                    self.reading = false;
                     let at = self.index_at(cx.point);
                     if matches!(event, Event::Double(_)) {
                         let start = self.doc().line_start(at);
@@ -624,21 +710,27 @@ impl Tool for Notepad {
                     cx.blur();
                 }
                 Event::Right(EDIT) => {
+                    self.reading = false;
                     cx.blur();
                     if let Some(id) = self.edit_menu(cx) {
                         self.command(cx, id)?;
                     }
                 }
+                Event::Click(PREVIEW) | Event::Drag(PREVIEW) | Event::Double(PREVIEW)
+                | Event::Right(PREVIEW) | Event::Release(PREVIEW) => self.preview_pointer(cx, event)?,
                 Event::Click(55) => {
                     self.finding = false;
                     cx.blur();
                 }
                 Event::Click(id) => self.command(cx, id)?,
                 Event::Wheel(steps) if cx.ctrl => self.command(cx, if steps > 0 { ZOOM_IN } else { ZOOM_OUT })?,
+                Event::Wheel(steps) if self.doc().mode() == Mode::Preview || self.preview.contains(cx.point) => {
+                    self.scroll_preview(-steps as f32 * self.zoom as f32 * 4.5)
+                }
                 Event::Wheel(steps) => self.scroll(steps * 3),
-                Event::Scroll(SCROLL, pos) => {
+                Event::Scroll(SCROLL | READ_SCROLL, pos) => {
                     let at = self.doc().boundary(pos);
-                    self.doc_mut().top = self.doc().nearby_start(at, 4096);
+                    self.doc_mut().top = if matches!(event, Event::Scroll(READ_SCROLL, _)) { at } else { self.doc().nearby_start(at, 4096) };
                     self.follow = false;
                 }
                 Event::Drop(files) => {

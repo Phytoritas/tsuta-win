@@ -2758,6 +2758,7 @@ dependencies = [
  "roxmltree 0.21.3",
  "serde",
  "serde_json",
+ "trellis-documents",
  "trellis-words",
  "tsuta-index",
  "tsuta-shell",

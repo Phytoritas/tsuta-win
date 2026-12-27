@@ -19,6 +19,7 @@ fn upload(rt: &ID2D1RenderTarget, pic: &Picture) -> WinResult<ID2D1Bitmap> {
         )
     }
 }
+#[cfg(feature = "formats")]
 fn decode(data: &[u8], width: u32, height: u32) -> Option<Picture> {
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
     struct Apartment;
@@ -57,6 +58,7 @@ fn decode(data: &[u8], width: u32, height: u32) -> Option<Picture> {
 
 // A group of large pictures can dominate a slide. Only compressed bytes and
 // decoded pixels cross threads. COM objects stay in their creating apartment.
+#[cfg(feature = "formats")]
 fn predecode(page: &Page, scale: f32) -> std::collections::HashMap<usize, Picture> {
     let mut jobs = Vec::new();
     let mut budget = 24usize << 20;

@@ -9,8 +9,34 @@ use std::{
 use windows::{Win32::Storage::FileSystem::*, core::HSTRING};
 pub(super) enum Images<'a> {
     Local(&'a Path),
+    #[cfg(feature = "formats")]
     Embedded(&'a Package, &'a str),
     None,
+}
+
+// The Markdown writer escapes UTF-8 names, including Hangul. Check paths *after*
+// decoding them, so encoded separators and dot segments cannot evade validation.
+fn image_name(value: &str) -> Option<String> {
+    if value.is_empty() || value.len() > 32768 {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(value.len());
+    let mut input = value.bytes();
+    while let Some(byte) = input.next() {
+        let decoded = if byte == b'%' {
+            let hi = (input.next()? as char).to_digit(16)?;
+            let lo = (input.next()? as char).to_digit(16)?;
+            (hi * 16 + lo) as u8
+        } else {
+            byte
+        };
+        if decoded.is_ascii_control() || matches!(decoded, b':' | b'\\') {
+            return None;
+        }
+        bytes.push(decoded);
+    }
+    let name = String::from_utf8(bytes).ok()?;
+    (!name.starts_with('/') && !name.split('/').any(|part| part.trim_end() == "..")).then_some(name)
 }
 
 impl Images<'_> {
@@ -20,11 +46,10 @@ impl Images<'_> {
         }
         match self {
             Self::None => None,
+            #[cfg(feature = "formats")]
             Self::Embedded(pkg, key) => Some(Source::Part((*pkg).clone(), resolve(key, value)?)),
             Self::Local(path) => {
-                if value.is_empty() || value.contains([':', '\\']) || value.starts_with('/') {
-                    return None;
-                }
+                let name = image_name(value)?;
                 let mut file = path.parent()?.to_owned();
                 let Component::Prefix(prefix) = file.components().next()? else {
                     return None;
@@ -48,7 +73,6 @@ impl Images<'_> {
                         return None;
                     }
                 }
-                let name = value.replace("%20", " ");
                 let components = Path::new(&name).components();
                 let mut count = 0;
                 for part in components {
@@ -60,7 +84,7 @@ impl Images<'_> {
                     };
                     let part = part.to_str()?;
                     let raw = part.split('.').next()?.trim().to_ascii_uppercase();
-                    if raw.is_empty()
+                    if raw.is_empty() || part.ends_with(['.', ' '])
                         || matches!(raw.as_str(), "CON" | "PRN" | "NUL" | "AUX")
                         || raw
                             .strip_prefix("COM")
@@ -116,6 +140,14 @@ impl Images<'_> {
                 Some(Source::Bytes(bytes.into()))
             }
         }
+    }
+}
+
+#[test]
+fn local_names_use_utf8_and_stay_under_the_document() {
+    assert_eq!(image_name("%ED%95%9C%20%EA%B8%80.bmp").as_deref(), Some("한 글.bmp"));
+    for value in ["%2F%2Fshare/test.png", "a/%2e%2e/file.png", "C%3a/foo.png", "%5c%5Chost/file.png", "a%00.png"] {
+        assert!(image_name(value).is_none());
     }
 }
 #[derive(Clone)]
@@ -393,6 +425,7 @@ impl Reader<'_> {
             }
             "del" | "strike" | "s" => s.font.strike = true,
             "a" => {
+                s.font.href = n.attr("href").filter(|s| s.len() <= 4096).map(Into::into);
                 s.font.color = self.ink.accent;
                 s.font.underline = true
             }
@@ -405,7 +438,10 @@ impl Reader<'_> {
                 s.font = mono(self.ink)
             }
             "code" | "kbd" => {
-                s.font = mono(self.ink);
+                s.font = Font {
+                    href: s.font.href.clone(),
+                    ..mono(self.ink)
+                };
                 s.font.highlight = Some(shade(self.ink))
             }
             "blockquote" => {
@@ -473,9 +509,11 @@ impl Reader<'_> {
                         self.images.load(v)
                     })
                 {
-                    if let Source::Bytes(bytes) = &src {
-                        self.budget = self.budget.saturating_sub(bytes.len())
-                    }
+                    self.budget = self.budget.saturating_sub(match &src {
+                        Source::Bytes(bytes) => bytes.len(),
+                        #[cfg(feature = "formats")]
+                        Source::Part(..) => 0,
+                    });
                     self.flush();
                     self.blocks.push(Block::Image(Image::new(
                         src,

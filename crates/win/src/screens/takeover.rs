@@ -5,6 +5,7 @@ use crate::parts::{self, body, fact, strong};
 use crate::state::{Command, State, What};
 use crate::words::{self, either};
 use std::time::Duration;
+use tsuta_takeover::settings::{NOTEPAD_EXTENSIONS, NOTEPAD_PAGE, notepad_defaults};
 use tsuta_takeover::{PARTS, Part, Tool};
 use tsuta_ui::canvas::{Align, Canvas};
 use tsuta_ui::desk::{BELOW_BAR, BUTTON_HEIGHT, BUTTON_RADIUS, ROW_RADIUS};
@@ -29,6 +30,7 @@ fn shell_note() -> &'static str {
 enum Spot {
     Choice(usize),
     Defaults,
+    NotepadDefaults,
     Restore,
     Apply,
     Close,
@@ -62,13 +64,34 @@ pub struct Pane {
     down: Option<Spot>,
     focus: Option<Spot>,
     confirm: bool,
+    defaults: String,
 }
 
 impl Pane {
     fn read(&mut self, state: &State) {
         self.before = state.takeover;
         self.on = PARTS.map(|part| self.before.is_some_and(|before| before.enabled(part)));
+        self.defaults.clear();
+        if self.before.is_some_and(|state| state.enabled(Part::Tool(Tool::Notepad))) {
+            let status = std::iter::zip(NOTEPAD_EXTENSIONS, notepad_defaults())
+                .map(|(ext, active)| {
+                    format!(
+                        "{ext} {}",
+                        match active {
+                            Some(true) => "✓",
+                            Some(false) => "–",
+                            None => "?",
+                        }
+                    )
+                })
+                .collect::<Vec<_>>();
+            self.defaults = format!("{}\n{}", either("메모장이 기본 앱인 형식", "Notepad defaults"), status.join("   "));
+        }
         self.confirm = false;
+    }
+
+    fn show_defaults(&self) -> bool {
+        !self.defaults.is_empty() && !self.confirm && !self.dirty()
     }
 
     fn changes(&self) -> Vec<(Part, bool)> {
@@ -81,7 +104,7 @@ impl Pane {
         })
     }
 
-    fn details(&self, state: &State) -> &'static str {
+    fn details(&self, state: &State) -> &str {
         if state.changing_windows {
             return either("설정을 바꾸고 있어요", "Applying changes…");
         }
@@ -129,8 +152,13 @@ impl Pane {
             either("적용할 때 관리자 승인이 필요할 수 있어요.", "Windows may ask for administrator approval.")
         } else if before.shared_search() {
             either("다른 계정에서도 Windows 검색을 꺼 두었어요.", "Another account has turned off Windows Search on this PC.")
+        } else if self.show_defaults() {
+            &self.defaults
         } else {
-            either("파일을 열 앱은 Windows 기본 앱에서 선택해요.", "Choose file types in Windows Default apps.")
+            either(
+                "메모장을 켜고 적용하면 Windows 기본 앱에서 텍스트와 마크다운 파일을 연결할 수 있어요.",
+                "Turn on Notepad and select Apply to choose it for text and Markdown files in Windows Default apps.",
+            )
         }
     }
 
@@ -138,6 +166,7 @@ impl Pane {
         match spot {
             Spot::Choice(i) => choice(PARTS[i]).1,
             Spot::Defaults => either("기본 앱", "Default apps"),
+            Spot::NotepadDefaults => either("메모장 기본 앱", "Notepad defaults"),
             Spot::Restore => either("모두 끄기", "Turn all off"),
             Spot::Apply if self.confirm => either("확인", "Confirm"),
             Spot::Apply => either("적용", "Apply"),
@@ -158,6 +187,7 @@ impl Pane {
                 Rect::new(pane.x + 10.0, y, pane.w - 20.0, height - 1.0)
             }
             Spot::Defaults => Rect::new(pane.x + 14.0, bottom, width, BUTTON_HEIGHT),
+            Spot::NotepadDefaults => Rect::new(pane.right() - 14.0 - width, bottom - 43.0, width, BUTTON_HEIGHT),
             Spot::Restore => Rect::new(pane.x + 21.0 + width, bottom, width, BUTTON_HEIGHT),
             Spot::Apply => Rect::new(pane.right() - 14.0 - width, bottom, width, BUTTON_HEIGHT),
             Spot::Close => Rect::new(pane.right() - 40.0, pane.y + 10.0, 28.0, 28.0),
@@ -165,12 +195,16 @@ impl Pane {
     }
 
     fn spots(&self) -> impl Iterator<Item = Spot> {
-        (self.first..self.first + self.rows).map(Spot::Choice).chain([Spot::Defaults, Spot::Restore, Spot::Apply, Spot::Close])
+        (self.first..self.first + self.rows)
+            .map(Spot::Choice)
+            .chain([Spot::Defaults, Spot::Restore, Spot::Apply, Spot::Close])
+            .chain(self.show_defaults().then_some(Spot::NotepadDefaults))
     }
 
     fn enabled(&self, spot: Spot, state: &State) -> bool {
         match spot {
             Spot::Close | Spot::Defaults => true,
+            Spot::NotepadDefaults => self.show_defaults() && !state.changing_windows,
             _ if state.changing_windows || self.before.is_none() => false,
             Spot::Restore => self.on.contains(&true),
             Spot::Apply => self.dirty(),
@@ -191,6 +225,7 @@ impl Pane {
             Spot::Choice(index) => self.on[index] = !self.on[index],
             Spot::Close => cx.orders.close(),
             Spot::Defaults => cx.send(Command::System(crate::session::Action::Page("defaultapps"))),
+            Spot::NotepadDefaults => cx.send(Command::System(crate::session::Action::Page(NOTEPAD_PAGE))),
             Spot::Restore => self.on.fill(false),
             Spot::Apply if !confirmed => self.confirm = true,
             Spot::Apply => cx.send(Command::Takeover(self.changes())),
@@ -199,7 +234,8 @@ impl Pane {
     }
 
     fn step(&mut self, back: bool, cx: &mut Cx) {
-        let choices = (0..COUNT).map(Spot::Choice).chain([Spot::Defaults, Spot::Restore, Spot::Apply, Spot::Close]);
+        let choices =
+            (0..COUNT).map(Spot::Choice).chain([Spot::Defaults, Spot::Restore, Spot::Apply, Spot::Close, Spot::NotepadDefaults]);
         let spots: Vec<_> = choices.filter(|&spot| self.enabled(spot, cx.state)).collect();
         let from = self.focus.and_then(|at| spots.iter().position(|&spot| spot == at));
         let next = if back { from.unwrap_or(0) + spots.len() - 1 } else { from.map_or(0, |i| i + 1) };
@@ -270,7 +306,8 @@ impl Panel for Pane {
         );
         let story = Rect::new(title.x, title.bottom() + 4.0, pane.w - 40.0, TOP - 41.0);
         canvas.paragraph(text, story, fact(dark), desk.ink_soft);
-        let note = Rect::new(title.x, pane.bottom() - BOTTOM + 7.0, pane.w - 40.0, 38.0);
+        let width = if self.show_defaults() { self.area(Spot::NotepadDefaults).x - title.x - 5.0 } else { pane.w - 40.0 };
+        let note = Rect::new(title.x, pane.bottom() - BOTTOM + 7.0, width, 38.0);
         canvas.paragraph(self.details(view.state), note, fact(dark), if self.confirm { desk.accent } else { desk.ink_soft });
         for spot in self.spots() {
             let area = self.area(spot);
@@ -384,6 +421,8 @@ impl Panel for Pane {
                 area: self.area(spot),
                 name: if spot == Spot::Choice(0) {
                     format!("{}. {}", self.name(spot), shell_note())
+                } else if spot == Spot::NotepadDefaults {
+                    self.defaults.clone()
                 } else {
                     self.name(spot).into()
                 },
@@ -401,6 +440,31 @@ mod tests {
     use crate::state::Part as Page;
     use tsuta_ui::graphics::Device;
     use tsuta_ui::layers::Stage;
+
+    #[test]
+    fn defaults_are_distinct_from_apply_and_never_overwrite_a_confirmation() {
+        let _language = words::speak(trellis_words::Language::English);
+        let state = crate::demo::state_of(Some(Screen::Takeover), Page::Usual, false);
+        let mut pane = Pane {
+            before: state.takeover,
+            pane: Rect::new(0., 0., 418., 590.),
+            ..Default::default()
+        };
+        assert!(pane.details(&state).contains("Turn on Notepad"));
+        assert!(!pane.show_defaults());
+        pane.defaults = format!("Notepad defaults\n{}", NOTEPAD_EXTENSIONS.join(" "));
+        let open = pane.area(Spot::NotepadDefaults);
+        assert!(open.bottom() < pane.area(Spot::Apply).y);
+        assert_eq!(pane.hit(open.center(), &state), Some(Spot::NotepadDefaults));
+        for ext in NOTEPAD_EXTENSIONS {
+            assert!(pane.details(&state).contains(ext));
+        }
+        pane.on[3] = true;
+        assert!(!pane.show_defaults());
+        pane.confirm = true;
+        assert!(!pane.details(&state).contains(".txt"));
+        assert_eq!(pane.hit(open.center(), &state), None);
+    }
 
     #[test]
     fn a_single_confirmation_sends_only_requested_changes() {

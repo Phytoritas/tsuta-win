@@ -3,12 +3,52 @@
 use std::io;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+use windows::Win32::UI::Shell::{ASSOCF_NONE, ASSOCSTR_PROGID, AssocQueryStringW};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::w;
+use windows::core::{HSTRING, PWSTR, w};
 
 const TAG: usize = u32::from_le_bytes(*b"TsWS") as usize;
 const SETTINGS: &str = "ms-settings:";
 const PACKAGE: &str = "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
+
+pub const NOTEPAD_NAME: &str = "Tsuta Notepad";
+pub const NOTEPAD_PAGE: &str = "defaultapps?registeredAppUser=Tsuta%20Notepad";
+pub const NOTEPAD_EXTENSIONS: [&str; 4] = [".txt", ".md", ".markdown", ".log"];
+
+pub fn notepad_registered() -> bool {
+    super::registry::read(HKEY_CURRENT_USER, r"Software\RegisteredApplications", NOTEPAD_NAME)
+        .is_ok_and(|value| value == Some(super::registry::Value::text(r"Software\Tsuta Win\notepad\Capabilities")))
+}
+
+/// Query the effective association, not the list of programs offering to open a file.
+pub fn notepad_defaults() -> [Option<bool>; 4] {
+    NOTEPAD_EXTENSIONS.map(|ext| {
+        let mut buffer = [0u16; 512];
+        let mut size = buffer.len() as u32;
+        let result = unsafe {
+            AssocQueryStringW(
+                ASSOCF_NONE,
+                ASSOCSTR_PROGID,
+                &HSTRING::from(ext),
+                None,
+                Some(PWSTR(buffer.as_mut_ptr())),
+                &mut size,
+            )
+        };
+        if result.0 != 0 {
+            return None;
+        }
+        let end = buffer.iter().position(|&ch| ch == 0)?;
+        Some(String::from_utf16_lossy(&buffer[..end]).eq_ignore_ascii_case("Tsuta.Win.notepad"))
+    })
+}
+
+pub fn choose_notepad() -> io::Result<()> {
+    let page = if notepad_registered() { NOTEPAD_PAGE } else { "defaultapps" };
+    let uri = format!("{SETTINGS}{page}");
+    if ask(&uri)? { Ok(()) } else { launch(&uri) }
+}
 
 pub fn page(text: &str) -> Option<&str> {
     if text.get(..SETTINGS.len()).is_some_and(|scheme| scheme.eq_ignore_ascii_case(SETTINGS)) {
@@ -78,6 +118,7 @@ mod tests {
 
     #[test]
     fn settings_relay_never_accepts_a_program_or_another_scheme() {
+        assert_eq!(NOTEPAD_PAGE, format!("defaultapps?registeredAppUser={}", NOTEPAD_NAME.replace(' ', "%20")));
         for wrong in ["", "ms-settings", "file:ms-settings:test", "app.exe", "ms-settings:\0", "ms-settings:\n--quit"] {
             assert_eq!(page(wrong), None);
         }

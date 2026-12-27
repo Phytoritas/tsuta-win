@@ -77,6 +77,9 @@ pub struct Draft {
     original_len: u64,
     pieces: Vec<Piece>,
     encoding: Encoding,
+    // A forced encoding (e.g. /w) need not have a signature on disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unsigned: Option<Encoding>,
     eol: String,
     caret: usize,
     dirty: bool,
@@ -94,6 +97,7 @@ struct Change {
 }
 
 pub struct Document {
+    pub mode: Option<super::Mode>,
     // Retain the non-write-sharing file handle until the view is dropped.
     view: Option<Arc<Mmap>>,
     file: Option<Arc<File>>,
@@ -117,6 +121,7 @@ fn span(pieces: &[Piece]) -> usize {
 impl Default for Document {
     fn default() -> Self {
         Self {
+            mode: None,
             view: None,
             file: None,
             draft: Draft { eol: "\r\n".into(), ..Default::default() },
@@ -135,6 +140,14 @@ impl Default for Document {
 }
 
 impl Document {
+    pub fn is_markdown(&self) -> bool {
+        self.path().and_then(Path::extension).is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
+    }
+
+    pub fn mode(&self) -> super::Mode {
+        if self.is_markdown() { self.mode.unwrap_or(super::Mode::Preview) } else { super::Mode::Source }
+    }
+
     pub fn open(path: &Path, force: Option<Encoding>) -> io::Result<Self> {
         let path = std::path::absolute(path)?;
         let file = OpenOptions::new().read(true).share_mode((FILE_SHARE_READ | FILE_SHARE_DELETE).0).open(&path)?;
@@ -162,6 +175,7 @@ impl Document {
             original_len: meta.len(),
             pieces,
             encoding,
+            unsigned: (skip == 0 && !encoding.bom().is_empty()).then_some(encoding),
             eol: eol.into(),
             caret: 0,
             dirty: false,
@@ -185,6 +199,7 @@ impl Document {
             original_len: self.draft.original_len,
             pieces: Vec::new(),
             encoding: self.encoding(),
+            unsigned: self.draft.unsigned,
             eol: self.draft.eol.clone(),
             caret: self.caret,
             dirty: self.dirty(),
@@ -459,6 +474,7 @@ impl Document {
     }
 
     pub fn save(&mut self, path: &Path) -> io::Result<()> {
+        let signature = if self.draft.unsigned == Some(self.encoding()) { &[][..] } else { self.encoding().bom() };
         // Revisions are per document. Two documents in one directory may
         // have the same revision, and a previous crash may leave a spare file.
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -479,7 +495,7 @@ impl Document {
         };
         let result = (|| {
             let mut out = BufWriter::new(file);
-            out.write_all(self.encoding().bom())?;
+            out.write_all(signature)?;
             self.write_bytes(&mut out)?;
             out.flush()?;
             out.get_ref().sync_all()?;
@@ -495,13 +511,15 @@ impl Document {
         }
         result?;
         let meta = std::fs::metadata(path)?;
+        if path.extension() != self.path().and_then(Path::extension) {
+            self.mode = None;
+        }
         self.draft.path = Some(std::path::absolute(path)?);
         self.draft.original_len = meta.len();
         self.draft.modified = meta.modified().ok();
         self.disk = self.draft.pieces.clone();
-        let bom = self.encoding().bom().len();
         for part in &mut self.disk {
-            part.at += bom;
+            part.at += signature.len();
         }
         self.saved = Some(self.revision);
         self.typing = false;

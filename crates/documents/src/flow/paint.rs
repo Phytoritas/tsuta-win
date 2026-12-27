@@ -25,7 +25,9 @@ pub struct Renderer {
 }
 #[derive(Clone)]
 pub struct Layout {
-    obj: IDWriteTextLayout,
+    pub(crate) obj: IDWriteTextLayout,
+    pub(crate) bytes: usize,
+    pub(crate) links: Vec<(DWRITE_TEXT_RANGE, std::sync::Arc<str>)>,
     colors: Vec<(DWRITE_TEXT_RANGE, u32, Option<u32>, i8)>,
     em: f32,
     pub height: f32,
@@ -103,6 +105,7 @@ impl Renderer {
             text.push(32)
         }
         let mut colors = Vec::new();
+        let mut links = Vec::new();
         unsafe {
             let format = self.dw.CreateTextFormat(
                 &HSTRING::from(&base.family),
@@ -142,6 +145,9 @@ impl Renderer {
                     startPosition: start as u32,
                     length: (end - start) as u32,
                 };
+                if let Some(link) = &f.href {
+                    links.push((range, link.clone()));
+                }
                 if f.family != base.family {
                     obj.SetFontFamilyName(&HSTRING::from(&f.family), range)?
                 }
@@ -190,6 +196,8 @@ impl Renderer {
             obj.GetLineMetrics(Some(&mut lines), &mut 0)?;
             Ok(Layout {
                 obj,
+                bytes: 0,
+                links,
                 colors,
                 em: max,
                 height: metrics.height,
@@ -275,7 +283,10 @@ impl Renderer {
             let brush = rt.CreateSolidColorBrush(&color(0), None).ok()?;
             rt.BeginDraw();
             rt.Clear(Some(&page.background.map(color).unwrap_or_default()));
+            #[cfg(feature = "formats")]
             let images = predecode(page, scale);
+            #[cfg(not(feature = "formats"))]
+            let images = std::collections::HashMap::<usize, Picture>::new();
             for (index, command) in page.marks.iter().enumerate() {
                 self.paint(&rt, &brush, command, scale, images.get(&index))
             }

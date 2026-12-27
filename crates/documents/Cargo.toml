@@ -7,19 +7,19 @@ publish.workspace = true
 
 [features]
 default = ["formats"]
+# The same read-only Markdown pages in Notepad and Trellis, without the Office readers.
+markdown = ["dep:base64", "dep:pulldown-cmark", "dep:scraper"]
 # Readers of our own for Office, Hangul, web, picture and archive files. Without them there are PDF pages and the text
 # that the filters of Windows find, and a program that uses this library stays about 30 MB smaller.
 formats = [
-    "dep:base64",
+    "markdown",
     "dep:calamine",
     "dep:cfb",
     "dep:csv",
     "dep:encoding_rs",
-    "dep:pulldown-cmark",
     "dep:resvg",
     "dep:rhwp",
     "dep:roxmltree",
-    "dep:scraper",
     "dep:serde_json",
     "dep:ssfmt",
     "dep:zip",
