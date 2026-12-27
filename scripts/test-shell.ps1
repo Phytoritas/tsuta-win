@@ -748,6 +748,7 @@ function Test-Session($Data) {
     }
     if ($phase -eq 'live') {
         Test-Feature $Data 'ready' { Wait-Probe { [ShellProbe]::Value('Ready') -eq 1 } 8 }
+        Invoke-Check 'live desktop pixels' { Test-DesktopPixels $Data }
         $Data.virtual = 'unavailable without Explorer'
         $Data.store = 'not guaranteed without Explorer'
         foreach ($name in 'ShellReadyEvent','ShellStartupEvent') {
@@ -1013,6 +1014,7 @@ if ([ShellProbe]::Shell() -and !(Test-Owner 'explorer')) { throw 'The current de
 $outDirectory = if ($env:HOSTED_OUT) { $env:HOSTED_OUT } else { Join-Path $env:RUNNER_TEMP 'shell-results' }
 [void][IO.Directory]::CreateDirectory($outDirectory)
 . (Join-Path $PSScriptRoot 'shell-errors.ps1')
+. (Join-Path $PSScriptRoot 'shell-pixels.ps1')
 
 $before = [ordered]@{ phase='before' }
 $live = [ordered]@{ phase='live' }
@@ -1021,7 +1023,14 @@ try {
     Invoke-Check 'baseline' { Test-Session $before }
     Write-Host ($before | ConvertTo-Json -Depth 7 -Compress)
 
-    Invoke-Check 'live' { Test-OwnedSession $live }
+    $oldDpi = [DesktopPixels]::SetThreadDpiAwarenessContext([IntPtr](-4))
+    try {
+        Invoke-Check 'desktop fixture' { New-PixelFixture }
+        Invoke-Check 'live' { Test-OwnedSession $live }
+    } finally {
+        Invoke-Check 'restore desktop fixture' { Restore-PixelFixture }
+        [void][DesktopPixels]::SetThreadDpiAwarenessContext($oldDpi)
+    }
     foreach ($round in 1..2) { Invoke-Check "crash $round" { Test-Crash $round } }
     Invoke-Check 'Windows snap after recovery' {
         $snap = [ShellProbe]::WindowsSnap()
