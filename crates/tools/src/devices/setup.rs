@@ -317,7 +317,8 @@ mod tests {
             let mut column = |name: &str, value: fn(&Device) -> &str| {
                 audit.column(id, name, before.map(value), value(q), after.map(value));
             };
-            column("name", |d| &d.name);
+            // Without a name the ID stands in for it, and Windows gives its letters in either case.
+            column("name", |d| if d.name.eq_ignore_ascii_case(&d.id) { "" } else { &d.name });
             column("class", |d| &d.class);
             column("manufacturer", |d| &d.maker);
             column("driver_version", |d| &d.version);

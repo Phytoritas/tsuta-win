@@ -131,7 +131,7 @@ function Confirm-Install([string] $Folder, [bool] $Startup) {
     $win = Join-Path $Folder 'tsuta-win.exe'
     $trellis = Join-Path $Folder 'tsuta-trellis.exe'
     foreach ($file in $win, $trellis, (Join-Path $Folder 'tsuta-tools.exe'), (Join-Path $Folder 'tsuta-components.exe')) {
-        if ((Get-Item -LiteralPath $file).VersionInfo.ProductVersion -cne $version) { throw "Wrong version of $file." }
+        if ((Get-Item -LiteralPath $file).VersionInfo.ProductVersion.Trim() -cne $version) { throw "Wrong version of $file." }
         $built = Join-Path $root "target\release\$(Split-Path -Leaf $file)"
         if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $built).Hash) { throw "Wrong build of $file." }
     }
