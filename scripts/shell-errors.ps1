@@ -50,9 +50,23 @@ function Disable-ShellDumps {
     }
 }
 function Read-ShellDump($File) {
+    # Windows Error Reporting can still own a new dump when the last
+    # desktop switch finishes. Wait for the writer, never read a partial file.
+    $limit = [TimeSpan]::FromSeconds(15)
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        try {
+            $stream = $File.OpenRead()
+            break
+        } catch [IO.IOException] {
+            $code = $_.Exception.GetBaseException().HResult -band 0xffff
+            if ($code -notin 32,33 -or $watch.Elapsed -ge $limit) { throw }
+            Start-Sleep -Milliseconds 100
+        }
+    }
     # MINIDUMP_HEADER -> directory -> ExceptionStream and ModuleListStream.
     # Read the fixed headers, not the stack or any private process memory.
-    $reader = [IO.BinaryReader]::new($File.OpenRead())
+    $reader = [IO.BinaryReader]::new($stream)
     try {
         if ($reader.ReadUInt32() -ne 0x504d444d) { throw 'No minidump signature.' }
         $reader.BaseStream.Position = 8
