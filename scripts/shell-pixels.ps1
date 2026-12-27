@@ -342,9 +342,16 @@ function Test-DesktopPixels($Data) {
     if (!$script:activeProbe -or !$fixture) { throw 'No test desktop fixture.' }
     $list = Get-IconList
     Test-Feature $Data 'wallpaper' { Test-Pattern 'picture' $fixture.first }
-    Test-Feature $Data 'positions' {
+    Test-Feature $Data 'visibleIcons' {
+        [void](Wait-Probe { $null -ne (Get-TestIcon $list) } 6)
         $shown = [DesktopPixels]::Items($list)
         Write-Host "[Tsuta] $($shown -join ' | ')"
+        if (!$fixture.baseline) { throw 'Missing Explorer icon list.' }
+        $diff = @(Compare-Object @($fixture.baseline.Name) @($shown.Name))
+        if ($diff.Count) { Write-Host ($diff | ConvertTo-Json -Compress) }
+        $diff.Count -eq 0
+    }
+    Test-Feature $Data 'positions' {
         if (!$fixture.oldIcon) { throw 'No Explorer position available.' }
         if (!(Wait-Probe { $null -ne (Get-TestIcon $list) } 6)) { throw 'No desktop folder after takeover.' }
         Start-Sleep -Milliseconds 500
@@ -357,6 +364,7 @@ function Test-DesktopPixels($Data) {
     Test-Feature $Data 'minimizedExisting' {
         $bits = [DesktopPixels]::Arrange()
         Write-Host "[minimized] arrangement=$bits task=$([DesktopPixels]::GetTaskmanWindow()) old=$([DesktopPixels]::Position($fixture.form.Handle))"
+        $fixture.existing = Get-DesktopPicture 'minimized-existing'
         ($bits -band 8) -ne 0 -and [DesktopPixels]::Outside($fixture.form.Handle)
     }
     Test-Feature $Data 'minimizedNew' {
@@ -365,11 +373,25 @@ function Test-DesktopPixels($Data) {
         $fixture.form.WindowState = 'Minimized'
         $ok = Wait-Probe { [DesktopPixels]::Outside($fixture.form.Handle) } 4
         Write-Host "[minimized] new=$([DesktopPixels]::Position($fixture.form.Handle))"
-        $image = Get-DesktopPicture 'minimized'
-        $image.Dispose()
+        $fixture.current = Get-DesktopPicture 'minimized'
         return $ok
     }
     if ($fixture.form) { $fixture.form.Close() }
+    Test-Feature $Data 'minimizedPixels' {
+        [Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 300
+        $closed = Get-DesktopPicture 'closed'
+        try {
+            $existing = Compare-Region $closed $fixture.existing 4 ($fixture.height-94)
+            $new = Compare-Region $closed $fixture.current 4 ($fixture.height-94)
+            Write-Host "[minimized] pixels different from closed, before=$existing after=$new"
+            $existing -eq 0 -and $new -eq 0
+        } finally {
+            $closed.Dispose()
+            if ($fixture.current) { $fixture.current.Dispose() }
+            if ($fixture.existing) { $fixture.existing.Dispose() }
+        }
+    }
     Test-Feature $Data 'selectionErased' { Test-Marquee $list }
     Test-Feature $Data 'movedIconErased' { Test-MoveIcon $list }
     Test-Feature $Data 'hiddenBin' {
