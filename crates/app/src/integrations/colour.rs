@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use trellis_files::api::{DriveKind, Entry};
 use trellis_words::words;
-use tsuta_ui::emblems::Tone;
+use tsuta_ui::emblems::{Emblem, Location, Tone};
 
 #[derive(Default)]
 pub(super) struct Colours {
@@ -39,7 +39,60 @@ fn tone_in(settings: &[u8]) -> Option<Tone> {
     serde_json::from_slice::<Settings>(settings).ok()?.folder_icons
 }
 
+fn shell_place(path: &str) -> Option<Location> {
+    let path = path.trim_end_matches(['\\', '/']);
+    let name = path.get(..6).filter(|s| s.eq_ignore_ascii_case("shell:")).map_or(path, |_| &path[6..]);
+    if let Some(class) = name.strip_prefix("::") {
+        return Location::ALL.into_iter().find(|item| item.classes().iter().any(|id| class.eq_ignore_ascii_case(id)));
+    }
+    if name.len() == path.len() {
+        return None;
+    }
+    use Location::*;
+    match name.to_ascii_lowercase().as_str() {
+        "home" | "quick access" => Some(Home),
+        "gallery" => Some(Gallery),
+        "mycomputerfolder" => Some(Computer),
+        "networkplacesfolder" => Some(Network),
+        "libraries" | "userslibrariesfolder" => Some(Libraries),
+        "profile" | "usersfilesfolder" => Some(Profile),
+        "recyclebinfolder" => Some(Bin),
+        "controlpanelfolder" => Some(Controls),
+        "linux" => Some(Linux),
+        _ => None,
+    }
+}
+
 impl App {
+    pub(crate) fn location_icon(&self, location: Location) -> Option<Emblem> {
+        let tone = self.integrations.colours.usual?;
+        let full = self.integrations.places.as_ref().is_some_and(|places| places.bin_full);
+        let location = if location == Location::Bin && full { Location::FullBin } else { location };
+        Some(Emblem::Location(location, tone))
+    }
+
+    pub(crate) fn place_icon(&self, path: &Path) -> Option<Emblem> {
+        self.integrations.colours.usual?;
+        let place = if !path.is_absolute() {
+            shell_place(path.to_str()?)?
+        } else if path.parent().is_none() {
+            if trellis_files::is_wsl(path) {
+                Location::Linux
+            } else {
+                match self.drive_of(path).map(|drive| drive.kind) {
+                    Some(DriveKind::System) => Location::Computer,
+                    Some(DriveKind::Network) => Location::Network,
+                    _ if path.to_str()?.starts_with(r"\\") => Location::Network,
+                    _ => return None,
+                }
+            }
+        } else {
+            let known = &self.integrations.places.as_ref()?.pictures;
+            known.iter().find(|(folder, _)| path.as_os_str().eq_ignore_ascii_case(folder.as_os_str()))?.1
+        };
+        self.location_icon(place)
+    }
+
     pub(crate) fn folder_tone(&mut self, folder: &Path, entry: Option<&Entry>) -> Option<Tone> {
         if entry.is_some_and(|entry| !colours::marked(entry.attributes) || entry.online_only || entry.link) {
             return None;
@@ -125,6 +178,19 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_names_are_not_ordinary_folders() {
+        for place in Location::ALL {
+            for id in place.classes() {
+                assert_eq!(shell_place(&format!("shell:::{id}")), Some(place));
+                assert_eq!(shell_place(&format!("::{id}").to_lowercase()), Some(place));
+            }
+        }
+        assert_eq!(shell_place(crate::settings::RECYCLE_BIN), Some(Location::Bin));
+        assert_eq!(shell_place(r"C:\Photos\Gallery"), None);
+        assert_eq!(shell_place("Home"), None);
+    }
 
     #[test]
     fn the_choice_is_read_among_other_settings() {

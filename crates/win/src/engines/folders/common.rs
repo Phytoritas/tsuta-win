@@ -304,7 +304,7 @@ impl Key {
         Ok(unsafe { RegSetValueExW(self.0, &HSTRING::from(name), None, REG_VALUE_TYPE(*kind), Some(bytes)) }.ok()?)
     }
 
-    fn remove(&self, name: &str) -> Result<()> {
+    pub(super) fn remove(&self, name: &str) -> Result<()> {
         Ok(unsafe { RegDeleteValueW(self.0, &HSTRING::from(name)) }.ok()?)
     }
 
@@ -373,7 +373,7 @@ mod tests {
 
     impl Trial {
         fn new(name: &str) -> Self {
-            let own = format!(r"Software\Tsuta Win test {name} {}", std::process::id());
+            let own = format!(r"Software\Tsuta Test\Win {name} {}", std::process::id());
             Self(Common {
                 root: HKEY_CURRENT_USER,
                 icons: format!(r"{own}\Shell Icons"),

@@ -614,8 +614,8 @@ impl App {
     }
 
     pub(super) fn paint_folder(&mut self, canvas: &mut Canvas, path: &Path, entry: Option<&Entry>, area: Rect, strength: f32) {
-        let tone = self.folder_tone(path, entry).unwrap_or(self.usual_tone());
-        canvas.emblem(Emblem::Folder(tone), area, strength);
+        let icon = self.folder_tone(path, entry).map(Emblem::Folder).or_else(|| self.place_icon(path));
+        canvas.emblem(icon.unwrap_or_else(|| Emblem::Folder(self.usual_tone())), area, strength);
     }
 
     fn paint_page(&mut self, canvas: &mut Canvas, area: Rect, kind: Kind, look: RowLook, strength: f32) {

@@ -1901,7 +1901,8 @@ mod tests {
     #[test]
     fn every_layer_of_an_emblem_has_room_for_its_colours() {
         let canvas = Canvas::new(Device::quick().unwrap()).unwrap();
-        for emblem in emblems::Tone::ALL.map(Emblem::Folder).into_iter().chain([Emblem::Mark, Emblem::MarkDusk]) {
+        let places = emblems::Location::ALL.map(|place| Emblem::Location(place, emblems::Tone::Jade));
+        for emblem in emblems::Tone::ALL.map(Emblem::Folder).into_iter().chain([Emblem::Mark, Emblem::MarkDusk]).chain(places) {
             for layer in emblem.layers() {
                 let path = canvas.shape(|sink| trace(layer.path, true, sink)).unwrap();
                 let bounds = unsafe { path.GetBounds(None) }.unwrap();
