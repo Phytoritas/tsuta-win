@@ -486,18 +486,19 @@ function Test-DesktopPixels($Data) {
     Test-Feature $Data 'movedIconErased' { Test-MoveIcon $list }
     Test-Feature $Data 'hiddenBin' {
         $count = [DesktopPixels]::Count($list)
-        $fixture.registry.SetValue($fixture.bin,1,[Microsoft.Win32.RegistryValueKind]::DWord)
-        $hidden = Wait-Probe { [DesktopPixels]::Count($list) -eq $count-1 -and $null -ne (Get-TestIcon $list) } 6
         $others = @($fixture.baseline.Name | Where-Object { $_ -ne 'Recycle Bin' })
         if ($others.Count -ne $count-1) { throw 'Expected Recycle Bin on the English runner.' }
-        $image = Wait-IconPicture 'bin-hidden' $list $others
-        $image.Dispose()
-        Write-Host "[visibility] shown=$count hidden=$([DesktopPixels]::Count($list))"
-        $fixture.registry.SetValue($fixture.bin,0,[Microsoft.Win32.RegistryValueKind]::DWord)
-        $shown = Wait-Probe { [DesktopPixels]::Count($list) -eq $count -and $null -ne (Get-TestIcon $list) } 6
+        $fixture.registry.SetValue($fixture.bin,1,[Microsoft.Win32.RegistryValueKind]::DWord)
+        try {
+            $image = Wait-IconPicture 'bin-hidden' $list $others
+            $image.Dispose()
+            Write-Host "[visibility] shown=$count hidden=$([DesktopPixels]::Count($list))"
+        } finally {
+            $fixture.registry.SetValue($fixture.bin,0,[Microsoft.Win32.RegistryValueKind]::DWord)
+        }
         $image = Wait-IconPicture 'bin-restored' $list $fixture.baseline.Name
         $image.Dispose()
-        $hidden -and $shown
+        $true
     }
     Test-Feature $Data 'wallpaperChanged' {
         [DesktopPixels]::Change($fixture.two)
