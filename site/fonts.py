@@ -87,7 +87,7 @@ def main():
         *(feature["title"] for feature in korean["features"]),
         *(thing["name"] for thing in korean["small"]["list"]),
         *(thing["name"] for thing in korean["extras"]),
-        *(figure["value"]["ko"] for figure in data["figures"]),
+        *korean["speed"]["tasks"].values(),
         "초 밀리초 분 배",
     ]
     switch = hangul("".join(texts(english)))
