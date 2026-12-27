@@ -770,13 +770,21 @@ impl<F: Frames> Program<F> {
                     .panes
                     .iter()
                     .any(|pane| pane.is_open() && matches!(pane.shown.screen, Some(Screen::Menu | Screen::Desktop)));
-                let known = self.state.hint == *hint;
+                // Two bars can show the same app. Its preview follows the new bar, and a delayed
+                // leave from the old bar must not dismiss the new preview.
+                let shown = self.screen(Screen::Preview).filter(|pane| pane.is_open()).map(|pane| pane.shown.room);
+                let from = origin.and_then(|o| self.sites.get(o.site).map(|site| (site.room.monitor, o.anchor)));
+                let elsewhere = shown.zip(from).is_some_and(|(room, (monitor, _))| room.monitor != monitor);
+                let known = self.state.hint == *hint
+                    && !elsewhere
+                    && shown.is_some_and(|room| room.anchor == origin.and_then(|o| o.anchor));
                 match hint {
                     Some(_) if busy || known => {}
                     Some(_) => {
                         self.state.apply(&command);
                         self.open(Screen::Preview, Part::Usual, origin);
                     }
+                    None if elsewhere && origin.is_some_and(|o| o.anchor.is_none()) => {}
                     None => {
                         self.state.apply(&command);
                         self.close(Screen::Preview);

@@ -197,6 +197,11 @@ impl Bar {
         self.spots.iter().find(|spot| spot.piece == *piece).map(|spot| spot.area)
     }
 
+    /// Hit targets include uneven gaps between neighbours. A popup belongs under the visible button.
+    fn anchor(&self, piece: &Piece) -> Option<Rect> {
+        self.spots.iter().find(|spot| spot.piece == *piece).map(|spot| spot.body)
+    }
+
     /// Every part with its place, for examples.
     pub fn pieces(&self) -> impl Iterator<Item = (&Piece, Rect)> {
         self.spots.iter().map(|spot| (&spot.piece, spot.area))
@@ -252,13 +257,14 @@ impl Bar {
         unreachable!("the narrowest bar is always taken")
     }
 
-    /// Gives every part the room around it. The space between two neighbours belongs to both, and the corners of the
-    /// screen to the outer ones, so there is no dead place.
+    /// Share small gaps between neighbours. Only the main bar has a control at the left edge.
     fn spots_of(&self, parts: Vec<(Piece, Rect)>, view: &View) -> Vec<Spot> {
         let bodies: Vec<Rect> = parts.iter().map(|(_, body)| *body).collect();
         let between = |one: Rect, other: Rect| ((other.x - one.right()) / 2.0).min(PLATE / 4.0);
         let spot = |(index, (piece, body)): (usize, (Piece, Rect))| {
-            let before = index.checked_sub(1).map_or(body.x - view.area.x, |before| between(bodies[before], body));
+            let left = body.x - view.area.x;
+            let margin = if self.slim { left.min(PLATE / 4.0) } else { left };
+            let before = index.checked_sub(1).map_or(margin, |before| between(bodies[before], body));
             let after = bodies.get(index + 1).map_or(view.area.right() - body.right(), |after| between(body, *after));
             let area = Rect::new(body.x - before, view.area.y, before + body.w + after, view.area.h);
             self.spot_of(piece, area, body, view)
@@ -597,7 +603,7 @@ impl Bar {
     }
 
     fn click(&mut self, piece: &Piece, button: Button, clicks: u32, mods: Mods, cx: &mut Cx) {
-        if let Some(area) = self.spot(piece) {
+        if let Some(area) = self.anchor(piece) {
             cx.orders.from(area);
         }
         self.hint_at = None;
@@ -1125,10 +1131,10 @@ impl Panel for Bar {
                 self.hint_at = None;
                 let piece = self.over.as_ref().filter(|_| self.pressed.is_none());
                 let hint = piece.and_then(|piece| self.hint(piece, cx.state));
-                if hint.is_none() && cx.state.hint_held || hint == cx.state.hint {
+                if hint.is_none() && (cx.state.hint_held || cx.state.hint.is_none()) {
                     return;
                 }
-                if let Some(area) = piece.and_then(|piece| self.spot(piece)) {
+                if let Some(area) = piece.and_then(|piece| self.anchor(piece)) {
                     cx.orders.from(area);
                 }
                 cx.send(Command::Hint(hint));
@@ -1145,7 +1151,7 @@ impl Panel for Bar {
     /// Hovers over a part, by its name in the state or by the key of a program, like hover:word.
     fn demo(&mut self, step: &str, cx: &mut Cx) -> bool {
         if let Some(which @ ("apps" | "crowded" | "empty")) = step.strip_prefix("menu:") {
-            let Some(area) = self.spot(&Piece::App("edge".into())) else { return false };
+            let Some(area) = self.anchor(&Piece::App("edge".into())) else { return false };
             cx.orders.from(area);
             cx.send(Command::Menu(apps::sample(cx.state, which)));
             return true;
@@ -1596,7 +1602,7 @@ mod tests {
     }
 
     #[test]
-    fn parts_never_touch_and_leave_no_dead_corner() {
+    fn parts_never_touch_and_only_edge_controls_reach_the_corners() {
         let _turn = words::speak(Language::Korean);
         let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
         let mut state = demo::state(false);
@@ -1613,12 +1619,44 @@ mod tests {
                         assert!(pair[0].body.right() < pair[1].body.x, "{width} {:?} {:?}", pair[0].piece, pair[1].piece);
                         assert!(pair[0].area.right() <= pair[1].area.x + 0.01, "{width} {:?}", pair[0].piece);
                     }
-                    assert_eq!((spots[0].area.x, spots.last().unwrap().area.right()), (0.0, width));
+                    assert_eq!(spots.last().unwrap().area.right(), width);
+                    if slim {
+                        assert!(spots[0].body.x - spots[0].area.x <= PLATE / 4.0);
+                    } else {
+                        assert_eq!(spots[0].area.x, 0.0);
+                    }
                     let seen = spots.iter().filter(|spot| matches!(spot.piece, Piece::App(_))).count();
                     if !slim {
                         assert_eq!(seen + rest.len(), state.apps.len());
                         assert!(width < 1280.0 || busy || rest.is_empty(), "{width} {}", rest.len());
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_slim_bar_anchors_previews_to_the_painted_icons_and_leaves_empty_space_idle() {
+        let _turn = words::speak(Language::Korean);
+        let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
+        let mut state = demo::state(false);
+        for keys in [&["edge"][..], &["word", "edge", "code"]] {
+            demo::run(&mut state, keys);
+            for width in [1280., 1920., 2560.] {
+                let (spots, _) = laid_out(&state, width, true, &mut canvas);
+                let mut shown = shown(&state, width, true, &mut canvas);
+                let hover = |shown: &mut Shown, canvas: &mut Canvas, x| {
+                    shown.orders = Orders::default();
+                    shown.pointer(&state, canvas, Pointer::Move(Point { x, y: MIDDLE }), Mods::default());
+                    tsuta_ui::layers::pass(LINGER);
+                    shown.ask(&state, canvas, |panel, cx| panel.woke(cx));
+                };
+                hover(&mut shown, &mut canvas, width / 4.);
+                assert!(shown.orders.commands.is_empty());
+                for spot in spots.iter().filter(|spot| matches!(spot.piece, Piece::App(_))) {
+                    hover(&mut shown, &mut canvas, spot.body.center().x);
+                    assert!(matches!(shown.orders.commands.as_slice(), [Command::Hint(Some(Hint::App(_)))]));
+                    assert_eq!(shown.orders.anchor.unwrap().center().x, spot.body.center().x);
                 }
             }
         }

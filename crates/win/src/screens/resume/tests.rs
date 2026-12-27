@@ -290,6 +290,38 @@ fn work(lane: usize, from: f32, to: f32, name: &str) -> Work {
 }
 
 #[test]
+fn a_preview_follows_the_same_app_between_the_left_and_right_bars() {
+    let mut walk = Walk::new(Part::Desks, Language::Korean, (1920., 1080.), |state| {
+        demo::run(state, &["edge"]);
+        let app = state.apps.iter_mut().find(|app| app.key == "edge").unwrap();
+        app.windows[0].monitor = 2;
+        app.windows[1].monitor = 3;
+    });
+    walk.program.close(Screen::Resume);
+    let first = walk.program.sites[0];
+    let left = Site { room: Room { monitor: 2, ..first.room }, corner: (-1920, 0), slim: true, ..first };
+    let right = Site { room: Room { monitor: 3, ..first.room }, corner: (1920, 0), scale: 1.25, slim: true, ..first };
+    walk.program.set_sites(vec![first, left, right]);
+    walk.wait(400);
+    for site in [left, right] {
+        let monitor = site.room.monitor;
+        let bar = walk.program.panes.iter().find(|p| p.is_bar() && p.shown.room.monitor == monitor).unwrap().number;
+        let icon = site.room.bar.center();
+        walk.program.pointer(bar, Pointer::Move(icon), PLAIN);
+        walk.wait(400);
+        let preview = &walk.program.screen(Screen::Preview).filter(|pane| pane.is_open()).unwrap().shown;
+        assert_eq!(preview.room.monitor, monitor);
+        assert_eq!(preview.scale, site.scale);
+        let strip = parts::inner(preview.area);
+        assert!((strip.center().x - icon.x).abs() <= 1. / site.scale);
+        assert!(strip.y >= site.room.bar.bottom() && strip.y <= site.room.bar.bottom() + 12.);
+        walk.program.pointer(bar, Pointer::Leave, PLAIN);
+    }
+    walk.wait(400);
+    assert!(!walk.program.state.is_open(Screen::Preview));
+}
+
+#[test]
 fn a_screen_comes_over_to_another_monitor_with_what_was_written() {
     let mut walk = Walk::usual(Part::Desks);
     let first = walk.program.sites[0];

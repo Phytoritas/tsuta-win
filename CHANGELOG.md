@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Window previews now line up with the app icon on secondary taskbars, including when moving between monitors showing the same app. Empty space to the left no longer activates the first app.
 - Reduced flashes of the Windows file picker when opening, saving or cancelling in a supported browser. Trellis can cover the picker before its first visible frame and keep it covered while it closes. Windows still handles errors and overwrite prompts.
 - Reduced flicker when showing a download in its folder. Tsuta Win now watches for a new Explorer window earlier and keeps it covered if Windows redraws its frame during the handoff.
 
