@@ -375,6 +375,10 @@ mod tests {
     #[ignore = "Requires the installed reader on a disposable hosted Windows runner"]
     fn hosted_reader() -> io::Result<()> {
         assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
+        assert_eq!(
+            std::env::var("RUNNER_ENVIRONMENT").as_deref(),
+            Ok("github-hosted")
+        );
         let mut places = Vec::new();
         let profiles = drives(&mut places)?;
         println!("Verified SYSTEM pipe owner, client SID, MFT1 and both profile lists");
@@ -387,10 +391,21 @@ mod tests {
             .expect("locate the profiles directory")
             .join("Default");
         let other: Wide = default.as_os_str().encode_wide().collect();
-        assert!(starts_with_path(&other, &drive));
-        assert!(profiles.allows(&path) && !profiles.allows(&other));
+        println!(
+            "path={:?} other={default:?} drive={:?}",
+            folder.path(),
+            path_buf(&drive)
+        );
+        profiles.show_hosted();
+        assert!(
+            starts_with_path(&other, &drive),
+            "marker and template on different volumes"
+        );
+        assert!(profiles.allows(&path), "the owner's marker was excluded");
+        assert!(!profiles.allows(&other), "the Default profile was allowed");
         let wanted = number(&path).map_err(at("read marker directory ID"))?;
         let private = number(&other).map_err(at("read private profile ID"))?;
+        println!("Reading MFT with marker ID {wanted} and excluded profile ID {private}");
         let mut found = false;
         let mut count = 0;
         levels(
@@ -427,24 +442,37 @@ mod tests {
         };
         let volume =
             open_folder(&drive, FILE_FLAGS_AND_ATTRIBUTES(0)).map_err(at("open marker volume"))?;
-        read_level(&plan, &desk, &volume, &drive, &[wanted]).map_err(at("list by directory ID"))?;
+        // On a live drive, read_level skips deleted or denied folders. This
+        // marker must be readable, so keep the Windows error if it is not.
+        list(&plan, &desk, &volume, &drive, wanted, &mut Buffer::new())
+            .map_err(at("list by directory ID"))?;
         let Message::From(_, Delivery::Folder(parent, listing)) =
             messages.try_recv().expect("directory listing by ID")
         else {
             return Err(invalid());
         };
         assert!(
-            parent == folder.path()
-                && listing.iter().any(|(name, details)| {
-                    name == "온실.txt".encode_utf16().collect::<Wide>() && details.size == 10
-                })
+            crate::index::same_path(&parent.as_os_str().encode_wide().collect::<Wide>(), &path),
+            "directory ID opened {parent:?}, expected the marker directory"
         );
+        let name = "온실.txt".encode_utf16().collect::<Wide>();
+        assert!(
+            listing
+                .iter()
+                .any(|(found, details)| found == name && details.size == 10),
+            "marker file missing or wrong length"
+        );
+        println!("Listed the marker by directory ID");
 
         let mark = journal::now(&drive).expect("no NTFS journal on the hosted system drive");
         fs::rename(&marker, folder.path().join("renamed.txt")).map_err(at("rename marker"))?;
         let changes = journal::since(&mark, &|| false, &|p| crate::index::same_path(p, &path))
             .expect("failed to resume the journal");
-        assert!(!changes.touched.is_empty());
+        assert!(
+            !changes.touched.is_empty(),
+            "journal did not report the marker rename"
+        );
+        println!("Resumed the journal after the marker rename");
         Ok(())
     }
 }
