@@ -1,6 +1,7 @@
 //! The sign-in desktop. A normal bar, including --replace-bar, never enters here.
 mod browser;
 mod changes;
+mod drag;
 mod icons;
 mod keys;
 mod minimized;
@@ -40,14 +41,17 @@ pub fn active() -> bool {
 }
 
 pub fn wallpaper_changed() {
+    notify(wallpaper::CHANGED);
+}
+
+pub(crate) fn work_changed() {
+    notify(monitor::WORK_CHANGED);
+}
+
+fn notify(message: u32) {
     if active() && running() {
         unsafe {
-            let _ = PostMessageW(
-                Some(GetShellWindow()),
-                wallpaper::CHANGED,
-                WPARAM(0),
-                LPARAM(0),
-            );
+            let _ = PostMessageW(Some(GetShellWindow()), message, WPARAM(0), LPARAM(0));
         }
     }
 }
@@ -318,6 +322,7 @@ impl Session {
                 .is_ok_and(|window| process_of(window) == std::process::id())
         })?;
         note("tray ready");
+        work_changed();
         for name in [w!("Local\\ShellReadyEvent"), w!("Local\\ShellStartupEvent")] {
             if let Ok(handle) = unsafe {
                 OpenEventW(EVENT_MODIFY_STATE, false, name)

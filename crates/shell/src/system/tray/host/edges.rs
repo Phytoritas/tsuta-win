@@ -87,6 +87,7 @@ fn changed(screen: Rect, exclude: WindowId, bars: &[Bar]) {
                 Some((&raw mut work).cast()),
                 SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
             );
+            crate::desktop::work_changed();
             let _ = PostMessageW(
                 Some(HWND_BROADCAST),
                 WM_SETTINGCHANGE,

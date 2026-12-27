@@ -2,6 +2,7 @@
 //! lets the native desktop handle selection and OLE drags across displays.
 use super::browser::{Browser, Shared};
 use super::changes;
+use super::drag::Drag;
 use super::icons::Layout;
 use super::keys::Keys;
 use super::minimized::Minimized;
@@ -27,6 +28,7 @@ const SAVE: usize = 3;
 const VOLUMES: usize = 4;
 const SLIDE: usize = 5;
 const REFRESH: usize = 6;
+pub(super) const WORK_CHANGED: u32 = WM_APP + 108;
 
 type SetShell = unsafe extern "system" fn(HWND) -> BOOL;
 
@@ -346,6 +348,7 @@ impl Desktop {
         let window = self.root.window;
         unsafe {
             let mut msg = MSG::default();
+            let mut drag = None;
             let mut changes = changes::Changes::new(window, stop, REFRESH, SLIDE);
             while changes.wait(window) {
                 while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
@@ -354,6 +357,10 @@ impl Desktop {
                     }
                     if msg.hwnd == window {
                         match msg.message {
+                            WORK_CHANGED => {
+                                self.place();
+                                continue;
+                            }
                             wallpaper::CHANGED => {
                                 self.wallpaper.load(self.area, &self.monitors);
                                 continue;
@@ -392,6 +399,11 @@ impl Desktop {
                     {
                         SetTimer(Some(window), SAVE, 1200, None);
                     }
+                    match msg.message {
+                        WM_LBUTTONDOWN => drag = Drag::begin(&msg, self.list, &self.icons),
+                        WM_RBUTTONDOWN | WM_CANCELMODE | WM_KEYDOWN | WM_SYSKEYDOWN => drag = None,
+                        _ => {}
+                    }
                     if (WM_KEYFIRST..=WM_KEYLAST).contains(&msg.message)
                         && self.view.TranslateAccelerator(&msg) == S_OK
                     {
@@ -399,6 +411,17 @@ impl Desktop {
                     }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
+                    if drag.is_some()
+                        && let Some(end) = Drag::released(&msg)
+                        && let Some(start) = drag.take()
+                        && start
+                            .finish(end, self.list, &self.icons, self.view_area, &self.monitors)
+                            .is_some()
+                    {
+                        let _ =
+                            RedrawWindow(Some(self.list), None, None, RDW_INVALIDATE | RDW_ERASE);
+                        SetTimer(Some(window), SAVE, 1200, None);
+                    }
                 }
             }
         }
@@ -474,8 +497,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 SetTimer(Some(window), SLIDE, USER_TIMER_MINIMUM, None);
                 return LRESULT(0);
             }
-            WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED | WM_THEMECHANGED
-            | WM_SYSCOLORCHANGE => {
+            WORK_CHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED
+            | WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
                 SetTimer(Some(window), RESIZE, USER_TIMER_MINIMUM, None);
             }
             WM_DEVICECHANGE if matches!(w.0, 0x8000 | 0x8004) => {

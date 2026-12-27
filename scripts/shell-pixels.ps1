@@ -21,6 +21,7 @@ public static class DesktopPixels {
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr window, int cmd);
     [DllImport("user32.dll")] public static extern IntPtr GetTaskmanWindow();
+    [DllImport("user32.dll")] public static extern int GetWindowLongW(IntPtr hwnd, int index);
     [DllImport("shell32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)] public static extern void SHChangeNotify(int kind,uint flags,string first,IntPtr second);
     [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr window, uint id, ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out IAccessible items);
     [DllImport("oleacc.dll")] static extern int AccessibleChildren(IAccessible items, int start, int count,
@@ -199,6 +200,7 @@ function New-PixelFixture {
     $found = Wait-Probe { $fixture.oldIcon = Get-TestIcon $oldList; $null -ne $fixture.oldIcon } 10
     $fixture.baseline = [DesktopPixels]::Items($oldList)
     Write-Host "[Explorer] $($fixture.baseline -join ' | ')"
+    Write-Host ('[Explorer] list style={0:X8}' -f [DesktopPixels]::GetWindowLongW($oldList,-16))
     if (!$found) { throw "Explorer did not show the test folder $($fixture.name)." }
     if ($fixture.baseline.Count -ne [DesktopPixels]::Count($oldList)) { throw 'Incomplete Explorer icon list.' }
 }
@@ -306,13 +308,18 @@ function Move-Pointer([int]$X,[int]$Y) {
     Start-Sleep -Milliseconds 50
 }
 
-function Start-DesktopDrag([IntPtr]$List,[int]$X,[int]$Y,[int]$ToX,[int]$ToY) {
+function Start-DesktopDrag([IntPtr]$List,[int]$X,[int]$Y,[int]$ToX,[int]$ToY, [switch]$Icon) {
     Move-Pointer $X $Y
     if (![DesktopPixels]::Over($List,$X,$Y) -or ![DesktopPixels]::Over($List,$ToX,$ToY)) {
         throw "Desktop does not cover ($X,$Y) to ($ToX,$ToY)."
     }
     [DesktopPixels]::Button($true)
     Start-Sleep -Milliseconds 60
+    if ($Icon) {
+        # Allow the first OLE drag to start while still on the item.
+        Move-Pointer ($X+10) $Y
+        Start-Sleep -Milliseconds 300
+    }
     for ($i = 1; $i -le 8; $i++) {
         Move-Pointer ($X + ($ToX-$X)*$i/8) ($Y + ($ToY-$Y)*$i/8)
     }
@@ -355,13 +362,19 @@ function Test-MoveIcon([IntPtr]$List) {
     $after = $null
     try {
         $background = $before.GetPixel([int]($fixture.width*$sample),$y)
-        try { Start-DesktopDrag $List $x $y $targetX $targetY }
+        try {
+            Start-DesktopDrag $List $x $y $targetX $targetY -Icon
+            Start-Sleep -Milliseconds 200
+            $dragging = Get-DesktopPicture 'during-move'
+            $dragging.Dispose()
+        }
         finally { [DesktopPixels]::Button($false) }
-        Move-Pointer ($targetX+90) ($targetY+60)
         $moved = Wait-Probe {
             $next = Get-TestIcon $List
             $next -and [Math]::Abs($next.Left-$rect.Left) -gt $rect.Width
         } 5
+        Write-Host "[move] from=$rect to=$(Get-TestIcon $List)"
+        Move-Pointer ($targetX+90) ($targetY+60)
         $after = Get-DesktopPicture 'after-move'
         $marked = 0
         $left = 0
@@ -382,6 +395,7 @@ function Test-MoveIcon([IntPtr]$List) {
 function Test-DesktopPixels($Data) {
     if (!$script:activeProbe -or !$fixture) { throw 'No test desktop fixture.' }
     $list = Get-IconList
+    Write-Host ('[Tsuta] list style={0:X8}' -f [DesktopPixels]::GetWindowLongW($list,-16))
     Test-Feature $Data 'wallpaper' { Test-Pattern 'picture' $fixture.first $list }
     Test-Feature $Data 'visibleIcons' {
         [void](Wait-Probe { $null -ne (Get-TestIcon $list) } 6)
