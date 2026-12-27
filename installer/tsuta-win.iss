@@ -434,6 +434,9 @@ begin
       StopRemoval(CustomMessage('CannotRestore'));
     ForgetStartup('Tsuta Trellis', '{#Trellis}', ' --tray');
     ForgetStartup('{#Name}', '{#Program}', '');
+    { The component journal was still present when --forget restored the last file handler. }
+    RegDeleteKeyIfEmpty(HKCU, 'Software\Tsuta Win\Components');
+    RegDeleteKeyIfEmpty(HKCU, 'Software\Tsuta Win');
   end;
   if (Step = usPostUninstall) and not UninstallSilent then
   begin

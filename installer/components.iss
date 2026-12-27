@@ -42,6 +42,9 @@ function Attributes(Filename: String): LongWord;
 function DeleteCopy(Filename: String): Integer;
   external 'DeleteFileW@kernel32.dll stdcall';
 
+function DeleteFolder(Path: String): Integer;
+  external 'RemoveDirectoryW@kernel32.dll stdcall';
+
 function Link(Path: String): Boolean;
 var
   Bits: LongWord;
@@ -95,25 +98,46 @@ begin
   Result := not Verified(Bundle + '\' + Name, Hash);
 end;
 
-function RemoveCopy(Path: String): Boolean;
+function ReleasePath(Path: String; Folder: Boolean): Boolean;
 var
   Attempt, Code: Integer;
+  Deleting: Boolean;
 begin
-  { The task can be gone before Windows releases the mapped program. }
+  { The task can be gone before Windows releases the program and its working directory. }
   Result := False;
+  Deleting := False;
   for Attempt := 1 to 150 do
   begin
-    if Link(Path) then
+    if not Deleting then
     begin
-      Log('Refusing to remove a link: ' + Path);
-      Exit;
+      if Link(Path) then
+      begin
+        Log('Refusing to remove a link: ' + Path);
+        Exit;
+      end;
+      if Folder then
+        Deleting := DeleteFolder(Path) <> 0
+      else
+        Deleting := DeleteCopy(Path) <> 0;
     end;
-    if DeleteCopy(Path) <> 0 then
+    { A successful delete can be pending until the last handle closes. Do not delete twice. }
+    if Deleting then
     begin
+      if Attributes(Path) <> $FFFFFFFF then
+      begin
+        if (Attempt = 1) or (Attempt = 150) then Log('Waiting for deletion: ' + Path);
+        Sleep(100);
+        Continue;
+      end;
+    end;
+    Code := DLLGetLastError;
+    { Never remove somebody else's files, including a second account's installation. }
+    if Folder and (Code = 145) then
+    begin
+      Log('Keeping nonempty folder: ' + Path);
       Result := True;
       Exit;
     end;
-    Code := DLLGetLastError;
     if (Code = 2) or (Code = 3) then
     begin
       Result := True;
@@ -139,9 +163,9 @@ begin
       if HashName(Found.Name) and not Link(Folder) and
          ((Parts = '0') or (CompareText(Folder, Bundle) <> 0)) then
       begin
-        if not RemoveCopy(Folder + '\{#Program}') then Result := False;
-        if not RemoveCopy(Folder + '\{#Tools}') then Result := False;
-        RemoveDir(Folder);
+        if not ReleasePath(Folder + '\{#Program}', False) then Result := False;
+        if not ReleasePath(Folder + '\{#Tools}', False) then Result := False;
+        ReleasePath(Folder, True);
       end;
     until not FindNext(Found);
   finally
@@ -174,9 +198,9 @@ begin
   if Parts = '0' then
   begin
     if not Complete then Abort;
-    RemoveDir(Account);
-    RemoveDir(Root);
-    RemoveDir(ExtractFileDir(Root));
+    ReleasePath(Account, True);
+    ReleasePath(Root, True);
+    ReleasePath(ExtractFileDir(Root), True);
     if not RegDeleteValue(HKLM, Packages, Owner) then
     begin
       Log('Could not clear the component package registration');
@@ -184,5 +208,6 @@ begin
     end;
     RegDeleteKeyIfEmpty(HKLM, Packages);
     RegDeleteKeyIfEmpty(HKLM, 'Software\Tsuta Win\Components');
+    RegDeleteKeyIfEmpty(HKLM, 'Software\Tsuta Win');
   end;
 end;
