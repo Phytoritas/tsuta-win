@@ -129,22 +129,41 @@ impl Clip {
             }
             SetPropW(w, MARK, Some(HANDLE(tag as *mut _))).ok()?;
             let clip = Self { id, tag };
+            clip.ensure().then_some(clip)
+        }
+    }
+
+    /// Explorer can reset its frame to the default region during its
+    /// initial layout. Repair only a default frame on our marked HWND,
+    /// never another app's shape or a reused window.
+    pub fn ensure(&self) -> bool {
+        let w = self.id.handle();
+        let tag = self.tag;
+        if !marked(w, tag) {
+            return false;
+        }
+        match region(w) {
+            Some(NULLREGION) => return true,
+            Some(RGN_ERROR) => {}
+            _ => return false,
+        }
+        unsafe {
             let rgn = CreateRectRgn(0, 0, 0, 0);
             if rgn.is_invalid() {
-                return None;
+                return false;
             }
             if !marked(w, tag) || SetWindowRgn(w, Some(rgn), true) == 0 {
                 let _ = DeleteObject(rgn.into());
-                return None;
+                return false;
             }
             if !settled(w, tag, true) {
                 // Undo a still-queued request as well.
                 if marked(w, tag) && region(w) == Some(RGN_ERROR) {
                     SetWindowRgn(w, None, true);
                 }
-                return None;
+                return false;
             }
-            Some(clip)
+            true
         }
     }
 
@@ -188,6 +207,21 @@ mod tests {
     }
 
     #[test]
+    fn initial_frame_reset_is_repaired_only_while_marked() {
+        let window = ready("clip frame reset");
+        let w = window.id.handle();
+        let tag = token(72, 17);
+        let clip = Clip::claim(window.id, tag).unwrap();
+        assert_ne!(unsafe { SetWindowRgn(w, None, true) }, 0);
+        assert!(settled(w, tag, false));
+        assert!(clip.ensure());
+        assert!(clip.active());
+        restore(w, tag);
+        assert!(!clip.ensure());
+        assert_eq!(region(w), Some(RGN_ERROR));
+    }
+
+    #[test]
     fn an_app_custom_region_is_not_overwritten_even_on_recovery() {
         let window = ready("clip custom");
         let w = window.id.handle();
@@ -197,6 +231,7 @@ mod tests {
             assert_ne!(SetWindowRgn(w, Some(CreateRectRgn(0, 0, 55, 55)), true), 0);
         }
         assert!(settled(w, tag, false));
+        assert!(!clip.ensure());
         restore(w, tag);
         drop(clip);
         assert!(Clip::claim(window.id, tag).is_none());

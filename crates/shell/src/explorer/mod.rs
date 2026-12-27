@@ -14,7 +14,7 @@ use owner::Owner;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::SystemInformation::GetTickCount;
@@ -158,17 +158,26 @@ fn cover(id: WindowId, owner: Owner, began: Instant) -> Option<Sender<()>> {
                 return;
             }
             let Some(clip) = Clip::new(id) else { return };
-            if result
-                .recv_timeout(until.saturating_duration_since(Instant::now()))
-                .is_ok()
-            {
-                // WM_CLOSE is asynchronous. Don't repaint one last frame.
-                let end = Instant::now() + Duration::from_millis(450);
-                while Instant::now() < end
-                    && clip.active()
-                    && unsafe { IsWindowVisible(w) }.as_bool()
-                {
-                    std::thread::sleep(Duration::from_millis(10));
+            let mut deadline = until;
+            let mut closing = false;
+            while Instant::now() < deadline && clip.ensure() {
+                // A new Explorer frame can reset its region as it lays out
+                // its first view. Check just this window during handoff,
+                // never poll the desktop or wait on the shortcut thread.
+                let step = Duration::from_millis(12);
+                if closing {
+                    // WM_CLOSE is asynchronous. Keep the marker through
+                    // teardown, even if the visible flag changes first.
+                    std::thread::sleep(step);
+                    continue;
+                }
+                match result.recv_timeout(step) {
+                    Ok(()) => {
+                        closing = true;
+                        deadline = Instant::now() + Duration::from_millis(450);
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => return,
                 }
             }
         })
@@ -180,6 +189,7 @@ pub(super) struct Explorer {
     window: HWND,
     _early: Option<Watch>,
     known: HashSet<WindowId>,
+    preparing: HashMap<WindowId, (Instant, Sender<()>)>,
     pending: HashMap<WindowId, Pending>,
     native: Vec<Instant>,
 }
@@ -191,12 +201,22 @@ fn appeared(now: Instant, tick: u32, posted: u32) -> Option<Instant> {
 
 impl Explorer {
     pub fn new(window: HWND) -> Self {
-        // SHOW can precede CREATE for a CabinetWClass. Watch just SHOW,
-        // only in Explorer. The shell hook covers other Explorer processes.
+        // CREATE, foreground and SHOW can arrive in any order. Restrict
+        // object notifications to Explorer. Other processes still have
+        // the foreground notification and the shell hook.
         let _early = taskbar()
             .map(process_of)
             .filter(|pid| *pid != 0)
-            .map(|pid| Watch::new(window, pid, &[(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW)]));
+            .map(|pid| {
+                Watch::new(
+                    window,
+                    pid,
+                    &[
+                        (EVENT_OBJECT_CREATE, EVENT_OBJECT_CREATE),
+                        (EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW),
+                    ],
+                )
+            });
         let known = top_windows()
             .into_iter()
             .filter(|&w| cabinet(w))
@@ -206,6 +226,7 @@ impl Explorer {
             window,
             _early,
             known,
+            preparing: HashMap::new(),
             pending: HashMap::new(),
             native: Vec::new(),
         }
@@ -218,7 +239,28 @@ impl Explorer {
         self.native.push(now + LIMIT);
     }
 
+    /// A foreground event can arrive hundreds of milliseconds before
+    /// the first visible frame. Do not query a folder, consume a native
+    /// exception or remember a new window until Windows actually shows it.
+    pub fn announced(&mut self, id: WindowId, posted: u32, trellis: &Trellis) {
+        if unsafe { IsWindowVisible(id.handle()) }.as_bool() {
+            self.opened(id, posted, trellis);
+        } else if !self.known.contains(&id)
+            && !self.preparing.contains_key(&id)
+            && self.preparing.len() < 8
+            && let Some(began) = appeared(Instant::now(), unsafe { GetTickCount() }, posted)
+            && self.native.iter().all(|until| *until <= began)
+            && let Some(owner) = Owner::of(id.handle())
+            && let Some(cover) = cover(id, owner, began)
+        {
+            self.preparing
+                .insert(id, (began + Duration::from_secs(2), cover));
+            self.wake();
+        }
+    }
+
     pub fn opened(&mut self, id: WindowId, posted: u32, trellis: &Trellis) {
+        let early = self.preparing.remove(&id);
         if self.known.contains(&id) {
             return;
         }
@@ -244,7 +286,9 @@ impl Explorer {
                 address: None,
                 view: New::at(began),
                 sent: None,
-                closing: cover(id, owner, began),
+                closing: early
+                    .map(|(_, cover)| cover)
+                    .or_else(|| cover(id, owner, began)),
             },
         );
         self.check(id, trellis);
@@ -256,6 +300,7 @@ impl Explorer {
             return;
         }
         let now = Instant::now();
+        self.preparing.retain(|_, (until, _)| *until > now);
         let due: Vec<_> = self
             .pending
             .iter()
@@ -270,13 +315,20 @@ impl Explorer {
 
     fn wake(&mut self) {
         let _ = unsafe { KillTimer(Some(self.window), CHECK) };
-        if let Some(next) = self.pending.values().map(|new| new.view.due).min() {
+        if let Some(next) = self
+            .pending
+            .values()
+            .map(|new| new.view.due)
+            .chain(self.preparing.values().map(|(until, _)| *until))
+            .min()
+        {
             let ms = next
                 .saturating_duration_since(Instant::now())
                 .as_millis()
                 .max(1);
             if unsafe { SetTimer(Some(self.window), CHECK, ms as u32, None) } == 0 {
                 self.pending.clear();
+                self.preparing.clear();
             }
         }
     }

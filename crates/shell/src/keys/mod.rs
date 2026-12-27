@@ -262,20 +262,23 @@ impl Listener for Keeper {
                     self.read();
                 }
             },
-            WM_SEEN if w.0 as u32 == EVENT_OBJECT_SHOW => {
+            WM_SEEN => {
                 let id = crate::WindowId(l.0);
-                if cabinet(id.handle()) && unsafe { IsWindowVisible(id.handle()) }.as_bool() {
-                    self.explorer.as_mut()?.opened(
+                let event = w.0 as u32;
+                if matches!(
+                    event,
+                    EVENT_OBJECT_CREATE | EVENT_OBJECT_SHOW | EVENT_SYSTEM_FOREGROUND
+                ) && cabinet(id.handle())
+                {
+                    self.explorer.as_mut()?.announced(
                         id,
                         unsafe { GetMessageTime() as u32 },
                         self.trellis.as_ref()?,
                     );
+                } else if let Some(dialogs) = &mut self.dialogs {
+                    dialogs.event(event, id);
                 }
             }
-            WM_SEEN => self
-                .dialogs
-                .as_mut()?
-                .event(w.0 as u32, crate::WindowId(l.0)),
             OPENED => self.explorer.as_mut()?.opened(
                 crate::WindowId(l.0),
                 w.0 as u32,

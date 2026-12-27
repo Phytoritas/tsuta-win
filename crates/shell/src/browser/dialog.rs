@@ -47,13 +47,14 @@ fn class(window: HWND, expected: &str) -> bool {
 /// the cheap identity check on the pump and wait for its controls off-thread.
 pub(super) fn announced(id: WindowId) -> bool {
     let w = id.handle();
-    unsafe { GetForegroundWindow() == w && class(w, "#32770") && GetAncestor(w, GA_ROOT) == w }
+    unsafe { class(w, "#32770") && GetAncestor(w, GA_ROOT) == w }
 }
 
 pub(super) fn candidate(id: WindowId) -> bool {
     let w = id.handle();
     unsafe {
         announced(id)
+            && GetForegroundWindow() == w
             && IsWindowVisible(w).as_bool()
             && !IsIconic(w).as_bool()
             && IsWindowEnabled(w).as_bool()
@@ -62,6 +63,7 @@ pub(super) fn candidate(id: WindowId) -> bool {
 
 #[derive(Default)]
 struct Parts {
+    preparing: bool,
     edit: Option<(HWND, Kind)>,
     view: Option<HWND>,
     address: Option<HWND>,
@@ -89,7 +91,14 @@ fn field(w: HWND, id: i32) -> Option<Kind> {
 unsafe extern "system" fn inspect(window: HWND, param: LPARAM) -> BOOL {
     // EnumChildWindows calls synchronously. Never send messages from the callback.
     let parts = unsafe { &mut *(param.0 as *mut Parts) };
-    if unsafe { IsWindowVisible(window) }.as_bool() {
+    // IsWindowVisible includes the top-level window. The controls of a
+    // common dialog may already be in place well before its first Show.
+    let visible = if parts.preparing {
+        unsafe { GetWindowLongW(window, GWL_STYLE) as u32 & WS_VISIBLE.0 != 0 }
+    } else {
+        unsafe { IsWindowVisible(window) }.as_bool()
+    };
+    if visible {
         let id = unsafe { GetDlgCtrlID(window) };
         if id == 1121 && class(window, "SHELLDLL_DefView") {
             parts.ambiguous |= parts.view.replace(window).is_some();
@@ -187,19 +196,33 @@ fn same_folder(current: Option<&Path>, target: &Path) -> bool {
             .is_ok_and(|actual| target.canonicalize().is_ok_and(|p| actual == p))
 }
 
-impl Dialog {
-    pub fn read(window: WindowId) -> Option<Self> {
+struct Controls {
+    thread: u32,
+    process: u32,
+    edit: HWND,
+    kind: Kind,
+    view: Option<HWND>,
+    address: Option<HWND>,
+    ok: WindowId,
+    cancel: WindowId,
+}
+
+impl Controls {
+    fn inspect(window: WindowId, preparing: bool) -> Option<Self> {
         let w = window.handle();
-        let mut parts = Parts::default();
+        let mut parts = Parts {
+            preparing,
+            ..Default::default()
+        };
         let mut process = 0;
         let thread = unsafe { GetWindowThreadProcessId(w, Some(&mut process)) };
-        if thread == 0 || !candidate(window) {
+        if thread == 0 || !announced(window) {
             return None;
         }
         let button = |id| unsafe {
             let button = GetDlgItem(Some(w), id).ok()?;
             (class(button, "Button")
-                && IsWindowVisible(button).as_bool()
+                && (preparing || IsWindowVisible(button).as_bool())
                 && GetWindowThreadProcessId(button, None) == thread
                 && parent(button) == w)
                 .then_some(WindowId::from(button))
@@ -210,13 +233,14 @@ impl Dialog {
             let _ = EnumChildWindows(Some(w), Some(inspect), LPARAM((&raw mut parts) as isize));
         }
         let (edit, kind) = parts.edit?;
-        let view = parts.view?;
         let same = |child| unsafe {
             GetAncestor(child, GA_ROOT) == w && GetWindowThreadProcessId(child, None) == thread
         };
+        let view = parts.view.filter(|v| same(*v));
+        let address = parts.address.filter(|a| same(*a));
         if parts.ambiguous
             || !same(edit)
-            || !same(view)
+            || (view.is_none() && (!preparing || address.is_none()))
             || !unsafe { IsWindowEnabled(edit) }.as_bool()
         {
             return None;
@@ -225,8 +249,47 @@ impl Dialog {
         if style & (ES_READONLY | ES_PASSWORD) != 0 {
             return None;
         }
+        Some(Self {
+            thread,
+            process,
+            edit,
+            kind,
+            view,
+            address,
+            ok,
+            cancel,
+        })
+    }
+}
+
+impl Dialog {
+    /// Only the verified browser's file controls qualify for an early
+    /// cover. Never read text, choose a mode or submit from this hint.
+    pub fn preparing(window: WindowId, pid: u32) -> bool {
+        let w = window.handle();
+        (unsafe {
+            GetForegroundWindow() == w && !IsIconic(w).as_bool() && IsWindowEnabled(w).as_bool()
+        }) && Controls::inspect(window, true).is_some_and(|c| c.process == pid)
+    }
+
+    pub fn read(window: WindowId) -> Option<Self> {
+        if !candidate(window) {
+            return None;
+        }
+        let w = window.handle();
+        let Controls {
+            thread,
+            process,
+            edit,
+            kind,
+            view,
+            address,
+            ok,
+            cancel,
+        } = Controls::inspect(window, false)?;
+        let view = view?;
         let original = read(edit)?;
-        let address = parts.address.filter(|a| same(*a)).and_then(read);
+        let address = address.and_then(read);
         let directory = address.as_deref().and_then(directory);
         let owner = unsafe { GetWindow(w, GW_OWNER) }.unwrap_or_default().into();
         Some(Self {
@@ -320,22 +383,17 @@ impl Dialog {
         self.press(decision == Decision::Cancel, &valid)?;
         let mut end = Instant::now() + Duration::from_millis(900);
         let w = self.window.handle();
-        while Instant::now() < end && valid() && unsafe { IsWindowVisible(w) }.as_bool() {
-            if !unsafe { IsWindowEnabled(w) }.as_bool() || unsafe { GetLastActivePopup(w) } != w {
+        while Instant::now() < end && unsafe { IsWindowVisible(w) }.as_bool() {
+            let popup = unsafe { GetLastActivePopup(w) };
+            if popup != w && unsafe { IsWindowVisible(popup) }.as_bool() {
                 // A modal belongs to Windows. Never touch it or take focus.
                 break;
             }
-            if !candidate(self.window) {
-                // The browser can regain focus before the dialog is gone.
-                // Keep it clipped for the last frame, but never act again.
-                let until = end.min(Instant::now() + Duration::from_millis(180));
-                while Instant::now() < until
-                    && unsafe { IsWindowVisible(w) }.as_bool()
-                    && unsafe { IsWindowEnabled(w) }.as_bool()
-                {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                break;
+            // DIALOGEND, loss of focus and disabling the dialog all may
+            // precede its last frame. Retain the cover, not permission to
+            // perform a second action, until Windows actually hides it.
+            if target.is_some() && (!valid() || !candidate(self.window)) {
+                target = None;
             }
             // FOS_PICKFOLDERS treats a different typed path as navigation.
             // Confirm current-folder only after the breadcrumb has actually

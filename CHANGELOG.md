@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.6
+
+### Fixed
+
+- Reduced flashes of the Windows file picker when opening, saving or cancelling in a supported browser. Trellis can cover the picker before its first visible frame and keep it covered while it closes. Windows still handles errors and overwrite prompts.
+- Reduced flicker when showing a download in its folder. Tsuta Win now watches for a new Explorer window earlier and keeps it covered if Windows redraws its frame during the handoff.
+
 ## 0.3.5
 
 ### Changed

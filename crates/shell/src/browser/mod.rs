@@ -32,6 +32,19 @@ pub(crate) struct Dialogs {
     registered: Arc<OnceLock<Browsers>>,
 }
 
+// Resolve registrations off the input thread, before a first file dialog
+// needs them. A failed worker launch still has the on-demand path.
+fn registrations() -> Arc<OnceLock<Browsers>> {
+    let set = Arc::new(OnceLock::new());
+    let worker = set.clone();
+    let _ = thread::Builder::new()
+        .name("browser registrations".into())
+        .spawn(move || {
+            worker.get_or_init(Browsers::read);
+        });
+    set
+}
+
 impl Dialogs {
     pub fn watch(window: HWND, program: PathBuf) -> Option<Self> {
         if !program.is_absolute()
@@ -50,14 +63,14 @@ impl Dialogs {
             program,
             _watch: watch,
             open: HashMap::new(),
-            registered: Arc::default(),
+            registered: registrations(),
         })
     }
 
     /// The shell has reported an association change. Do not interrupt a
     /// pending native confirmation or forget an already dismissed picker.
     pub fn associations_changed(&mut self) {
-        self.registered = Arc::default();
+        self.registered = registrations();
     }
 
     pub fn event(&mut self, event: u32, id: WindowId) {
@@ -101,6 +114,7 @@ struct Visit {
     process: u32,
     key: Arc<String>,
     mutex: HANDLE,
+    began: Instant,
 }
 
 impl Visit {
@@ -117,6 +131,7 @@ impl Visit {
             process,
             key,
             mutex,
+            began: Instant::now(),
         })
     }
 
@@ -125,7 +140,8 @@ impl Visit {
         let thread = unsafe { GetWindowThreadProcessId(id.handle(), Some(&mut process)) };
         thread == self.thread
             && process == self.process
-            && unsafe { IsWindowVisible(id.handle()) }.as_bool()
+            && (self.began.elapsed() < Duration::from_secs(2)
+                || unsafe { IsWindowVisible(id.handle()) }.as_bool())
     }
 }
 
@@ -174,7 +190,8 @@ fn offer(
     let began = Instant::now();
     let process = browser(id, pid, registered)?;
     let born = process.started()?;
-    let (dialog, clip) = loop {
+    let mut cover = None;
+    let dialog = loop {
         // A browser can change focus or finish decorating the window
         // during creation. Allow the original window to settle, but never
         // restart a chooser after it was actually offered.
@@ -184,25 +201,34 @@ fn offer(
         {
             return None;
         }
+        // The foreground notification can precede the first Show. Cover
+        // only a matching file dialog, before any synchronous text reads.
+        if cover.is_none() && Dialog::preparing(id, pid) {
+            cover = Clip::new(id);
+        }
+        if cover.as_ref().is_some_and(|clip| !clip.ensure()) {
+            return None;
+        }
         if let Some(dialog) = Dialog::read(id)
             && dialog.process == pid
             && dialog.present()
             && process.started()? == born
-            && began.elapsed() <= Duration::from_secs(2)
-            && let Some(clip) = Clip::new(id)
         {
-            break (dialog, clip);
+            // A hidden sibling may make the early layout ambiguous.
+            if cover.is_none() {
+                cover = Some(Clip::new(id)?);
+            }
+            break dialog;
         }
-        thread::sleep(Duration::from_millis(
-            if began.elapsed().as_millis() < 250 {
-                12
-            } else {
-                45
-            },
-        ));
+        thread::sleep(Duration::from_millis(match began.elapsed().as_millis() {
+            0..=250 => 4,
+            251..=600 => 12,
+            _ => 45,
+        }));
     };
+    let clip = cover?;
     let signal = key.upgrade()?.as_ref().clone();
-    if !dialog.present() || began.elapsed() > Duration::from_secs(2) {
+    if !dialog.present() || !clip.ensure() || began.elapsed() > Duration::from_secs(2) {
         return None;
     }
     let decision = choose(program, &dialog, &signal)?;
