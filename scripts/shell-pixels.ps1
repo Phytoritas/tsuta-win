@@ -243,10 +243,10 @@ function Test-Pixel($Image, [int]$X, [int]$Y, [Drawing.Color]$Expected) {
            [Math]::Abs($actual.G-$Expected.G) -le 3 -and [Math]::Abs($actual.B-$Expected.B) -le 3
 }
 
-function Test-PaintedIcons([IntPtr]$List,$Picture,$Left,$Right) {
-    $icons = [DesktopPixels]::Items($List)
+function Test-PaintedIcons([IntPtr]$List,$Picture,$Left,$Right,
+                           $Icons = [DesktopPixels]::Items($List), $Count = $fixture.baseline.Count) {
     if (!$icons.Count -or $icons.Count -ne [DesktopPixels]::Count($List) -or
-        $icons.Count -ne $fixture.baseline.Count) { return $false }
+        $icons.Count -ne $Count) { return $false }
     foreach ($icon in $icons) {
         $x = [int]($icon.Left + $icon.Width/2)
         $y = $icon.Top + 1
@@ -254,16 +254,50 @@ function Test-PaintedIcons([IntPtr]$List,$Picture,$Left,$Right) {
             ![DesktopPixels]::Over($List,$x,$y)) { return $false }
         # Check the icon itself. A label or a populated but not yet painted
         # list must not make the wallpaper screenshot look complete.
-        $painted = $false
-        for ($j=$y; !$painted -and $j -lt $icon.Top+$icon.Height/2; $j+=3) {
+        $colours = [Collections.Generic.HashSet[int]]::new()
+        for ($j=$y; $j -lt $icon.Top+$icon.Height/2; $j+=3) {
             for ($i=$x-8; $i -le $x+8; $i+=4) {
                 $expected = if ($i -lt $Picture.Width/2) { $Left } else { $Right }
-                if (!(Test-Pixel $Picture $i $j $expected)) { $painted = $true; break }
+                if (!(Test-Pixel $Picture $i $j $expected)) {
+                    [void]$colours.Add($Picture.GetPixel($i,$j).ToArgb())
+                }
             }
         }
-        if (!$painted) { return $false }
+        # A solid selection highlight alone is not an icon.
+        if ($colours.Count -lt 2) { return $false }
     }
     return $true
+}
+
+function Wait-IconPicture([string]$Name,[IntPtr]$List,[string[]]$Names,$MovedFrom) {
+    $left = [Drawing.ColorTranslator]::FromHtml($fixture.first[0])
+    $right = [Drawing.ColorTranslator]::FromHtml($fixture.first[1])
+    $state = @{ picture=$null; frames=0; positions=''; samples=0 }
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        $ok = Wait-Probe {
+            if ($state.picture) { $state.picture.Dispose() }
+            $state.picture = Get-DesktopPicture
+            $icons = [DesktopPixels]::Items($List)
+            $state.samples++
+            $positions = ($icons | Sort-Object Name) -join ' | '
+            if ($positions -ne $state.positions) { $state.frames = 0 }
+            $state.positions = $positions
+            $present = $icons.Count -eq $Names.Count -and
+                !(Compare-Object $Names $icons.Name) -and
+                (Test-PaintedIcons $List $state.picture $left $right $icons $Names.Count)
+            if ($present -and $MovedFrom) {
+                $next = $icons | Where-Object Name -EQ $MovedFrom.Name
+                $present = $next -and [Math]::Abs($next.Left-$MovedFrom.Left) -gt $MovedFrom.Width
+            }
+            if ($present) { $state.frames++ } else { $state.frames = 0 }
+            $state.frames -ge 3
+        } 5
+        Write-Host "[$Name] stable=$ok samples=$($state.samples) elapsed=$($watch.ElapsedMilliseconds)ms $($state.positions)"
+        $state.picture.Save((Join-Path $outDirectory "desktop-$Name.png"),[Drawing.Imaging.ImageFormat]::Png)
+        if (!$ok) { throw "Desktop icons did not stay visible in $Name." }
+        return $state.picture.Clone()
+    } finally { if ($state.picture) { $state.picture.Dispose() } }
 }
 
 function Test-Pattern([string]$Name,[string[]]$Colours,[IntPtr]$List) {
@@ -375,7 +409,7 @@ function Test-MoveIcon([IntPtr]$List) {
         } 5
         Write-Host "[move] from=$rect to=$(Get-TestIcon $List)"
         Move-Pointer ($targetX+90) ($targetY+60)
-        $after = Get-DesktopPicture 'after-move'
+        $after = Wait-IconPicture 'after-move' $List $fixture.baseline.Name $rect
         $marked = 0
         $left = 0
         for ($j = $y-12; $j -le $y+12; $j++) {
@@ -454,11 +488,15 @@ function Test-DesktopPixels($Data) {
         $count = [DesktopPixels]::Count($list)
         $fixture.registry.SetValue($fixture.bin,1,[Microsoft.Win32.RegistryValueKind]::DWord)
         $hidden = Wait-Probe { [DesktopPixels]::Count($list) -eq $count-1 -and $null -ne (Get-TestIcon $list) } 6
-        $image = Get-DesktopPicture 'bin-hidden'
+        $others = @($fixture.baseline.Name | Where-Object { $_ -ne 'Recycle Bin' })
+        if ($others.Count -ne $count-1) { throw 'Expected Recycle Bin on the English runner.' }
+        $image = Wait-IconPicture 'bin-hidden' $list $others
         $image.Dispose()
         Write-Host "[visibility] shown=$count hidden=$([DesktopPixels]::Count($list))"
         $fixture.registry.SetValue($fixture.bin,0,[Microsoft.Win32.RegistryValueKind]::DWord)
         $shown = Wait-Probe { [DesktopPixels]::Count($list) -eq $count -and $null -ne (Get-TestIcon $list) } 6
+        $image = Wait-IconPicture 'bin-restored' $list $fixture.baseline.Name
+        $image.Dispose()
         $hidden -and $shown
     }
     Test-Feature $Data 'wallpaperChanged' {

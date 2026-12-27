@@ -299,11 +299,19 @@ impl Desktop {
                 Some(WPARAM(flags as usize)),
                 Some(LPARAM(flags as isize)),
             );
+        }
+        self.repaint();
+    }
+
+    // DefView and its transparent list share the wallpaper. Do not present
+    // a list-only erase between a drop and the next idle WM_PAINT.
+    fn repaint(&self) {
+        unsafe {
             let _ = RedrawWindow(
                 Some(self.root.window),
                 None,
                 None,
-                RDW_ALLCHILDREN | RDW_ERASE | RDW_INVALIDATE,
+                RDW_ALLCHILDREN | RDW_ERASE | RDW_INVALIDATE | RDW_UPDATENOW,
             );
         }
     }
@@ -325,10 +333,13 @@ impl Desktop {
             SLIDE => self.wallpaper.load(self.area, &self.monitors),
             RESIZE => self.place(),
             RESTORE => {
-                self.restoring = false;
+                let refreshed = std::mem::take(&mut self.restoring);
                 let _ = self
                     .layout
                     .restore(&self.icons, self.view_area, &self.monitors);
+                if refreshed {
+                    self.repaint();
+                }
             }
             SAVE => self.save(),
             VOLUMES | REFRESH => {
@@ -371,12 +382,7 @@ impl Desktop {
                                     if slide != 0 {
                                         SetTimer(Some(window), SLIDE, slide, None);
                                     }
-                                    let _ = RedrawWindow(
-                                        Some(window),
-                                        None,
-                                        None,
-                                        RDW_ALLCHILDREN | RDW_ERASE | RDW_INVALIDATE,
-                                    );
+                                    self.repaint();
                                 }
                                 continue;
                             }
@@ -418,8 +424,7 @@ impl Desktop {
                             .finish(end, self.list, &self.icons, self.view_area, &self.monitors)
                             .is_some()
                     {
-                        let _ =
-                            RedrawWindow(Some(self.list), None, None, RDW_INVALIDATE | RDW_ERASE);
+                        self.repaint();
                         SetTimer(Some(window), SAVE, 1200, None);
                     }
                 }
