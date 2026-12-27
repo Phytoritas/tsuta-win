@@ -584,6 +584,11 @@ impl Notepad {
 }
 
 impl Tool for Notepad {
+    #[cfg(test)]
+    fn identity(&self) -> Option<tsuta_takeover::Tool> {
+        Some(tsuta_takeover::Tool::Notepad)
+    }
+
     fn title(&self) -> String {
         format!("{}{} · {}", if self.doc().dirty() { "● " } else { "" }, self.doc().name(), tr("메모장", "Notepad"))
     }

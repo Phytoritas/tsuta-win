@@ -139,11 +139,16 @@ function Confirm-Install([string] $Folder, [bool] $Startup) {
         throw 'Unexpected entry in Installed apps.'
     }
     if (!(Test-Shortcut $winLink $win) -or !(Test-Shortcut $trellisLink $trellis)) { throw 'Wrong Start menu targets.' }
-    $names = 'notepad', 'calculator', 'tasks', 'registry', 'events', 'devices', 'disks', 'player'
+    # The resource IDs of the eight tool icons start at 101, in this order.
+    $names = 'notepad', 'registry', 'tasks', 'calculator', 'events', 'devices', 'disks', 'player'
     $tools = Join-Path $Folder 'tsuta-tools.exe'
     $commands = @(foreach ($file in Get-ChildItem -LiteralPath $toolsMenu -Filter '*.lnk' -File) {
         $link = $links.CreateShortcut($file.FullName)
         if ($link.TargetPath -ne $tools -or $file.Name -notlike 'Tsuta *') { throw 'Wrong tool shortcut.' }
+        $number = 101 + [Array]::IndexOf($names, $link.Arguments)
+        if (($link.IconLocation -replace ',\s*', ',') -ne "$tools,-$number") {
+            throw "Unexpected shortcut icon for $($link.Arguments): $($link.IconLocation)"
+        }
         $link.Arguments
     })
     if (Compare-Object $names $commands -CaseSensitive) { throw 'Unexpected tool commands.' }
