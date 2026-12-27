@@ -39,12 +39,17 @@ fn class(window: HWND, expected: &str) -> bool {
             .eq(expected.encode_utf16())
 }
 
+/// A foreground event may precede visibility or enabling the dialog. Keep
+/// the cheap identity check on the pump and wait for its controls off-thread.
+pub(super) fn announced(id: WindowId) -> bool {
+    let w = id.handle();
+    unsafe { GetForegroundWindow() == w && class(w, "#32770") && GetAncestor(w, GA_ROOT) == w }
+}
+
 pub(super) fn candidate(id: WindowId) -> bool {
     let w = id.handle();
     unsafe {
-        GetForegroundWindow() == w
-            && class(w, "#32770")
-            && GetAncestor(w, GA_ROOT) == w
+        announced(id)
             && IsWindowVisible(w).as_bool()
             && !IsIconic(w).as_bool()
             && IsWindowEnabled(w).as_bool()

@@ -69,7 +69,7 @@ impl Dialogs {
         if !matches!(event, EVENT_SYSTEM_FOREGROUND | EVENT_SYSTEM_DIALOGSTART)
             || self.open.contains_key(&id)
             || self.open.len() >= 8
-            || !dialog::candidate(id)
+            || !dialog::announced(id)
         {
             return;
         }
@@ -176,7 +176,7 @@ fn offer(
     let dialog = loop {
         // The initial foreground event can arrive before the shell view.
         if key.strong_count() == 0
-            || !dialog::candidate(id)
+            || !dialog::announced(id)
             || began.elapsed() > Duration::from_secs(2)
         {
             return None;
