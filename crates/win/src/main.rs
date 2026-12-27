@@ -43,6 +43,11 @@ fn main() -> ExitCode {
     trellis_files::keep_shell_apart();
     let value = |name: &str| given.iter().position(|word| word == name).and_then(|place| given.get(place + 1));
     let ended = |well: bool| if well { ExitCode::SUCCESS } else { ExitCode::from(1) };
+    if let [command, uri] = given.as_slice()
+        && command == "--windows-settings"
+    {
+        return ended(tsuta_win::settings_visit::open(uri));
+    }
     if let [command, pid] = given.as_slice()
         && command == "--watch-shell"
     {
@@ -168,9 +173,6 @@ fn main() -> ExitCode {
                 return ExitCode::from(3);
             }
             host.run(Some(only.quit));
-            if let Some(session) = &mut session {
-                session.stop_services();
-            }
             drop(host);
             ended(session.is_none_or(|session| session.leave().is_ok()))
         }

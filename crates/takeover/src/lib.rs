@@ -7,6 +7,7 @@ mod reader;
 mod registry;
 mod routes;
 mod search;
+pub mod settings;
 mod windows;
 
 pub use routes::{original, redirect, redirect_command, tool_enabled};

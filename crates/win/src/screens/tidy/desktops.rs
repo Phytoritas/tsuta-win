@@ -46,7 +46,8 @@ impl Strip {
     pub(super) fn parts(&self, plan: &Plan) -> impl Iterator<Item = Part> {
         let visible = self.visible(plan);
         let menu = (!visible.is_empty() && visible.len() < self.desks.order.len()).then_some(Part::MoreDesktops);
-        visible.map(Part::Desktop).chain(menu).chain([Part::NewDesktop])
+        let add = (!tsuta_shell::desktop::active()).then_some(Part::NewDesktop);
+        visible.map(Part::Desktop).chain(menu).chain(add)
     }
 
     pub(super) fn area(&self, part: Part, plan: &Plan) -> Rect {

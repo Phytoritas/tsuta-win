@@ -1,15 +1,12 @@
 //! The sign-in desktop. A normal bar, including --replace-bar, never enters here.
 mod browser;
 mod icons;
-mod immersive;
 mod keys;
 mod monitor;
 mod probe;
-mod virtual_keys;
 mod watch;
 pub(crate) use browser::current;
 pub(crate) use keys::open as open_tool;
-pub use keys::open_settings;
 pub use watch::watch;
 
 use crate::explorer::{explorer, taskbar};
@@ -42,7 +39,10 @@ pub(crate) fn trace(name: PCWSTR, value: u32) {
     static PROBE: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| std::env::var_os("TSUTA_SHELL_PROBE").is_some());
     if active() && *PROBE {
-        immersive::report(name, value);
+        let desktop = unsafe { GetShellWindow() };
+        if !desktop.is_invalid() && process_of(desktop) == std::process::id() {
+            let _ = unsafe { SetPropW(desktop, name, Some(HANDLE(value as usize as _))) };
+        }
     }
 }
 
@@ -98,10 +98,10 @@ fn wait_for(ready: impl Fn() -> bool) -> io::Result<()> {
     Ok(())
 }
 
-fn give_room(partial: bool) -> io::Result<bool> {
+fn give_room(partial: bool) -> io::Result<()> {
     let shell = unsafe { GetShellWindow() };
     if shell.is_invalid() && taskbar().is_none() {
-        return Ok(true);
+        return Ok(());
     }
     let Some(bar) = taskbar() else {
         return Err(io::ErrorKind::AlreadyExists.into());
@@ -134,7 +134,7 @@ fn give_room(partial: bool) -> io::Result<bool> {
     note(format_args!(
         "Explorer {pid} released windows, exited={exited}"
     ));
-    Ok(exited)
+    Ok(())
 }
 
 /// The watcher and a concurrent --leave-shell must not both start Explorer.
@@ -207,19 +207,18 @@ pub fn return_to_explorer(stop: impl FnOnce() -> bool) -> io::Result<()> {
     restore()
 }
 
-pub fn start_bar() -> io::Result<()> {
+pub fn start_bar() -> io::Result<std::process::Child> {
     let child = Command::new(std::env::current_exe()?).spawn()?;
     wait_for(|| {
         crate::windows::top_windows().into_iter().any(|window| {
             process_of(window) == child.id() && unsafe { IsWindowVisible(window).as_bool() }
         })
-    })
+    })?;
+    Ok(child)
 }
 
 pub struct Session {
     desktop: Option<thread::JoinHandle<()>>,
-    services: Option<crate::pump::Pump<immersive::Services>>,
-    start_services: bool,
     ready: Vec<Owned<HANDLE>>,
     stop: Arc<OwnedHandle>,
     guard: watch::Guard,
@@ -259,18 +258,11 @@ impl Session {
         });
         let mut session = Self {
             desktop: None,
-            services: None,
-            start_services: false,
             ready: Vec::new(),
             stop,
             guard,
         };
-        let released = give_room(false)?;
-        // A recovered desktop must not immediately load the component that
-        // may have taken the first one down. No persistent setting is changed.
-        session.start_services = previous.is_none()
-            && released
-            && std::env::var("TSUTA_SHELL_PROBE").as_deref() != Ok("basic");
+        give_room(false)?;
         ACTIVE.store(true, Ordering::Release);
         let (send, receive) = mpsc::sync_channel(1);
         let home = home.to_owned();
@@ -315,22 +307,11 @@ impl Session {
                 self.ready.push(event);
             }
         }
-        if self.start_services {
-            note("starting immersive services");
-            self.services = immersive::Services::start().ok();
-        } else {
-            note("desktop without immersive services");
-            trace(w!("Tsuta.Win.Basic"), 1);
-        }
+        trace(w!("Tsuta.Win.Ready"), 1);
         if sign_in {
             crate::system::autorun::start();
         }
         Ok(())
-    }
-
-    pub fn stop_services(&mut self) {
-        note("bar loop ended");
-        self.services.take();
     }
 
     pub fn leave(mut self) -> io::Result<()> {
@@ -353,7 +334,6 @@ impl Session {
     }
 
     fn stop(&mut self) {
-        self.services.take();
         if let Some(desktop) = self.desktop.take() {
             let _ = unsafe { SetEvent(HANDLE(self.stop.as_raw_handle())) };
             // A third-party shell extension can stop responding inside the

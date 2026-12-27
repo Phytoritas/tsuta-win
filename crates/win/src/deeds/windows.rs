@@ -133,3 +133,8 @@ pub(crate) fn for_action(action: Action) -> Option<Deed> {
     let index = ENTRIES.iter().position(|entry| entry.action == action)?;
     deed(FIRST + index as CommandId)
 }
+
+pub(crate) fn settings_name(page: &str) -> Option<&'static str> {
+    let entry = ENTRIES.iter().find(|entry| matches!(entry.action, Page(name) if name.eq_ignore_ascii_case(page)))?;
+    Some(crate::words::either(entry.names[0], entry.names[1]))
+}

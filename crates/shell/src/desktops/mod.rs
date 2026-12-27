@@ -89,7 +89,7 @@ pub fn go_to(number: usize) -> Result<()> {
 pub fn change(action: Action) -> Result<()> {
     static MOVING: Mutex<()> = Mutex::new(());
     let _guard = MOVING.try_lock().map_err(|_| E_FAIL)?;
-    if std::env::var_os("TSUTA_HOME").is_some() {
+    if crate::desktop::active() || std::env::var_os("TSUTA_HOME").is_some() {
         return Err(E_FAIL.into());
     }
     let changes = Changes::open()?;

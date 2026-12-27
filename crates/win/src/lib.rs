@@ -27,6 +27,7 @@ pub mod scenery;
 pub mod screens;
 pub mod session;
 pub mod settings;
+pub mod settings_visit;
 pub mod shown;
 pub mod state;
 pub mod volume;
