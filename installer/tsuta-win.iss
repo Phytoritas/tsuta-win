@@ -111,8 +111,8 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\{#Trellis}"; Parameters: "--tray --last-tabs"; Flags: nowait; Check: RestoreTrellis
-Filename: "{app}\{#Program}"; Parameters: "{code:BarOptions}"; Flags: nowait skipifnotsilent; Check: RestoreWin
-Filename: "{app}\{#Program}"; Parameters: "{code:BarOptions}"; Description: "{cm:LaunchProgram,{#Name}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#Program}"; Parameters: "{code:BarOptions}"; Flags: nowait; Check: RestoreWin
+Filename: "{app}\{#Program}"; Parameters: "{code:BarOptions}"; Description: "{cm:LaunchProgram,{#Name}}"; Flags: nowait postinstall skipifsilent; Check: OfferWin
 
 [UninstallDelete]
 Type: files; Name: "{app}\{#Program}-*.old"
@@ -157,7 +157,14 @@ end;
 
 function RestoreWin: Boolean;
 begin
-  Result := HadWin;
+  { Return the live desktop even on an interactive upgrade. If refreshing the
+    protected programs failed, keep Explorer until the repair succeeds. }
+  Result := HadWin and not RefreshFailed and (WizardSilent or (Options = '--shell-live'));
+end;
+
+function OfferWin: Boolean;
+begin
+  Result := not RefreshFailed and (Options <> '--shell-live');
 end;
 
 function BarOptions(Param: String): String;
@@ -186,21 +193,27 @@ begin
     if CompareText(Item.ExecutablePath, Installed('{#Program}')) = 0 then
     begin
       Line := ' ' + Lowercase(Item.CommandLine) + ' ';
+      StringChangeEx(Line, '"', '', True);
       if (Pos(' --trellis-page-reader-v1 ', Line) = 0) and
          (Pos(' --tsuta-looks ', Line) = 0) and (Pos(' --watch-taskbar ', Line) = 0) and
          (Pos(' --watch-shell ', Line) = 0) and (Pos(' --read-tables ', Line) = 0) and
          (Pos(' --immersive-shell ', Line) = 0) and
+         (Pos(' --windows-settings ', Line) = 0) and (Pos(' --folder-icons ', Line) = 0) and
+         (Pos(' --forget-folder-icons ', Line) = 0) and (Pos(' --leave-shell ', Line) = 0) and
+         (Pos(' --quit ', Line) = 0) and (Pos(' --forget ', Line) = 0) and
          (Pos(' --apply-components ', Line) = 0) and (Pos(' --refresh-components ', Line) = 0) then
       begin
-        HadWin := True;
         { Only forward fixed switches. A trial must stay a trial. }
-        if Pos(' --trial ', Line) > 0 then
-          Options := '--trial';
         if (Pos(' --shell ', Line) > 0) or (Pos(' --shell-live ', Line) > 0) or (Pos(' --shell-recover ', Line) > 0) then
-          Options := '--shell-live';
-        if (Options <> '--shell-live') and (Pos(' --no-keys ', Line) > 0) then
-          Options := Trim(Options + ' --no-keys');
-        Exit;
+          Options := '--shell-live'
+        else if not HadWin then
+        begin
+          if Pos(' --trial ', Line) > 0 then
+            Options := '--trial';
+          if Pos(' --no-keys ', Line) > 0 then
+            Options := Trim(Options + ' --no-keys');
+        end;
+        HadWin := True;
       end;
     end;
   end;

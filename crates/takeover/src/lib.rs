@@ -168,7 +168,11 @@ fn apply(wishes: &[(Part, bool)], refresh: bool) -> io::Result<()> {
         wanted.set(part, on);
     }
     let bits = wanted.bits & State::MACHINE;
-    if before.bits != bits || before.repair || (refresh && install.is_some()) || (bits == 0 && machine::remnants()?) {
+    // A failed upgrade can leave a healthy but *older* protected tool behind.
+    // An Apply with no changes repairs registration against the current bundle,
+    // rather than pointing new icon IDs at that old program.
+    let refresh_bundle = install.is_some() && (refresh || (wishes.is_empty() && local::inspect(install.as_ref())?.1));
+    if before.bits != bits || before.repair || refresh_bundle || (bits == 0 && machine::remnants()?) {
         install = machine::setup(bits)?;
     }
     let handlers = local::update(None, install.as_ref(), true);

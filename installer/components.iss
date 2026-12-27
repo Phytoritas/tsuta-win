@@ -146,6 +146,13 @@ begin
     if (Attempt = 1) or (Attempt = 150) then
       Log('Removing ' + Path + ': ' + IntToStr(Code) + ' ' + SysErrorMessage(Code));
     if (Code <> 5) and (Code <> 32) and (Code <> 33) then Exit;
+    { An open editor may still be using this older bundle. Never close the
+      document. The next update or removal retries cleanup for this account. }
+    if (Parts <> '0') and (CompareText(ExtractFileName(Path), '{#Tools}') = 0) and (Attempt >= 10) then
+    begin
+      Log('Deferring cleanup of the previous tool until it is closed.');
+      Exit;
+    end;
     Sleep(100);
   end;
 end;

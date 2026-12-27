@@ -53,6 +53,29 @@ pub(super) struct Pins {
     pub removal: Option<(Picture, bool)>,
 }
 
+impl Pins {
+    fn remember(
+        &mut self,
+        key: String,
+        index: Option<usize>,
+        picture: impl FnOnce() -> Option<(Picture, bool)>,
+    ) {
+        // The same GUID can survive an update under more than one subkey.
+        // Prefer the earliest listed entry, retaining the image if the newer
+        // entry has no snapshot yet.
+        let place = index.unwrap_or(usize::MAX);
+        let device = key == REMOVAL;
+        let saved = self.order.entry(key).or_insert(usize::MAX);
+        if device
+            && (self.removal.is_none() || place < *saved)
+            && let Some(icon) = picture()
+        {
+            self.removal = Some(icon);
+        }
+        *saved = (*saved).min(place);
+    }
+}
+
 /// Read once when the host starts. Windows can record a position and picture
 /// for Safely Remove Hardware without ever writing IsPromoted for it.
 pub(super) fn promoted() -> Pins {
@@ -62,18 +85,12 @@ pub(super) fn promoted() -> Pins {
     };
     for (index, entry) in entries {
         let promoted = entry.number(w!("IsPromoted")) == Some(1);
-        let key = if promoted {
-            entry.identity()
-        } else {
-            entry.guid_key()
-        };
-        let Some(key) = key else { continue };
-        if key == REMOVAL {
-            pins.removal = entry.picture();
-        } else if !promoted {
+        let Some(key) = entry.identity(promoted) else {
             continue;
+        };
+        if promoted || key == REMOVAL {
+            pins.remember(key, index, || entry.picture());
         }
-        pins.order.insert(key, index.unwrap_or(usize::MAX));
     }
     pins
 }
@@ -111,7 +128,7 @@ pub(super) fn unheard(heard: &HashSet<String>) -> HashSet<(String, u32)> {
     let mut owners = None;
     let mut missing = HashSet::new();
     for (_, entry) in listed().iter().flat_map(|(_key, entries)| entries) {
-        if let Some(key) = entry.identity()
+        if let Some(key) = entry.identity(true)
             && !heard.contains(&key)
             && let Some(path) = entry.text(w!("ExecutablePath"))
             && let Some(windows) = owners
@@ -262,15 +279,13 @@ impl Entry {
         Some((picture, plain))
     }
 
-    fn guid_key(&self) -> Option<String> {
-        let guid = self.text(w!("IconGuid"))?;
-        let guid = GUID::try_from(guid.trim_matches(['{', '}'])).ok()?;
-        Some(format!("guid:{guid:?}"))
-    }
-
-    fn identity(&self) -> Option<String> {
-        if let Some(guid) = self.guid_key() {
-            return Some(guid);
+    fn identity(&self, include_programs: bool) -> Option<String> {
+        if let Some(guid) = self.text(w!("IconGuid")) {
+            let guid = GUID::try_from(guid.trim_matches(['{', '}'])).ok()?;
+            return Some(format!("guid:{guid:?}"));
+        }
+        if !include_programs {
+            return None;
         }
         let path = executable(&self.text(w!("ExecutablePath"))?)?;
         Some(format!("{}:{path}", self.number(w!("UID"))?))
@@ -360,6 +375,28 @@ pub(super) fn plain(picture: &Picture) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_entries_do_not_displace_the_hardware_button() {
+        let mut pins = Pins::default();
+        let image = |shade| {
+            Some((
+                Picture {
+                    width: 1,
+                    height: 1,
+                    pixels: vec![shade, 0, 0, 255].into(),
+                },
+                false,
+            ))
+        };
+        pins.remember(REMOVAL.into(), None, || image(10));
+        pins.remember(REMOVAL.into(), Some(77), || image(50));
+        pins.remember(REMOVAL.into(), None, || None);
+        pins.remember(REMOVAL.into(), Some(78), || image(60));
+        pins.remember(REMOVAL.into(), Some(69), || None);
+        assert_eq!(pins.order[REMOVAL], 69);
+        assert_eq!(pins.removal.unwrap().0.pixels[0], 50);
+    }
 
     fn button(name: &str) -> TrayIcon {
         TrayIcon {
