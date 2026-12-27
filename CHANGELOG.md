@@ -4,7 +4,7 @@
 
 ### New
 
-- Right-click the leaf and open **In place of Windows** to choose which parts of Windows Tsuta Win takes over. Every switch starts off, Windows asks an administrator where it is needed, and **Turn all off** brings everything back. Removing Tsuta Win does the same.
+- Right-click the leaf and open **In place of Windows** to choose which parts of Windows Tsuta Win takes over. Every switch starts off, Windows asks an administrator where it is needed, and **Turn all off** followed by **Apply** brings everything back. Removing Tsuta Win does the same.
 - Replace the Explorer desktop and taskbar. Tsuta Win then starts at sign-in in place of Explorer and draws the desktop with your icons on every monitor. Hold Shift while you sign in to start Explorer for that session. If Tsuta Win ends unexpectedly twice within a minute, Explorer comes back by itself.
 - Turn off Windows Search. The search of Tsuta Win keeps working.
 - Search NTFS file tables to find files on every NTFS drive of the PC. The folders of other accounts stay out of the results.
