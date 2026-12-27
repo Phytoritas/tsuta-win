@@ -404,19 +404,22 @@ impl Frame {
     }
 
     fn paint(&self, dc: HDC) -> bool {
-        let mut bounds = RECT::default();
-        let region = unsafe { GetClipBox(dc, &mut bounds) };
-        if region == NULLREGION {
-            return true;
-        }
-        if region.0 == 0 {
-            return false;
-        }
+        self.paint_at(dc, POINT::default())
+    }
+
+    fn paint_at(&self, dc: HDC, origin: POINT) -> bool {
         let saved = unsafe { SaveDC(dc) };
         if saved == 0 {
             return false;
         }
-        let result = self.cover(dc, bounds);
+        let mut bounds = RECT::default();
+        let result = ((origin.x == 0 && origin.y == 0)
+            || unsafe { OffsetViewportOrgEx(dc, -origin.x, -origin.y, None) }.as_bool())
+            && match unsafe { GetClipBox(dc, &mut bounds) } {
+                NULLREGION => true,
+                region if region.0 == 0 => false,
+                _ => self.cover(dc, bounds),
+            };
         unsafe {
             let _ = RestoreDC(dc, saved);
         }
@@ -457,7 +460,17 @@ pub(super) unsafe extern "system" fn background(
     _: usize,
 ) -> LRESULT {
     if message == WM_ERASEBKGND || (kind == 1 && message == WM_PRINTCLIENT) {
-        return LRESULT(paint(HDC(w.0 as _)) as isize);
+        let mut origin = [POINT::default()];
+        unsafe {
+            MapWindowPoints(
+                Some(window),
+                Some(GetAncestor(window, GA_ROOT)),
+                &mut origin,
+            );
+        }
+        return LRESULT(
+            CURRENT.with_borrow(|frame| frame.paint_at(HDC(w.0 as _), origin[0])) as isize,
+        );
     }
     unsafe { DefSubclassProc(window, message, w, l) }
 }

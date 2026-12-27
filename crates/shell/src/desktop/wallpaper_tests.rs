@@ -92,6 +92,11 @@ fn a_clipped_erase_restores_only_the_damaged_rows_and_margins() {
         assert_eq!(GetPixel(dc, 8, 5), COLORREF(0x5b0304));
         assert_eq!(GetPixel(dc, 9, 3), frame.colour);
         assert_eq!(GetPixel(dc, 6, 6), frame.colour);
+        let _ = PatBlt(dc, 0, 0, 10, 8, BLACKNESS);
+        assert!(frame.paint_at(dc, POINT { x: 1, y: 2 }));
+        assert_eq!(GetPixel(dc, 5, 1), COLORREF(0x5b0102));
+        assert_eq!(GetPixel(dc, 8, 1), frame.colour);
+        assert_eq!(GetPixel(dc, 7, 3), COLORREF(0x5b0304));
     });
 }
 
