@@ -2,6 +2,7 @@
 
 use crate::disk::Owned;
 use std::{
+    fmt,
     fs::File,
     io::{self, Read, Write},
     os::windows::io::{AsRawHandle, FromRawHandle},
@@ -17,7 +18,40 @@ use windows::{
 };
 
 pub(crate) const SYSTEM: &str = "S-1-5-18";
-const CLIENT: u32 = 0x0012_0003; // read/write data, read control, synchronize. No create-instance right.
+// CreateFileW also checks FILE_READ_ATTRIBUTES. Generic write would grant
+// FILE_CREATE_PIPE_INSTANCE, which belongs to the server alone.
+const CLIENT: u32 =
+    FILE_READ_DATA.0 | FILE_WRITE_DATA.0 | FILE_READ_ATTRIBUTES.0 | READ_CONTROL.0 | SYNCHRONIZE.0;
+
+#[derive(Debug)]
+struct Failure(&'static str, io::Error);
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} failed ({})", self.0, self.1)
+    }
+}
+
+impl std::error::Error for Failure {}
+
+/// Preserve the original Windows code and give each operation a fixed name.
+/// Only these two fields, never an error string or path, may go on the wire.
+pub(crate) fn at<E: Into<io::Error>>(name: &'static str) -> impl FnOnce(E) -> io::Error {
+    move |error| {
+        let error = error.into();
+        io::Error::new(error.kind(), Failure(name, error))
+    }
+}
+
+pub(crate) fn details(error: &io::Error) -> (&'static str, Option<i32>) {
+    match error
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<Failure>())
+    {
+        Some(Failure(name, cause)) => (name, cause.raw_os_error()),
+        None => ("reader request", error.raw_os_error()),
+    }
+}
 
 pub(crate) fn invalid() -> io::Error {
     io::ErrorKind::InvalidData.into()
@@ -77,22 +111,23 @@ fn user(token: Owned) -> io::Result<String> {
 
 pub(crate) fn owner() -> io::Result<String> {
     let mut token = HANDLE::default();
-    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }?;
-    user(Owned(token))
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }
+        .map_err(at("OpenProcessToken"))?;
+    user(Owned(token)).map_err(at("process TokenUser"))
 }
 
 fn peer(handle: HANDLE) -> io::Result<String> {
     let mut token = HANDLE::default();
     unsafe {
-        ImpersonateNamedPipeClient(handle)?;
+        ImpersonateNamedPipeClient(handle).map_err(at("ImpersonateNamedPipeClient"))?;
         let opened = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, true, &mut token);
         // Never process another request with an unknown thread token.
         if RevertToSelf().is_err() {
             std::process::abort();
         }
-        opened?;
+        opened.map_err(at("OpenThreadToken"))?;
     }
-    user(Owned(token))
+    user(Owned(token)).map_err(at("client TokenUser"))
 }
 
 fn name(role: &str, sid: &str) -> Vec<u16> {
@@ -116,7 +151,8 @@ pub(crate) fn connect(role: &str, server: &str, sid: &str) -> io::Result<File> {
             SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
             None,
         )
-    }?;
+    }
+    .map_err(at("CreateFileW pipe"))?;
     let mut file = unsafe { File::from_raw_handle(raw.0) };
     let mut security = PSECURITY_DESCRIPTOR::default();
     let mut owner = PSID::default();
@@ -131,14 +167,15 @@ pub(crate) fn connect(role: &str, server: &str, sid: &str) -> io::Result<File> {
             None,
             Some(&mut security),
         )
-        .ok()?;
+        .ok()
+        .map_err(at("GetSecurityInfo pipe owner"))?;
         let sid = sid_text(owner);
         LocalFree(Some(HLOCAL(security.0)));
-        if sid? != server {
-            return Err(denied());
+        if sid.map_err(at("pipe owner SID"))? != server {
+            return Err(at("verify server SID")(denied()));
         }
     }
-    file.write_all(&[1])?;
+    file.write_all(&[1]).map_err(at("write pipe version"))?;
     Ok(file)
 }
 
@@ -149,11 +186,15 @@ pub(crate) struct Listener {
 
 impl Listener {
     pub fn new(role: &str, server: &str, sid: &str) -> io::Result<Listener> {
-        check_sid(sid)?;
+        check_sid(sid).map_err(at("validate owner SID"))?;
         // No inherited, network, anonymous or generic-write grant.
         let dacl = wide(&format!(
             "O:{server}D:P(A;;GA;;;{server})(A;;0x{CLIENT:08x};;;{sid})"
         ));
+        Self::listen(role, sid, &dacl)
+    }
+
+    fn listen(role: &str, sid: &str, dacl: &[u16]) -> io::Result<Listener> {
         let name = name(role, sid);
         let mut security = PSECURITY_DESCRIPTOR::default();
         let file = unsafe {
@@ -162,7 +203,8 @@ impl Listener {
                 SDDL_REVISION_1,
                 &mut security,
                 None,
-            )?;
+            )
+            .map_err(at("pipe security descriptor"))?;
             let attributes = SECURITY_ATTRIBUTES {
                 nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
                 lpSecurityDescriptor: security.0,
@@ -181,7 +223,7 @@ impl Listener {
             let error = io::Error::last_os_error();
             LocalFree(Some(HLOCAL(security.0)));
             if pipe.is_invalid() {
-                return Err(error);
+                return Err(at("CreateNamedPipeW")(error));
             }
             File::from_raw_handle(pipe.0)
         };
@@ -197,16 +239,21 @@ impl Listener {
             && error.code() != ERROR_PIPE_CONNECTED.to_hresult()
         {
             let _ = unsafe { DisconnectNamedPipe(raw) };
-            return Err(error.into());
+            return Err(at("ConnectNamedPipe")(error));
         }
         let result = (|| {
             let mut version = [0; 1];
-            self.file.read_exact(&mut version)?;
-            if version != [1] || peer(raw)? != self.sid {
-                return Err(denied());
+            self.file
+                .read_exact(&mut version)
+                .map_err(at("read pipe version"))?;
+            if version != [1] {
+                return Err(at("verify pipe version")(invalid()));
+            }
+            if peer(raw)? != self.sid {
+                return Err(at("verify client SID")(denied()));
             }
             answer(&mut self.file)?;
-            unsafe { FlushFileBuffers(raw) }?;
+            unsafe { FlushFileBuffers(raw) }.map_err(at("FlushFileBuffers pipe"))?;
             Ok(())
         })();
         let _ = unsafe { DisconnectNamedPipe(raw) };
@@ -233,5 +280,45 @@ mod tests {
         file.read_exact(&mut answer).unwrap();
         assert_eq!(answer, [42]);
         thread.join().unwrap();
+    }
+
+    #[test]
+    fn a_client_without_the_server_grant_can_open_but_not_host() {
+        let user = owner().unwrap();
+        let role = format!("Restricted.{}", std::process::id());
+        // Set the owner to our test account, but reserve full access for
+        // SYSTEM just as on the installed pipe. A same-user GA hides errors.
+        let dacl = wide(&format!(
+            "O:{user}D:P(A;;GA;;;SY)(A;;0x{CLIENT:08x};;;{user})"
+        ));
+        assert_eq!(CLIENT & FILE_CREATE_PIPE_INSTANCE.0, 0);
+        let mut listener = Listener::listen(&role, &user, &dacl).unwrap();
+        let thread = std::thread::spawn(move || {
+            listener.accept(|file| file.write_all(b"MFT1")).unwrap();
+        });
+        let mut file = connect(&role, &user, &user).unwrap();
+        let mut status = [0; 4];
+        file.read_exact(&mut status).unwrap();
+        assert_eq!(status, *b"MFT1");
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn a_different_sid_at_either_end_gets_no_reply() {
+        let user = owner().unwrap();
+        let role = format!("Identity.{}", std::process::id());
+        let mut listener = Listener::new(&role, &user, &user).unwrap();
+        let wrong = "S-1-0-0";
+        assert_eq!(
+            details(&connect(&role, wrong, &user).unwrap_err()).0,
+            "verify server SID"
+        );
+        assert!(listener.accept(|_| unreachable!()).is_err());
+        let role = format!("Client.{}", std::process::id());
+        let mut listener = Listener::new(&role, &user, &user).unwrap();
+        listener.sid = wrong.into();
+        let _file = connect(&role, &user, &user).unwrap();
+        let error = listener.accept(|_| unreachable!()).unwrap_err();
+        assert_eq!(details(&error).0, "verify client SID");
     }
 }

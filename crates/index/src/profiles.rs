@@ -1,7 +1,10 @@
 //! Paths not to cross, on both sides of the reader pipe.
 //! Use Windows' profile list rather than guessing an account name from its SID.
 
-use crate::index::{Wide, same_path, starts_with_path};
+use crate::{
+    index::{Wide, same_path, starts_with_path},
+    pipe::at,
+};
 use std::io;
 use windows::{
     Win32::{Foundation::ERROR_NO_MORE_ITEMS, System::Registry::*},
@@ -65,11 +68,13 @@ impl Profiles {
                 KEY_READ | KEY_WOW64_64KEY,
                 &mut key,
             )
-            .ok()?;
+            .ok()
+            .map_err(at("open ProfileList"))?;
         }
         let list = List(key);
-        let users = value(list.0, "", "ProfilesDirectory")?;
-        let own = value(list.0, owner, "ProfileImagePath")?;
+        let users = value(list.0, "", "ProfilesDirectory").map_err(at("read ProfilesDirectory"))?;
+        let own =
+            value(list.0, owner, "ProfileImagePath").map_err(at("read owner ProfileImagePath"))?;
         let public = value(list.0, "", "Public").ok();
         let mut others = Vec::new();
         for index in 0.. {
@@ -90,10 +95,12 @@ impl Profiles {
             if result == ERROR_NO_MORE_ITEMS {
                 break;
             }
-            result.ok()?;
+            result.ok().map_err(at("enumerate ProfileList"))?;
             let sid = String::from_utf16_lossy(&name[..len as usize]);
             if sid.starts_with("S-1-") && sid != owner {
-                let path = value(list.0, &sid, "ProfileImagePath")?;
+                // Fail closed if a relocated profile cannot be accounted for.
+                let path = value(list.0, &sid, "ProfileImagePath")
+                    .map_err(at("read other ProfileImagePath"))?;
                 if !same_path(&path, &own) {
                     others.push(path);
                 }

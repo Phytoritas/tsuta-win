@@ -2,13 +2,14 @@
 //! (0), or names a local volume (A to Z). For a volume the reply is a stream
 //! of directory numbers, parents before children, in little-endian batches.
 //! A zero count ends a level and an empty level ends the table.
+//! FAIL instead of the first word carries a Win32 code and a stage name.
 
 use crate::{
     disk::{self, Buffer, Owned, open_folder, path_buf},
     folders::Plan,
     index::{Wide, starts_with_path},
     journal, mft,
-    pipe::{self, invalid},
+    pipe::{self, at, invalid},
     profiles::Profiles,
     source::{Delivery, Desk, Root},
 };
@@ -24,7 +25,9 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND},
+        Foundation::{
+            ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_PIPE_BUSY,
+        },
         Storage::FileSystem::*,
         System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOVABLE},
     },
@@ -43,22 +46,86 @@ pub(crate) fn local(root: &[u16]) -> bool {
 
 /// Runs the file table reader until the task is stopped.
 pub fn serve(owner_sid: &str) -> io::Result<()> {
+    run(owner_sid).inspect_err(log)
+}
+
+fn log(error: &io::Error) {
+    let _ = writeln!(io::stderr(), "File table reader: {error}");
+}
+
+fn run(owner_sid: &str) -> io::Result<()> {
     if pipe::owner()? != pipe::SYSTEM || owner_sid == pipe::SYSTEM {
-        return Err(io::ErrorKind::PermissionDenied.into());
+        return Err(at("verify reader and owner SIDs")(
+            io::ErrorKind::PermissionDenied,
+        ));
     }
     let mut listener = pipe::Listener::new(ROLE, pipe::SYSTEM, owner_sid)?;
     crate::scan::below_normal();
     loop {
-        let _ = listener.accept(|file| {
+        if let Err(error) = listener.accept(|file| {
             let mut command = [0; 1];
-            file.read_exact(&mut command)?;
-            let profiles = Profiles::open(owner_sid)?;
-            match command[0] {
-                0 => file.write_all(b"MFT1"),
-                letter => mft::send(&profiles, letter, BufWriter::with_capacity(65536, file)),
+            file.read_exact(&mut command)
+                .map_err(at("read reader command"))?;
+            let result = Profiles::open(owner_sid).and_then(|profiles| match command[0] {
+                0 => file.write_all(b"MFT1").map_err(at("write reader status")),
+                letter => mft::send(
+                    &profiles,
+                    letter,
+                    BufWriter::with_capacity(65536, &mut *file),
+                ),
+            });
+            // Only an authenticated client reaches this point.
+            if let Err(error) = result {
+                log(&error);
+                failure(file, &error)?;
             }
-        });
+            Ok(())
+        }) {
+            log(&error);
+        }
     }
+}
+
+fn failure(mut out: impl Write, error: &io::Error) -> io::Result<()> {
+    let (stage, code) = pipe::details(error);
+    let length = u8::try_from(stage.len()).map_err(|_| invalid())?;
+    out.write_all(b"FAIL")?;
+    out.write_all(&code.unwrap_or(0).to_le_bytes())?;
+    out.write_all(&[length])?;
+    out.write_all(stage.as_bytes())
+}
+
+fn word(stream: &mut impl Read) -> io::Result<[u8; 4]> {
+    let mut value = [0; 4];
+    stream
+        .read_exact(&mut value)
+        .map_err(at("read reader reply"))?;
+    if value != *b"FAIL" {
+        return Ok(value);
+    }
+    let mut length = [0; 1];
+    stream
+        .read_exact(&mut value)
+        .map_err(at("read reader error code"))?;
+    stream
+        .read_exact(&mut length)
+        .map_err(at("read stage length"))?;
+    let mut bytes = vec![0; length[0] as usize];
+    stream
+        .read_exact(&mut bytes)
+        .map_err(at("read reader stage"))?;
+    if bytes.is_empty() || bytes.iter().any(|b| !matches!(b, b' '..=b'~')) {
+        return Err(invalid());
+    }
+    let stage = String::from_utf8_lossy(&bytes);
+    let code = i32::from_le_bytes(value);
+    if code == 0 {
+        return Err(io::Error::other(format!("reader failed at {stage}")));
+    }
+    Err(io::Error::new(
+        io::Error::from_raw_os_error(code).kind(),
+        format!("reader failed at {stage} (Win32 {code})"),
+    ))
 }
 
 fn request(letter: u8) -> io::Result<BufReader<File>> {
@@ -69,7 +136,7 @@ fn request(letter: u8) -> io::Result<BufReader<File>> {
     let mut file = loop {
         match pipe::connect(ROLE, pipe::SYSTEM, &sid) {
             Err(e)
-                if e.raw_os_error() == Some(231)
+                if pipe::details(&e).1 == Some(ERROR_PIPE_BUSY.0 as i32)
                     && start.elapsed() < Duration::from_millis(500) =>
             {
                 std::thread::sleep(Duration::from_millis(10));
@@ -77,21 +144,20 @@ fn request(letter: u8) -> io::Result<BufReader<File>> {
             other => break other?,
         }
     };
-    file.write_all(&[letter])?;
+    file.write_all(&[letter])
+        .map_err(at("write reader command"))?;
     Ok(BufReader::with_capacity(65536, file))
 }
 
-pub(crate) fn drives(places: &mut Vec<Root>) -> Option<Profiles> {
-    let mut reader = request(0).ok()?;
-    let mut status = [0; 4];
-    reader.read_exact(&mut status).ok()?;
-    if status != *b"MFT1" {
-        return None;
+pub(crate) fn drives(places: &mut Vec<Root>) -> io::Result<Profiles> {
+    let mut reader = request(0)?;
+    if word(&mut reader)? != *b"MFT1" {
+        return Err(at("verify reader handshake")(invalid()));
     }
-    let owner = Profiles::open(&pipe::owner().ok()?).ok()?;
+    let owner = Profiles::open(&pipe::owner()?)?;
     places.retain(|root| owner.allows(&root.path.as_os_str().encode_wide().collect::<Wide>()));
     mounted(places);
-    Some(owner)
+    Ok(owner)
 }
 
 /// Use the established scope on a device notification. The one reader pipe
@@ -147,16 +213,16 @@ fn levels(
     let mut level = Vec::new();
     let mut first = true;
     loop {
-        let mut count = [0; 4];
-        stream.read_exact(&mut count)?;
-        let count = u32::from_le_bytes(count);
+        let count = u32::from_le_bytes(word(&mut stream)?);
         if count > 4096 || !current() {
             return Err(invalid());
         }
         if count != 0 {
             for _ in 0..count {
                 let mut bytes = [0; 8];
-                stream.read_exact(&mut bytes)?;
+                stream
+                    .read_exact(&mut bytes)
+                    .map_err(at("read directory ID"))?;
                 level.push(u64::from_le_bytes(bytes));
             }
         } else if first && level.len() != 1 {
@@ -289,24 +355,42 @@ mod tests {
     }
 
     #[test]
+    fn the_reader_reports_only_the_stage_and_windows_code() {
+        let mut bytes = Vec::new();
+        let error = at("open ProfileList")(io::Error::from_raw_os_error(5));
+        failure(&mut bytes, &error).unwrap();
+        assert_eq!(bytes, b"FAIL\x05\0\0\0\x10open ProfileList");
+        let error = word(&mut bytes.as_slice()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(error.to_string().contains("open ProfileList (Win32 5)"));
+        let mut bytes = Vec::new();
+        failure(&mut bytes, &io::Error::other("private detail")).unwrap();
+        let error = word(&mut bytes.as_slice()).unwrap_err();
+        assert!(!error.to_string().contains("private detail"));
+        assert!(word(&mut &b"FAIL\x05\0\0\0\x01\n"[..]).is_err());
+        assert_eq!(word(&mut &b"MFT1"[..]).unwrap(), *b"MFT1");
+    }
+
+    #[test]
     #[ignore = "Requires the installed reader on a disposable hosted Windows runner"]
     fn hosted_reader() -> io::Result<()> {
         assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
         let mut places = Vec::new();
-        let profiles = drives(&mut places).expect("the installed reader is not answering");
+        let profiles = drives(&mut places)?;
+        println!("Verified SYSTEM pipe owner, client SID, MFT1 and both profile lists");
         let folder = Folder::new("hosted");
         let marker = folder.path().join("온실.txt");
-        fs::write(&marker, "greenhouse")?;
+        fs::write(&marker, "greenhouse").map_err(at("write marker"))?;
         let path: Wide = folder.path().as_os_str().encode_wide().collect();
-        let drive = journal::drive_of(&path).ok_or_else(invalid)?;
+        let drive = journal::drive_of(&path).expect("resolve the marker volume");
         let default = known_folder(&FOLDERID_UserProfiles)
-            .ok_or_else(invalid)?
+            .expect("locate the profiles directory")
             .join("Default");
         let other: Wide = default.as_os_str().encode_wide().collect();
         assert!(starts_with_path(&other, &drive));
         assert!(profiles.allows(&path) && !profiles.allows(&other));
-        let wanted = number(&path)?;
-        let private = number(&other)?;
+        let wanted = number(&path).map_err(at("read marker directory ID"))?;
+        let private = number(&other).map_err(at("read private profile ID"))?;
         let mut found = false;
         let mut count = 0;
         levels(
@@ -341,10 +425,11 @@ mod tests {
             },
             profiles: Some(profiles),
         };
-        let volume = open_folder(&drive, FILE_FLAGS_AND_ATTRIBUTES(0))?;
-        read_level(&plan, &desk, &volume, &drive, &[wanted])?;
+        let volume =
+            open_folder(&drive, FILE_FLAGS_AND_ATTRIBUTES(0)).map_err(at("open marker volume"))?;
+        read_level(&plan, &desk, &volume, &drive, &[wanted]).map_err(at("list by directory ID"))?;
         let Message::From(_, Delivery::Folder(parent, listing)) =
-            messages.try_recv().map_err(|_| invalid())?
+            messages.try_recv().expect("directory listing by ID")
         else {
             return Err(invalid());
         };
@@ -356,7 +441,7 @@ mod tests {
         );
 
         let mark = journal::now(&drive).expect("no NTFS journal on the hosted system drive");
-        fs::rename(&marker, folder.path().join("renamed.txt"))?;
+        fs::rename(&marker, folder.path().join("renamed.txt")).map_err(at("rename marker"))?;
         let changes = journal::since(&mark, &|| false, &|p| crate::index::same_path(p, &path))
             .expect("failed to resume the journal");
         assert!(!changes.touched.is_empty());
