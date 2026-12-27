@@ -1,7 +1,7 @@
 //! Registrations only. Listing a distribution here must never start it.
 use crate::model::{is_within, same_path};
 use std::path::{Component, Path, PathBuf, Prefix};
-use tsuta_ui::emblems::Location;
+use tsuta_ui::emblems::{Emblem, KNOWN, Location};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Shell::*;
@@ -24,7 +24,7 @@ pub struct Places {
 
 #[derive(Debug, Default)]
 pub struct Protected {
-    known: Vec<PathBuf>,
+    known: Vec<(PathBuf, Emblem)>,
     trees: Vec<PathBuf>,
 }
 
@@ -35,10 +35,14 @@ pub fn disk(path: &Path) -> bool {
 }
 
 impl Protected {
+    pub fn emblem(&self, path: &Path) -> Option<Emblem> {
+        self.known.iter().find(|(p, _)| p.as_os_str().eq_ignore_ascii_case(path.as_os_str())).map(|(_, emblem)| *emblem)
+    }
+
     pub fn allows(&self, path: &Path, clouds: &[PathBuf]) -> bool {
         disk(path)
             && path.parent().is_some()
-            && !self.known.iter().any(|p| same_path(p, path))
+            && !self.known.iter().any(|(p, _)| same_path(p, path))
             && !self.trees.iter().chain(clouds).any(|p| is_within(path, p))
     }
 }
@@ -92,10 +96,9 @@ fn known(id: GUID) -> Option<PathBuf> {
 
 /// Keep all the registered paths for the exclusion check, even paths already shown as favourites.
 pub fn protected() -> (Protected, Vec<PathBuf>) {
-    let folders = [FOLDERID_Desktop, FOLDERID_Downloads, FOLDERID_Documents, FOLDERID_Pictures, FOLDERID_Music, FOLDERID_Videos];
     let trees = [FOLDERID_Windows, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_ProgramFilesX64];
     let protected = Protected {
-        known: folders.into_iter().filter_map(known).collect(),
+        known: KNOWN.into_iter().filter_map(|(_, id, tone, sign)| Some((known(id)?, Emblem::SignedFolder(tone, sign)))).collect(),
         trees: trees.into_iter().filter_map(known).collect(),
     };
     let mut paths = Vec::new();
@@ -258,7 +261,10 @@ mod tests {
         assert_eq!(clouds, vec![PathBuf::from(r"C:\Cloud")]);
         add_cloud(&mut clouds, r"C:\다른 폴더\".into());
         assert_eq!(clouds[1].as_os_str(), r"C:\다른 폴더");
-        let protected = Protected { known: vec![r"D:\Notes".into()], trees: vec![r"C:\Windows".into()] };
+        let picture = Emblem::SignedFolder(KNOWN[2].2, KNOWN[2].3);
+        let protected = Protected { known: vec![(r"D:\Notes".into(), picture)], trees: vec![r"C:\Windows".into()] };
+        assert_eq!(protected.emblem(Path::new(r"d:\notes")), Some(picture));
+        assert_eq!(protected.emblem(Path::new(r"e:\notes")), None);
         for path in [r"D:\", r"D:\NOTES", r"C:\Cloud\synced", r"C:\Windows\System32", r"C:\Work\..\Windows", r"\\PC\Here\Work"] {
             assert!(!protected.allows(Path::new(path), &clouds));
         }

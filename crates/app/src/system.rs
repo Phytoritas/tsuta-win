@@ -22,7 +22,7 @@ pub fn trial() -> bool {
 }
 
 /// Each worker that talks to the shell has its own apartment.
-fn apartment<T>(work: impl FnOnce() -> windows::core::Result<T>) -> windows::core::Result<T> {
+pub(crate) fn apartment<T>(work: impl FnOnce() -> windows::core::Result<T>) -> windows::core::Result<T> {
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;

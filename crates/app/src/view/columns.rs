@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use trellis_actions::api::ActionState;
 use trellis_files::api::{Entry, Place, Section, SectionKind, Thumbnail, ThumbnailKey};
 use trellis_words::words;
-use tsuta_ui::emblems::Emblem;
+use tsuta_ui::emblems::{Badge, Emblem};
 
 const BRANCH: f32 = 5.5;
 const FOLDER_ICON: f32 = 21.0;
@@ -583,6 +583,20 @@ impl App {
             return;
         }
         let kind = Kind::of(&entry.name);
+        if matches!(kind, Kind::Text | Kind::Archive | Kind::Other) {
+            let ext = path.extension().and_then(OsStr::to_str).unwrap_or("").to_ascii_lowercase();
+            let badge = Badge::document(&ext);
+            if kind == Kind::Other || badge != Badge::File {
+                let side = area.w * 0.88;
+                let place = area.centered(side, side);
+                if let Some(icon) = self.foreign_icon(&ext) {
+                    canvas.picture(&icon, canvas.snapped(place), 0., strength);
+                } else {
+                    canvas.emblem(Emblem::Badge(badge, badge.tone()), place, strength);
+                }
+                return;
+            }
+        }
         if kind.has_thumbnail() && !entry.online_only && self.choosing.is_none() && !trellis_files::is_wsl(path) {
             let edge = (area.w * canvas.scale()).round() as u32;
             let key = ThumbnailKey { path: path.to_owned(), modified: entry.modified, size: entry.size, edge };
@@ -603,6 +617,9 @@ impl App {
                 Some(Thumbnail::Icon(picture)) => {
                     let side = area.w * 0.86;
                     canvas.picture(&picture, canvas.snapped(area.centered(side, side)), 0.0, strength);
+                    if kind == Kind::Shortcut {
+                        self.paint_mark(canvas, area, Badge::Shortcut, strength);
+                    }
                     return;
                 }
                 Some(Thumbnail::None) => {}
@@ -611,11 +628,24 @@ impl App {
         }
         let side = area.w * PAGE_ICON / ICON_BOX;
         self.paint_page(canvas, area.centered(side, side), kind, look, strength);
+        if kind == Kind::Shortcut {
+            self.paint_mark(canvas, area, Badge::Shortcut, strength);
+        }
+    }
+
+    pub(super) fn paint_mark(&self, canvas: &mut Canvas, area: Rect, badge: Badge, strength: f32) {
+        let side = (area.w * 0.44).clamp(9., 28.);
+        if let Some(mark) = self.badge(badge) {
+            canvas.emblem(mark, Rect::new(area.x, area.bottom() - side, side, side), strength);
+        }
     }
 
     pub(super) fn paint_folder(&mut self, canvas: &mut Canvas, path: &Path, entry: Option<&Entry>, area: Rect, strength: f32) {
         let icon = self.folder_tone(path, entry).map(Emblem::Folder).or_else(|| self.place_icon(path));
         canvas.emblem(icon.unwrap_or_else(|| Emblem::Folder(self.usual_tone())), area, strength);
+        if entry.is_some_and(|e| e.link) {
+            self.paint_mark(canvas, area, Badge::Shortcut, strength);
+        }
     }
 
     fn paint_page(&mut self, canvas: &mut Canvas, area: Rect, kind: Kind, look: RowLook, strength: f32) {

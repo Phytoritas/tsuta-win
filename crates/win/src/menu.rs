@@ -273,7 +273,13 @@ impl Panel for Popup {
                 match (&item.picture, item.icon) {
                     _ if item.ticked => parts::sign(canvas, Icon::Check, sign, desk.accent),
                     (Some(picture), _) => canvas.app_icon(picture, sign),
-                    (_, Some(icon)) => parts::sign(canvas, icon, sign, desk.ink),
+                    (_, Some(icon)) => {
+                        if let Some(picture) = item.command.as_ref().and_then(|c| crate::session::tool_picture(c, view.state)) {
+                            canvas.emblem(picture, sign, 1.);
+                        } else {
+                            parts::sign(canvas, icon, sign, desk.ink);
+                        }
+                    }
                     _ => {}
                 }
                 let left = if icons { 35.0 } else { 11.0 };

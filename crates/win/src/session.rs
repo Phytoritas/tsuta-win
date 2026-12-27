@@ -8,6 +8,7 @@ use tsuta_index::CommandId;
 use tsuta_shell::desktops::{Action as Change, Desktops};
 use tsuta_shell::session::Power;
 use tsuta_shell::windows::Entry;
+use tsuta_ui::emblems::{Badge, Emblem, Location};
 use tsuta_ui::icons::Icon;
 
 #[derive(Default)]
@@ -58,6 +59,30 @@ impl Action {
             _ => None,
         }
     }
+}
+
+pub(crate) fn tool_picture(command: &Command, state: &State) -> Option<Emblem> {
+    use tsuta_takeover::{Part, Tool};
+    let Command::System(Action::Tool(program)) = command else { return None };
+    if *program == "control.exe" {
+        return Some(Emblem::Location(Location::Controls, state.settings.folder_icons?));
+    }
+    let installed = state.takeover?;
+    let tool = Tool::for_program(std::ffi::OsStr::new(program))?;
+    if installed.needs_repair() || !installed.enabled(Part::Tool(tool)) {
+        return None;
+    }
+    let picture = match tool {
+        Tool::Notepad => Badge::Notepad,
+        Tool::Registry => Badge::Registry,
+        Tool::Tasks => Badge::Tasks,
+        Tool::Calculator => Badge::Calculator,
+        Tool::Events => Badge::Events,
+        Tool::Devices => Badge::Devices,
+        Tool::Disks => Badge::Disks,
+        Tool::Player => Badge::Player,
+    };
+    Some(Emblem::Badge(picture, picture.tone()))
 }
 
 fn open_windows(state: &State) -> usize {

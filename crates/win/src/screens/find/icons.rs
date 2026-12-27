@@ -3,10 +3,11 @@
 use crate::state::State;
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use trellis_files::api::Picture;
 use tsuta_index::{Hit, Kind};
+use tsuta_ui::emblems::{Badge, Emblem, KNOWN, Location, Tone};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 
 /// So many icons are kept while the screen is there.
@@ -14,12 +15,31 @@ const MOST: usize = 400;
 
 /// Icons by what they belong to. Files share one for each ending.
 #[derive(Default)]
-pub struct Icons(HashMap<String, Option<Arc<Picture>>>);
+pub struct Icons(HashMap<String, Option<Arc<Picture>>>, Vec<(PathBuf, Emblem)>);
 
 /// Icons that were read, with None where Windows has none.
-pub struct Read(Vec<(String, Option<Picture>)>);
+pub struct Read(Vec<(String, Option<Picture>)>, Vec<(PathBuf, Emblem)>);
+
+const FOLDERS: &str = ":folders:";
 
 impl Icons {
+    pub fn emblem(&self, hit: &Hit, state: &State) -> Option<Emblem> {
+        if hit.kind == Kind::Folder {
+            let Some(tone) = state.settings.folder_icons else { return Some(super::FOLDER) };
+            let picture = self.1.iter().find(|(folder, _)| hit.path.as_os_str().eq_ignore_ascii_case(folder.as_os_str()));
+            return Some(match picture {
+                Some((_, Emblem::Location(place, _))) => Emblem::Location(*place, tone),
+                Some((_, picture)) => *picture,
+                _ => Emblem::Folder(tone),
+            });
+        }
+        if matches!(hit.kind, Kind::Text | Kind::Archive | Kind::Other) {
+            let badge = Badge::document(&extension(hit));
+            return Some(Emblem::Badge(badge, badge.tone()));
+        }
+        None
+    }
+
     /// Office shows the icon of its program for a document, and the bar may know that one already.
     pub fn of(&self, hit: &Hit, state: &State) -> Option<Arc<Picture>> {
         if let Some(Some(icon)) = self.0.get(&key(hit)) {
@@ -42,7 +62,7 @@ impl Icons {
             self.0.clear();
         }
         let mut missing = Vec::new();
-        for hit in hits.filter(|hit| hit.kind != Kind::Folder) {
+        for hit in hits {
             let key = key(hit);
             if !self.0.contains_key(&key) {
                 // Indexed apps already include shell:AppsFolder\ in their parsing name.
@@ -57,22 +77,57 @@ impl Icons {
     }
 
     pub fn take(&mut self, read: Read) {
+        if !read.1.is_empty() {
+            self.1 = read.1;
+        }
         self.0.extend(read.0.into_iter().map(|(key, icon)| (key, icon.map(Arc::new))));
     }
+}
+
+fn extension(hit: &Hit) -> String {
+    hit.path.extension().map(|ending| ending.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
 
 fn key(hit: &Hit) -> String {
     match hit.kind {
         // These have an icon of their own.
         Kind::App | Kind::Program | Kind::Shortcut => hit.path.to_string_lossy().into_owned(),
-        _ => hit.path.extension().map(|ending| ending.to_string_lossy().to_lowercase()).unwrap_or_default(),
+        Kind::Folder => FOLDERS.to_owned(),
+        Kind::Text | Kind::Archive | Kind::Other => format!(":file:{}", extension(hit)),
+        _ => extension(hit),
     }
 }
 
 /// Asks the Explorer library, which can take its time.
 pub fn read(wanted: Vec<(String, OsString)>, side: u32) -> Read {
     let entered = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
-    let read = Read(wanted.into_iter().map(|(key, place)| (key, icon(&place, side))).collect());
+    let mut folders = Vec::new();
+    let pictures = wanted
+        .into_iter()
+        .map(|(key, place)| {
+            let image = if key == FOLDERS {
+                use windows::Win32::UI::Shell::*;
+                let signed = KNOWN.into_iter().map(|(_, id, tone, icon)| (id, Emblem::SignedFolder(tone, icon)));
+                let places = [(FOLDERID_Profile, Location::Profile), (FOLDERID_Libraries, Location::Libraries)]
+                    .map(|(id, place)| (id, Emblem::Location(place, Tone::Jade)));
+                for (id, picture) in signed.chain(places) {
+                    if let Ok(path) = unsafe { SHGetKnownFolderPath(&id, KF_FLAG_DONT_VERIFY, None) } {
+                        if let Ok(name) = unsafe { path.to_string() } {
+                            folders.push((PathBuf::from(name), picture));
+                        }
+                        unsafe { windows::Win32::System::Com::CoTaskMemFree(Some(path.0.cast())) };
+                    }
+                }
+                None
+            } else if let Some(ext) = key.strip_prefix(":file:") {
+                tsuta_shell::windows::file_icon(ext).map(to_picture)
+            } else {
+                icon(&place, side)
+            };
+            (key, image)
+        })
+        .collect();
+    let read = Read(pictures, folders);
     if entered {
         unsafe { CoUninitialize() };
     }
@@ -80,8 +135,11 @@ pub fn read(wanted: Vec<(String, OsString)>, side: u32) -> Read {
 }
 
 fn icon(place: &OsStr, side: u32) -> Option<Picture> {
-    let icon = tsuta_shell::windows::icon_of(place, side).ok()?;
-    Some(Picture { width: icon.width, height: icon.height, pixels: icon.pixels.to_vec() })
+    tsuta_shell::windows::icon_of(place, side).ok().map(to_picture)
+}
+
+fn to_picture(icon: tsuta_shell::Picture) -> Picture {
+    Picture { width: icon.width, height: icon.height, pixels: icon.pixels.to_vec() }
 }
 
 #[cfg(test)]

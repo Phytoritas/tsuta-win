@@ -55,6 +55,7 @@ const REST_TIMER: usize = 3;
 const WM_CARD: u32 = WM_APP + 2;
 /// Posted to the window once it is there. What nobody waits for comes after the first picture.
 const WM_READY: u32 = WM_APP + 4;
+const WM_BIN: u32 = WM_APP + 5;
 const HOTKEY: i32 = 1;
 /// The part at the top that resizes the window, and the length of its corners.
 const EDGE: f32 = 5.0;
@@ -82,6 +83,7 @@ pub struct Wish {
 
 struct Window {
     handle: HWND,
+    bin_watch: u32,
     /// The window of another program that waits for a folder.
     owner: Option<HWND>,
     state: RefCell<State>,
@@ -270,6 +272,7 @@ fn create(mut app: App, opening: Opening) -> Result<Rc<Window>> {
                 half: None,
             }),
             drops: RefCell::new(None),
+            bin_watch: if detached || system::trial() { 0 } else { watch_bin(handle) },
             timer: Cell::new(None),
             card: load_card(handle.0 as isize),
             taskbar: OnceCell::new(),
@@ -315,6 +318,17 @@ fn create(mut app: App, opening: Opening) -> Result<Rc<Window>> {
             let _ = PostMessageW(Some(handle), WM_READY, WPARAM(0), LPARAM(0));
         }
         Ok(window)
+    }
+}
+
+fn watch_bin(handle: HWND) -> u32 {
+    unsafe {
+        let Ok(pidl) = SHGetKnownFolderIDList(&FOLDERID_RecycleBinFolder, 0, None) else { return 0 };
+        let entry = SHChangeNotifyEntry { pidl, fRecursive: true.into() };
+        let watch =
+            SHChangeNotifyRegister(handle, SHCNRF_ShellLevel | SHCNRF_NewDelivery, SHCNE_ALLEVENTS.0 as i32, WM_BIN, 1, &entry);
+        windows::Win32::System::Com::CoTaskMemFree(Some(pidl.cast()));
+        watch
     }
 }
 
@@ -692,6 +706,23 @@ impl Window {
                 self.get_ready();
                 DONE
             }
+            WM_BIN => {
+                unsafe {
+                    let mut items = std::ptr::null_mut();
+                    let mut event = 0;
+                    let lock = SHChangeNotification_Lock(
+                        HANDLE(wparam.0 as *mut _),
+                        lparam.0 as u32,
+                        Some(&mut items),
+                        Some(&mut event),
+                    );
+                    if !lock.is_invalid() {
+                        let _ = SHChangeNotification_Unlock(lock);
+                        self.with(|state| state.app.read_bin());
+                    }
+                }
+                DONE
+            }
             WM_TRAY => {
                 match Tray::touch(wparam, lparam) {
                     Some(Touch::Click) => self.appear(),
@@ -786,7 +817,10 @@ impl Window {
                 if wparam.0 & 0xFFFF == WA_INACTIVE as usize {
                     self.with(|state| state.app.left_alone());
                 } else {
-                    self.with(|state| state.app.see_usual_tone());
+                    self.with(|state| {
+                        state.app.see_usual_tone();
+                        state.app.read_bin();
+                    });
                 }
                 None
             }
@@ -857,6 +891,9 @@ impl Window {
                 DONE
             }
             WM_DESTROY => {
+                if self.bin_watch != 0 {
+                    let _ = unsafe { SHChangeNotifyDeregister(self.bin_watch) };
+                }
                 self.closing.set(true);
                 if let Ok(mut state) = self.state.try_borrow_mut() {
                     state.app.win.forget();

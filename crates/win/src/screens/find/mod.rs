@@ -860,7 +860,7 @@ fn paint_row(canvas: &mut Canvas, width: f32, face: &Face, view: &View) {
     match &face.sign {
         Sign::None => {}
         Sign::Line(icon) => parts::sign(canvas, *icon, place.centered(L.row_sign, L.row_sign), ink),
-        Sign::Folder => canvas.emblem(FOLDER, place.centered(L.row_folder, L.row_folder), 1.0),
+        Sign::Emblem(picture) => canvas.emblem(*picture, place.centered(L.row_folder, L.row_folder), 1.0),
         Sign::Icon(icon) => canvas.app_icon(icon, place.centered(L.row_icon, L.row_icon)),
         Sign::Photo(Some(photo)) => {
             canvas.picture(photo, place, L.photo_radius, 1.0);

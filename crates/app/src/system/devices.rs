@@ -14,6 +14,7 @@ const WPD: GUID = GUID::from_u128(0x6ac27878_a6fa_4155_ba85_f98f491d4f33);
 #[derive(Clone, Debug)]
 pub struct Device {
     pub name: String,
+    pub camera: bool,
     pub parsing: String,
     pub icon: Option<Arc<Picture>>,
 }
@@ -55,17 +56,15 @@ fn portable(item: IShellItem) -> Option<Device> {
     let parsing = name(&item, SIGDN_DESKTOPABSOLUTEPARSING)?;
     let properties = item.cast::<IShellItem2>().ok()?;
     // Some drivers put the WPD interface ID only in the parsing name.
-    if !device_name(&parsing)
-        && unsafe { properties.GetCLSID(&PKEY_Devices_InterfaceClassGuid) }.ok() != Some(WPD)
-        && !matches!(unsafe { properties.GetUInt32(&PKEY_Devices_WiaDeviceType) }, Ok(2 | 3))
-    {
+    let camera = matches!(unsafe { properties.GetUInt32(&PKEY_Devices_WiaDeviceType) }, Ok(2 | 3));
+    if !device_name(&parsing) && unsafe { properties.GetCLSID(&PKEY_Devices_InterfaceClassGuid) }.ok() != Some(WPD) && !camera {
         return None;
     }
     let name = name(&item, SIGDN_NORMALDISPLAY)?;
     let icon = tsuta_shell::windows::icon_of(&parsing, 48)
         .ok()
         .map(|picture| Arc::new(Picture { width: picture.width, height: picture.height, pixels: picture.pixels.to_vec() }));
-    Some(Device { name, parsing, icon })
+    Some(Device { name, parsing, camera, icon })
 }
 
 fn device_name(name: &str) -> bool {
