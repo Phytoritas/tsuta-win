@@ -500,6 +500,12 @@ pub enum What {
 pub enum Part {
     #[default]
     Usual,
+    Peek {
+        window: WindowId,
+        monitor: isize,
+        frame: Pixels,
+        minimized: bool,
+    },
     Settings(crate::screens::settings::Page),
     Search,
     Run,

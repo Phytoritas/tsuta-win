@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.3
+
+### New
+
+- Hover over an app on the taskbar, then pause over one of its thumbnails to see the window in place without switching to it. Move away to dismiss the preview or click to switch. Minimized windows show their restore position without opening.
+- Each thumbnail marks its monitor when you have more than one display. If the windows don't fit in one row, use the wheel or the arrows to see the rest.
+
+### Fixed
+
+- The preview strip now refreshes when a window opens or closes. A press that ends over a different thumbnail or its close button no longer acts on the wrong window.
+
 ## 0.3.2
 
 ### New

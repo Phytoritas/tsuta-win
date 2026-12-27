@@ -3,7 +3,7 @@ mod choice;
 mod layout;
 mod paint;
 mod pointer;
-pub(super) use paint::{icon, monitors};
+pub(crate) use paint::{icon, monitors};
 pub(super) use pointer::position;
 
 use crate::panel::*;

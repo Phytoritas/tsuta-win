@@ -235,6 +235,7 @@ impl<F: Frames> Program<F> {
 
     pub fn tidy_monitors(&mut self, monitors: Vec<tsuta_shell::Monitor>) {
         if self.state.tidying.monitors != monitors {
+            self.close(Screen::Preview);
             if self.state.split.as_ref().is_some_and(|split| !monitors.contains(&split.monitor)) {
                 self.stop_splitting();
             }
@@ -246,6 +247,7 @@ impl<F: Frames> Program<F> {
     /// Puts a bar on each of these monitors. Open screens follow theirs, and close when it is gone.
     pub fn set_sites(&mut self, sites: Vec<Site>) {
         if self.sites != sites {
+            self.close(Screen::Preview);
             self.stop_splitting();
         }
         let before = std::mem::replace(&mut self.sites, sites);
@@ -415,6 +417,12 @@ impl<F: Frames> Program<F> {
                     })
                     .filter(|site| !site.covered)
             })
+        } else if screen == Screen::Peek {
+            let Part::Peek { monitor, .. } = part else { return };
+            if self.locked || self.state.tidying.sharing || !self.state.is_open(Screen::Preview) || !self.state.hint_held {
+                return;
+            }
+            self.switch_site(monitor).filter(|site| !site.covered)
         } else if screen.splitting() {
             self.state.split.as_ref().and_then(|split| self.switch_site(split.monitor.handle)).filter(|site| !site.covered)
         } else if screen == Screen::Switcher
@@ -505,6 +513,12 @@ impl<F: Frames> Program<F> {
     fn show(&mut self, index: usize) {
         let monitor = self.panes[index].shown.room.monitor;
         let bar = self.panes.iter().position(|pane| pane.is_bar() && pane.shown.room.monitor == monitor);
+        // The pointer must be able to move straight from one thumbnail to the next.
+        let bar = if self.panes[index].shown.screen == Some(Screen::Peek) {
+            self.panes.iter().position(|pane| pane.shown.screen == Some(Screen::Preview) && pane.is_open()).or(bar)
+        } else {
+            bar
+        };
         let bar = bar.or_else(|| {
             // A secondary monitor need not have a bar to keep the plate below the choices.
             (self.panes[index].shown.screen == Some(Screen::SnapPlate))
@@ -616,6 +630,7 @@ impl<F: Frames> Program<F> {
     pub fn lock(&mut self, locked: bool) {
         self.locked = locked;
         if locked {
+            self.close(Screen::Preview);
             self.stop_splitting();
         }
         self.allow_switching();
@@ -660,6 +675,7 @@ impl<F: Frames> Program<F> {
                     Screen::Handle,
                     Screen::Moments,
                     Screen::Preview,
+                    Screen::Peek,
                     Screen::Menu,
                     Screen::Desktop,
                     Screen::Volume,
@@ -1156,7 +1172,7 @@ impl<F: Frames> Program<F> {
         let (shown, state) = (&mut pane.shown, &self.state);
         shown.dark = state.dark;
         // Landing consists entirely of layers. A blank swap chain could span several 4K monitors.
-        if matches!(shown.screen, Some(Screen::Landing | Screen::SnapPlate)) {
+        if matches!(shown.screen, Some(Screen::Landing | Screen::SnapPlate | Screen::Peek)) {
             return;
         }
         let scale = shown.scale;

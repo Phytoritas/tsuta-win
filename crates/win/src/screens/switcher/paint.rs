@@ -10,7 +10,7 @@ use tsuta_ui::geometry::Color;
 use tsuta_ui::icons::Icon;
 use tsuta_ui::outline::Stem;
 
-pub(in crate::screens) fn icon(canvas: &mut Canvas, view: &View, app: &App, area: Rect) {
+pub(crate) fn icon(canvas: &mut Canvas, view: &View, app: &App, area: Rect) {
     if app.is_trellis() {
         canvas.emblem(Emblem::Folder(Tone::Jade), area, 1.0);
     } else if let Some(icon) = &app.icon {
@@ -23,7 +23,7 @@ pub(in crate::screens) fn icon(canvas: &mut Canvas, view: &View, app: &App, area
 }
 
 /// Side-by-side, stacked, portrait and mixed displays all share one physical coordinate system.
-pub(in crate::screens) fn monitors(canvas: &Canvas, screens: &[Monitor], window: isize, area: Rect, ink: Color) {
+pub(crate) fn monitors(canvas: &Canvas, screens: &[Monitor], window: isize, area: Rect, ink: Color) {
     let Some(first) = screens.first() else { return };
     let whole = screens.iter().fold(first.area, |mut all, m| {
         all.left = all.left.min(m.area.left);

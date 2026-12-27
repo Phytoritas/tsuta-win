@@ -1,7 +1,12 @@
 //! A living small picture of a window, drawn by Windows into a window of our own.
 
-use crate::{Rect, WindowId};
+use super::{Cloak, Facts, process_of, seen_frame};
+use crate::{Monitor, Rect, WindowId};
 use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowPlacement, IsIconic, WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED,
+};
 use windows::core::Result;
 
 /// The picture disappears when this is dropped. Belongs to the thread of the window that shows it.
@@ -9,6 +14,41 @@ use windows::core::Result;
 pub struct Thumbnail(isize);
 
 impl Thumbnail {
+    /// The current monitor, visible frame in desktop pixels and minimized state.
+    /// Never restore or raise a window to find out where it belongs.
+    pub fn location(
+        of: WindowId,
+        process: u32,
+        screens: &[Monitor],
+    ) -> Option<(isize, Rect, bool)> {
+        let window = of.handle();
+        if process == 0 || process_of(window) != process {
+            return None;
+        }
+        let facts = Facts::read(window, |_| false);
+        if !facts.counts() || facts.cloak != Cloak::None {
+            return None;
+        }
+        let handle = unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) }.0 as isize;
+        let screen = screens.iter().find(|m| m.handle == handle)?;
+        let minimized = unsafe { IsIconic(window) }.as_bool();
+        let frame = if minimized {
+            let mut placement = WINDOWPLACEMENT {
+                length: size_of::<WINDOWPLACEMENT>() as u32,
+                ..Default::default()
+            };
+            unsafe { GetWindowPlacement(window, &mut placement) }.ok()?;
+            if placement.flags.contains(WPF_RESTORETOMAXIMIZED) {
+                screen.work
+            } else {
+                crate::tidy::normal(of, screen)?
+            }
+        } else {
+            seen_frame(window)?
+        };
+        (!frame.shared(&screen.work).is_empty()).then_some((handle, frame, minimized))
+    }
+
     /// The window that shows the picture has to be a window of this program without a parent.
     pub fn new(shown_in: WindowId, of: WindowId) -> Result<Thumbnail> {
         unsafe { DwmRegisterThumbnail(shown_in.handle(), of.handle()) }.map(Thumbnail)

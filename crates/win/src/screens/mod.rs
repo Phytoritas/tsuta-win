@@ -55,6 +55,7 @@ pub enum Screen {
     Settings,
     /// Small panels that belong to the bar.
     Preview,
+    Peek,
     Menu,
     Desktop,
     Volume,
@@ -66,7 +67,7 @@ pub enum Screen {
 }
 
 impl Screen {
-    pub const ALL: [Screen; 27] = [
+    pub const ALL: [Screen; 28] = [
         Screen::Sheet,
         Screen::Sound,
         Screen::Tidy,
@@ -88,6 +89,7 @@ impl Screen {
         Screen::Takeover,
         Screen::Settings,
         Screen::Preview,
+        Screen::Peek,
         Screen::Menu,
         Screen::Desktop,
         Screen::Volume,
@@ -119,6 +121,7 @@ impl Screen {
             Screen::Settings => Box::new(settings::Pane::default()),
             Screen::Resume => Box::new(resume::Resume::default()),
             Screen::Preview => Box::new(preview::Preview::default()),
+            Screen::Peek => Box::new(preview::Peek::default()),
             Screen::Menu => Box::new(menu::Popup::default()),
             Screen::Desktop => Box::new(desktop::Pane::default()),
             Screen::Volume => Box::new(volume::Display::default()),
@@ -152,6 +155,7 @@ impl Screen {
             Screen::Takeover => "takeover",
             Screen::Settings => "settings",
             Screen::Preview => "preview",
+            Screen::Peek => "peek",
             Screen::Menu => "menu",
             Screen::Desktop => "desktop",
             Screen::Volume => "volume",
