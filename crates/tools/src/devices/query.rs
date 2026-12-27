@@ -80,6 +80,15 @@ fn translations<'a>(nodes: &[Node<'a>]) -> HashMap<&'a [u8], String> {
 }
 
 pub fn devices(hidden: bool) -> Result<Vec<Device>> {
+    read(hidden, DevQueryFlagNone)
+}
+
+#[cfg(test)]
+pub(super) fn windows_localized() -> Result<Vec<Device>> {
+    read(false, DevQueryFlagLocalize)
+}
+
+fn read(hidden: bool, flags: DEV_QUERY_FLAGS) -> Result<Vec<Device>> {
     let requested = [
         DEVPKEY_Device_ClassGuid,
         DEVPKEY_Device_Class,
@@ -105,7 +114,7 @@ pub fn devices(hidden: bool) -> Result<Vec<Device>> {
     let filter = (!hidden).then_some(connected.as_slice());
     let mut count = 0;
     let mut pointer = std::ptr::null_mut();
-    unsafe { DevGetObjects(DevObjectTypeDevice, DevQueryFlagNone.0 as u32, Some(&requested), filter, &mut count, &mut pointer) }
+    unsafe { DevGetObjects(DevObjectTypeDevice, flags.0 as u32, Some(&requested), filter, &mut count, &mut pointer) }
         .map_err(msg)?;
     if pointer.is_null() {
         return Ok(Vec::new());

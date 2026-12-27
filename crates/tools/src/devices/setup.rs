@@ -251,45 +251,146 @@ pub fn rescan() -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{collections::BTreeMap, fmt::Debug, time::Instant};
+
+    #[derive(Default)]
+    struct Audit {
+        errors: usize,
+        transitions: usize,
+        details: bool,
+    }
+
+    impl Audit {
+        fn column<T: Eq + Debug>(&mut self, id: &str, name: &str, before: Option<T>, query: T, after: Option<T>) {
+            let actual = Some(query);
+            if (before.is_none() || after.is_none()) && (before == actual || after == actual) {
+                // The hotplug itself is already counted as a change in presence.
+                return;
+            }
+            self.field(id, name, before, actual, after);
+        }
+
+        fn field<T: Eq + Debug>(&mut self, id: &str, name: &str, before: T, actual: T, after: T) {
+            if before == actual && actual == after {
+                return;
+            }
+            // A device changing in another column cannot excuse a wrong value here.
+            let changed = before != after && (actual == before || actual == after);
+            let label = if changed {
+                self.transitions += 1;
+                "transition"
+            } else {
+                self.errors += 1;
+                "mismatch"
+            };
+            if self.details {
+                println!("{label} id={id:?} field={name} setupapi_before={before:?} query={actual:?} setupapi_after={after:?}");
+            } else {
+                println!("{label} field={name}");
+            }
+        }
+    }
+
+    fn audit(before: &[Device], devices: &[Device], after: &[Device], details: bool) -> Audit {
+        let mut audit = Audit { details, ..Default::default() };
+        let mut rows = BTreeMap::new();
+        for (slot, list) in [before, devices, after].into_iter().enumerate() {
+            for d in list {
+                let copies = rows.entry(d.id.to_ascii_lowercase()).or_insert([None; 3]);
+                if copies[slot].replace(d).is_some() {
+                    audit.errors += 1;
+                    if details {
+                        println!("duplicate id={:?} snapshot={slot}", d.id);
+                    }
+                }
+            }
+        }
+        for (_, [before, actual, after]) in rows {
+            let id = &actual.or(before).or(after).unwrap().id;
+            audit.field(id, "present", before.is_some(), actual.is_some(), after.is_some());
+            // If the node came or went, its visible fields still have to agree
+            // with the reference from the side on which it existed.
+            let Some(q) = actual else { continue };
+            if before.is_none() && after.is_none() {
+                continue;
+            }
+            let mut column = |name: &str, value: fn(&Device) -> &str| {
+                audit.column(id, name, before.map(value), value(q), after.map(value));
+            };
+            column("name", |d| &d.name);
+            column("class", |d| &d.class);
+            column("manufacturer", |d| &d.maker);
+            column("driver_version", |d| &d.version);
+            audit.column(id, "problem", before.map(|d| d.problem), q.problem, after.map(|d| d.problem));
+        }
+        audit
+    }
+
     #[test]
-    #[ignore = "enumerates real hardware, emits counts only"]
+    fn hotplug_does_not_hide_a_bad_column_or_an_unexpected_device() {
+        let node = |name: &str, problem| Device {
+            id: "fixture".into(),
+            name: name.into(),
+            class: "class".into(),
+            maker: "maker".into(),
+            version: "1".into(),
+            problem: Some(problem),
+        };
+        let start = [node("one", 0)];
+        let end = [node("two", 1)];
+        let mixed = [node("one", 1)];
+        assert_eq!(audit(&start, &mixed, &end, false).errors, 0);
+        assert_eq!(audit(&start, &[], &[], false).errors, 0);
+        assert_eq!(audit(&[], &end, &end, false).errors, 0);
+        assert_eq!(audit(&[], &end, &end, false).transitions, 1);
+        assert_eq!(audit(&[], &mixed, &end, false).errors, 1);
+        assert_eq!(audit(&start, &[], &start, false).errors, 1);
+        assert_eq!(audit(&[], &mixed, &[], false).errors, 1);
+        assert_eq!(audit(&start, &[node("one", 0), node("one", 0)], &start, false).errors, 1);
+        assert_eq!(audit(&start, &[node("other", 0)], &end, false).errors, 1);
+        assert_eq!(audit(&start, &[node("one", 1)], &start, false).errors, 1);
+        let mut wrong = node("one", 0);
+        wrong.maker = "other".into();
+        assert_eq!(audit(&start, &[wrong], &end, false).errors, 1);
+    }
+
+    #[test]
+    #[ignore = "reads real devices, reports identities only on a disposable hosted Windows runner"]
     fn enumerate_and_reopen() {
-        let started = std::time::Instant::now();
+        let details = std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+            && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
+            && std::env::var("RUNNER_OS").as_deref() == Ok("Windows");
+        let started = Instant::now();
+        let before = enumerate(false).unwrap();
+        println!("setupapi_before={} elapsed={:?}", before.len(), started.elapsed());
+        let started = Instant::now();
         let devices = super::super::query::devices(false).unwrap();
         println!("devices={} elapsed={:?}", devices.len(), started.elapsed());
-        let baseline = std::time::Instant::now();
-        let original = enumerate(false).unwrap();
-        println!("setupapi={} elapsed={:?}", original.len(), baseline.elapsed());
-        type Columns<'a> = (&'a str, &'a str, &'a str, &'a str, Option<u32>);
-        fn snapshot(items: &[Device]) -> HashMap<String, Columns<'_>> {
-            items
-                .iter()
-                .map(|d| {
-                    (
-                        d.id.to_ascii_lowercase(),
-                        (d.name.as_str(), d.class.as_str(), d.maker.as_str(), d.version.as_str(), d.problem),
-                    )
-                })
-                .collect()
+        let started = Instant::now();
+        let after = enumerate(false).unwrap();
+        println!("setupapi_after={} elapsed={:?}", after.len(), started.elapsed());
+        let result = audit(&before, &devices, &after, details);
+        println!("mismatches={} transitions={}", result.errors, result.transitions);
+        if result.errors != 0 && details {
+            // Distinguish the fast translation path from the Windows-localized bulk query.
+            // Diagnostics only: a second read can never make an earlier error pass.
+            let native = super::super::query::windows_localized().unwrap();
+            let last = enumerate(false).unwrap();
+            println!("DevQueryFlagLocalize comparison");
+            let reference = audit(&after, &native, &last, details);
+            println!("native_mismatches={} transitions={}", reference.errors, reference.transitions);
         }
-        let actual = snapshot(&devices);
-        let expected = snapshot(&original);
-        let changed = expected.iter().filter(|(id, entry)| actual.get(*id) != Some(*entry)).count();
-        let extra = actual.keys().filter(|id| !expected.contains_key(*id)).count();
-        println!("missing_or_changed={changed} extra={extra}");
-        if changed > 0 || extra > 0 {
-            // A hot-plug during either enumeration is not a dropped result.
-            let repeat = super::super::query::devices(false).unwrap();
-            let now = snapshot(&repeat);
-            for (id, entry) in &expected {
-                assert!(actual.get(id) == Some(entry) || now.get(id) == Some(entry));
+        assert_eq!(result.errors, 0);
+        for device in devices {
+            assert!(!device.id.is_empty());
+            if properties(&device.id).is_ok() {
+                return;
             }
-            for id in actual.keys() {
-                assert!(expected.contains_key(id) || !now.contains_key(id));
-            }
+            assert!(
+                !enumerate(false).unwrap().iter().any(|d| d.id.eq_ignore_ascii_case(&device.id)),
+                "could not reopen a present device"
+            );
         }
-        let first = devices.first().unwrap();
-        assert!(!first.id.is_empty());
-        assert!(properties(&first.id).is_ok());
+        panic!("no device could be reopened");
     }
 }
