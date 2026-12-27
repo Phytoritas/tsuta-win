@@ -49,6 +49,40 @@ pub const PARTS: [Part; 11] = [
 ];
 
 impl Tool {
+    pub const fn app_id(self) -> &'static str {
+        match self {
+            Self::Notepad => "Phytoritas.TsutaWin.notepad",
+            Self::Registry => "Phytoritas.TsutaWin.registry",
+            Self::Tasks => "Phytoritas.TsutaWin.tasks",
+            Self::Calculator => "Phytoritas.TsutaWin.calculator",
+            Self::Events => "Phytoritas.TsutaWin.events",
+            Self::Devices => "Phytoritas.TsutaWin.devices",
+            Self::Disks => "Phytoritas.TsutaWin.disks",
+            Self::Player => "Phytoritas.TsutaWin.player",
+        }
+    }
+
+    pub fn from_app_id(id: &str) -> Option<Self> {
+        PARTS.into_iter().find_map(|part| match part {
+            Part::Tool(tool) if tool.app_id().eq_ignore_ascii_case(id) => Some(tool),
+            _ => None,
+        })
+    }
+
+    /// Group icon resource in tsuta-tools.exe. Shortcuts and DefaultIcon use its negative.
+    pub const fn icon_id(self) -> u16 {
+        match self {
+            Self::Notepad => 101,
+            Self::Registry => 102,
+            Self::Tasks => 103,
+            Self::Calculator => 104,
+            Self::Events => 105,
+            Self::Devices => 106,
+            Self::Disks => 107,
+            Self::Player => 108,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Notepad => "notepad",
@@ -192,6 +226,8 @@ fn every_switch_and_command_has_one_identity() {
         assert_eq!(part.bit() & State::MACHINE != 0, part != Part::Shell);
         if let Part::Tool(tool) = part {
             assert_eq!(Tool::parse(tool.name()), Some(tool));
+            assert_eq!(Tool::from_app_id(tool.app_id()), Some(tool));
+            assert_eq!(tool.icon_id(), 98 + index as u16);
         }
     }
 }
