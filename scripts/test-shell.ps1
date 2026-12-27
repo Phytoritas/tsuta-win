@@ -1023,25 +1023,28 @@ $outDirectory = if ($env:HOSTED_OUT) { $env:HOSTED_OUT } else { Join-Path $env:R
 
 $before = [ordered]@{ phase='before' }
 $live = [ordered]@{ phase='live' }
-$runnerDialogs = [Collections.Generic.List[object]]::new()
+$runnerWindows = [Collections.Generic.List[object]]::new()
 try {
     Invoke-Check 'configure crash capture' { Enable-ShellDumps }
-    # Some hosted images start with a paging file notice over the center
-    # of the desktop. Leave it open, but out of the Alt+Tab and pixel tests.
+    # Use the same clear desktop for both the Explorer and Tsuta sessions.
+    # A pre-existing paging file notice or runner terminal can take focus.
     # Never hide a dialog opened during a test or by one of the programs.
     Invoke-Check 'prepare runner desktop' {
         foreach ($app in [ShellProbe]::Windows()) {
-            if (!$app.visible -or $app.iconic -or $app.cls -ne '#32770' -or
-                $app.process -ne 'SystemPropertiesPerformance') { continue }
+            if (!$app.visible -or $app.iconic) { continue }
+            $notice = $app.cls -eq '#32770' -and $app.process -eq 'SystemPropertiesPerformance'
+            $terminal = ($app.cls -eq 'CASCADIA_HOSTING_WINDOW_CLASS' -and $app.process -eq 'WindowsTerminal') -or
+                        ($app.cls -eq 'ConsoleWindowClass' -and $app.process -eq 'conhost')
+            if (!$notice -and !$terminal) { continue }
             $window = [IntPtr]$app.hwnd
             $process = Get-Process -Id $app.pid -ErrorAction Ignore
             if (!$process -or $process.SessionId -ne $session -or
-                $process.Path -ne (Join-Path ([Environment]::SystemDirectory) 'SystemPropertiesPerformance.exe') -or
+                ($notice -and $process.Path -ne (Join-Path ([Environment]::SystemDirectory) 'SystemPropertiesPerformance.exe')) -or
                 [ShellProbe]::Owner($window) -ne $app.pid) { continue }
-            $runnerDialogs.Add($app)
+            $runnerWindows.Add($app)
             [void][DesktopPixels]::ShowWindowAsync($window,0)
-            if (!(Wait-Probe { ![DesktopPixels]::IsWindowVisible($window) } 4)) { throw 'Runner notice still visible.' }
-            Write-Host 'Temporarily hid the runner System Properties notice.'
+            if (!(Wait-Probe { ![DesktopPixels]::IsWindowVisible($window) } 4)) { throw 'Runner window still visible.' }
+            Write-Host "Temporarily hid the runner $($app.process) window."
         }
     }
     Invoke-Check 'baseline' { Test-Session $before }
@@ -1088,7 +1091,7 @@ try {
     finally {
         try { Invoke-Check 'shell report' { Show-ShellErrors } }
         finally {
-            foreach ($app in $runnerDialogs) {
+            foreach ($app in $runnerWindows) {
                 $window = [IntPtr]$app.hwnd
                 if ([ShellProbe]::Owner($window) -eq $app.pid) {
                     [void][DesktopPixels]::ShowWindowAsync($window,4)

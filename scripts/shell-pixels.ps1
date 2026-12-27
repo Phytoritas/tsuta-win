@@ -123,28 +123,6 @@ function Get-TestIcon([IntPtr]$List) {
     }
 }
 
-function Hide-TestTerminal {
-    foreach ($app in [ShellProbe]::Windows()) {
-        if (!$app.visible -or $app.iconic -or $app.process -notin 'WindowsTerminal','conhost' -or
-            $app.cls -notin 'CASCADIA_HOSTING_WINDOW_CLASS','ConsoleWindowClass') { continue }
-        $window = [IntPtr]$app.hwnd
-        $process = Get-Process -Id $app.pid -ErrorAction Ignore
-        if (!$process -or $process.SessionId -ne $session -or [ShellProbe]::Owner($window) -ne $app.pid) { continue }
-        $fixture.terminals.Add($app)
-        [void][DesktopPixels]::ShowWindowAsync($window,0)
-        if (!(Wait-Probe { ![DesktopPixels]::IsWindowVisible($window) } 4)) { throw 'Runner terminal did not hide.' }
-    }
-}
-
-function Restore-TestTerminal {
-    foreach ($app in $fixture.terminals) {
-        $window = [IntPtr]$app.hwnd
-        if ([ShellProbe]::Owner($window) -eq $app.pid) {
-            [void][DesktopPixels]::ShowWindowAsync($window,4)
-        }
-    }
-}
-
 function New-Pattern([string]$Name, [string[]]$Colours) {
     $bitmap = [Drawing.Bitmap]::new($fixture.width,$fixture.height)
     $graphics = [Drawing.Graphics]::FromImage($bitmap)
@@ -165,7 +143,6 @@ function New-PixelFixture {
     if (!(Test-Owner 'explorer')) { throw 'The baseline desktop is not Explorer.' }
     $bounds = [Windows.Forms.Screen]::PrimaryScreen.Bounds
     $script:fixture = @{
-        terminals = [Collections.Generic.List[object]]::new()
         name = 'Tsuta-pixels-' + [Guid]::NewGuid().ToString('N').Substring(0,6)
         width = $bounds.Width
         height = $bounds.Height
@@ -181,7 +158,6 @@ function New-PixelFixture {
     $settingsFile = Join-Path $homeDir 'settings.json'
     if (Test-Path -LiteralPath $settingsFile) { throw 'Expected a fresh runner profile.' }
     [IO.File]::WriteAllText($settingsFile,'{"welcomed":true}')
-    Hide-TestTerminal
     $fixture.folder = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) $fixture.name
     [void][IO.Directory]::CreateDirectory($fixture.folder)
     [DesktopPixels]::SHChangeNotify(8,0x1005,$fixture.folder,[IntPtr]::Zero)
@@ -207,7 +183,6 @@ function New-PixelFixture {
 
 function Restore-PixelFixture {
     if (!$fixture) { return }
-    Restore-TestTerminal
     if ($fixture.form) { $fixture.form.Dispose() }
     if ($fixture.registry) {
         try {
