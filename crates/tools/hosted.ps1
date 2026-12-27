@@ -7,6 +7,103 @@ $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') {
     throw 'Use a disposable Windows Actions runner.'
 }
+function Initialize-Media {
+    # ServerManager lives in Windows PowerShell on hosted Server images.
+    & powershell.exe -NoProfile -NonInteractive -Command @'
+$ErrorActionPreference = 'Stop'
+if (Get-Command Get-WindowsFeature -ErrorAction Ignore) {
+    $feature = Get-WindowsFeature -Name Server-Media-Foundation
+    if ($feature) {
+        Write-Host "Server-Media-Foundation: $($feature.InstallState)"
+        if (!$feature.Installed) {
+            $setup = Install-WindowsFeature -Name Server-Media-Foundation
+            Write-Host "Media Foundation installation: $($setup.ExitCode), restart needed: $($setup.RestartNeeded)"
+            if (!$setup.Success -or !(Get-WindowsFeature -Name Server-Media-Foundation).Installed) {
+                throw 'The runner cannot install Server-Media-Foundation.'
+            }
+        }
+    }
+}
+'@
+    if ($LASTEXITCODE) { throw 'Checking Server-Media-Foundation failed.' }
+    foreach ($dll in 'mfplat.dll', 'mf.dll', 'mfreadwrite.dll') {
+        if (!(Test-Path -LiteralPath (Join-Path $env:windir "System32/$dll"))) {
+            throw "Media Foundation is incomplete. The runner lacks $dll."
+        }
+    }
+    Write-Host 'Media Foundation runtime files present.'
+    foreach ($name in 'AudioEndpointBuilder', 'Audiosrv') {
+        $service = Get-Service -Name $name
+        Write-Host "$name status: $($service.Status), startup: $($service.StartType)"
+        if ($service.Status -ne 'Running') {
+            if ($service.StartType -eq 'Disabled') { Set-Service -Name $name -StartupType Manual }
+            Start-Service -Name $name
+            Write-Host "$name status now: $((Get-Service -Name $name).Status)"
+        }
+    }
+}
+
+# A four-second uncompressed RGB movie with no audio stream. The hosted
+# runner can exercise the renderer, speed and seeking even without speakers.
+function New-SilentVideo([string]$Path) {
+    $video = [IO.BinaryWriter]::new([IO.File]::Create($Path))
+    function Write-Tag([string]$tag) { $video.Write([Text.Encoding]::ASCII.GetBytes($tag)) }
+    function Write-Words([uint32[]]$words) {
+        foreach ($word in $words) { $video.Write($word) }
+    }
+    function Write-Chunk([string]$tag, [scriptblock]$body) {
+        Write-Tag $tag
+        $start = $video.BaseStream.Position
+        $video.Write([int]0)
+        & $body
+        $end = $video.BaseStream.Position
+        $video.BaseStream.Position = $start
+        $video.Write([int]($end - $start - 4))
+        $video.BaseStream.Position = $end
+    }
+    $width = 64
+    $height = 48
+    $fps = 10
+    $frames = 4 * $fps
+    $bytes = 3 * $width * $height
+    $pixels = [byte[]]::new($bytes)
+    try {
+        Write-Chunk 'RIFF' {
+            Write-Tag 'AVI '
+            Write-Chunk 'LIST' {
+                Write-Tag 'hdrl'
+                Write-Chunk 'avih' {
+                    Write-Words @((1000000/$fps), ($bytes*$fps), 0, 16, $frames, 0, 1, $bytes, $width, $height, 0, 0, 0, 0)
+                }
+                Write-Chunk 'LIST' {
+                    Write-Tag 'strl'
+                    Write-Chunk 'strh' {
+                        Write-Tag 'vidsDIB '
+                        Write-Words @(0, 0, 0, 1, $fps, 0, $frames, $bytes, [uint32]::MaxValue, 0, 0, ($width + ($height -shl 16)))
+                    }
+                    Write-Chunk 'strf' {
+                        Write-Words @(40, $width, $height, (1 + (24 -shl 16)), 0, $bytes, 0, 0, 0, 0)
+                    }
+                }
+            }
+            Write-Chunk 'LIST' {
+                Write-Tag 'movi'
+                for ($i = 0; $i -lt $frames; $i++) {
+                    [Array]::Fill[byte]($pixels, [byte]($i * 5))
+                    Write-Chunk '00db' { $video.Write($pixels) }
+                }
+            }
+            Write-Chunk 'idx1' {
+                for ($i = 0; $i -lt $frames; $i++) {
+                    Write-Tag '00db'
+                    Write-Words @(16, (4 + $i * ($bytes + 8)), $bytes)
+                }
+            }
+        }
+    } finally {
+        $video.Dispose()
+    }
+}
 $Tools = (Resolve-Path -LiteralPath $Tools).Path
 $Tests = (Resolve-Path -LiteralPath $Tests).Path
 $folder = Join-Path $env:RUNNER_TEMP ([Guid]::NewGuid().ToString('N'))
@@ -15,7 +112,7 @@ $env:TSUTA_TOOL_PREVIEWS = $folder
 $testsFound = @(& $Tests --list --format terse)
 foreach ($test in @(
     'notepad::tests::multi_gib_open', 'notepad::tests::preview', 'calculator::preview',
-    'player::preview', 'player::engine::silent_playback', 'notepad::printing::virtual_pdf'
+    'player::preview', 'player::engine::inspect_sources', 'player::engine::silent_playback', 'notepad::printing::virtual_pdf'
 )) {
     if (($test + ': test') -notin $testsFound) { throw "Missing test $test" }
 }
@@ -43,6 +140,7 @@ try {
     $stream.Dispose()
 }
 $env:TSUTA_MEDIA_FIXTURE = $wave
+New-SilentVideo (Join-Path $folder 'sample.avi')
 $note = Join-Path $folder '새 잎.txt'
 [IO.File]::WriteAllText($note,'Moon')
 Add-Type -TypeDefinition @'
@@ -97,6 +195,14 @@ function Test-ToolFrame {
             # A hidden window need not get a paint request from the desktop.
             if (![ToolWindow]::PostMessageW($frame, 0xF, 0, 0)) { throw 'Fixture paint failed' }
         }
+        if ($Tool -eq 'player' -and $FileName) {
+            $leaf = [IO.Path]::GetFileName($FileName)
+            do {
+                if ([ToolWindow]::Title($frame).Contains($leaf)) { break }
+                Start-Sleep -Milliseconds 30
+            } while ($clock.Elapsed.TotalSeconds -lt 15)
+            if (![ToolWindow]::Title($frame).Contains($leaf)) { throw 'Player did not show the fixture name.' }
+        }
         if ($Recover -or $Edit) {
             do {
                 if ([ToolWindow]::Title($frame).StartsWith('●')) { break }
@@ -116,7 +222,10 @@ Test-ToolFrame 'calculator'
 Test-ToolFrame 'notepad' $note -Edit
 Test-ToolFrame 'notepad' -Recover
 if ([IO.File]::ReadAllText($note) -cne 'Moon') { throw 'Recovery changed the source file.' }
-Test-ToolFrame 'player'
+Initialize-Media
+& $Tests --ignored --exact player::engine::inspect_sources --nocapture
+if ($LASTEXITCODE) { throw 'The generated files did not open independently of playback.' }
+Test-ToolFrame 'player' $wave
 if ((Get-Command Get-Printer -ErrorAction Ignore) -and (Get-Printer -Name 'Microsoft Print to PDF' -ErrorAction Ignore)) {
     & $Tests --ignored --exact notepad::printing::virtual_pdf --nocapture
     if ($LASTEXITCODE) { throw 'Local PDF printing failed.' }
@@ -124,5 +233,5 @@ if ((Get-Command Get-Printer -ErrorAction Ignore) -and (Get-Printer -Name 'Micro
     Write-Host 'Printing not tested. The hosted image lacks Microsoft Print to PDF.'
 }
 & $Tests --ignored --exact player::engine::silent_playback --nocapture
-if ($LASTEXITCODE) { throw 'Check Media Foundation and audio endpoint availability on the runner.' }
-Write-Host 'All frame, recovery and silent playback checks passed.'
+if ($LASTEXITCODE) { throw 'Playback check failed. See the source, endpoint and renderer results above.' }
+Write-Host 'Frame, recovery and video playback checks passed. See PCM output results above.'
