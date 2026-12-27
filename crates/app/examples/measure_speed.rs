@@ -2,6 +2,7 @@
 use serde_json::{Value, json};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -131,6 +132,74 @@ fn read(root: &Path, images: bool) -> Value {
     }
 }
 
+// Use Explorer's Send To > Compressed (zipped) folder handler. Some Windows builds
+// reject an empty ZIP as an IFileOperation destination with ERROR_BAD_FORMAT.
+fn send_zip(root: &Path, output: &Path) -> windows::core::Result<Value> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::{
+        Foundation::POINTL,
+        System::{Com::*, Ole::*, SystemServices::*},
+        UI::{Shell::*, WindowsAndMessaging::*},
+    };
+    use windows::core::HSTRING;
+
+    let source = root.join("source");
+    let created = root.join("source.zip");
+    if created.exists() || output.exists() {
+        return Ok(json!({"unavailable":"the shell output name is occupied"}));
+    }
+    let count = fs::read_dir(&source).unwrap().count() as u64;
+    let folder = unsafe {
+        let path = SHGetKnownFolderPath(&FOLDERID_SendTo, KF_FLAG_DONT_VERIFY, None)?;
+        let dir = PathBuf::from(std::ffi::OsString::from_wide(path.as_wide()));
+        CoTaskMemFree(Some(path.as_ptr().cast()));
+        dir
+    };
+    let Some(target) = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("ZFSendToTarget")))
+    else {
+        return Ok(json!({"unavailable":"no compressed folder Send To target"}));
+    };
+    let begin = Instant::now();
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(source.as_path()), None)?;
+        let dest: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(target.as_path()), None)?;
+        let items: IShellItemArray = SHCreateShellItemArrayFromShellItem(&item)?;
+        let data: IDataObject = items.BindToHandler(None, &BHID_DataObject)?;
+        let drop: IDropTarget = dest.BindToHandler(None, &BHID_SFUIObject)?;
+        let mut effect = DROPEFFECT_COPY;
+        drop.DragEnter(&data, MK_LBUTTON, POINTL::default(), &mut effect)?;
+        if !effect.contains(DROPEFFECT_COPY) {
+            drop.DragLeave()?;
+            return Ok(json!({"unavailable":"Send To refused the folder"}));
+        }
+        drop.Drop(&data, MODIFIERKEYS_FLAGS(0), POINTL::default(), &mut effect)?;
+        // A successful drop alone is not completion. Keep the STA alive until
+        // the final directory is readable. The caller checks every byte.
+        let mut msg = MSG::default();
+        loop {
+            if trellis_actions::archive::inspect(&created).is_ok_and(|contents| contents.files == count) {
+                let elapsed = ms(begin);
+                if fs::rename(&created, output).is_ok() {
+                    return Ok(json!({"ms":elapsed,"method":"Send To compressed folder"}));
+                }
+            }
+            if begin.elapsed() >= Duration::from_secs(24) {
+                return Ok(json!({"unavailable":"Send To timeout","lowerBoundMs":ms(begin)}));
+            }
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
 // Explorer's own copy engine. An archive is a folder in the Shell namespace.
 fn explorer(root: &Path, kind: &str, output: &Path) -> windows::core::Result<Value> {
     use windows::Win32::System::{Com::*, Ole::OleInitialize};
@@ -138,12 +207,11 @@ fn explorer(root: &Path, kind: &str, output: &Path) -> windows::core::Result<Val
     use windows::core::{HSTRING, PCWSTR};
     unsafe {
         OleInitialize(None)?;
+        if kind == "zip" {
+            return send_zip(root, output);
+        }
         let source = root.join(if kind == "unzip" { r"fixture.zip\source" } else { "source" });
         let begin = Instant::now();
-        if kind == "zip" {
-            use std::io::Write;
-            fs::File::create_new(output).unwrap().write_all(b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0").unwrap();
-        }
         let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(source.as_path()), None)?;
         let dest: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(output), None)?;
         let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
@@ -272,45 +340,17 @@ fn index(root: &Path, count: usize, runs: usize) -> Value {
            "readyResidentBytes":ready.WorkingSetSize,"indexFileBytes":saved,"keys":keys})
 }
 
-// The running Finder serves this client. Missing drives invalidate a comparison.
-fn below(word: &str) -> Value {
-    use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
-    use windows::core::HSTRING;
-    let bits = unsafe { GetLogicalDrives() };
-    let roots: Vec<_> = (0..26)
-        .filter(|i| bits & (1 << i) != 0)
-        .map(|i| PathBuf::from(format!("{}:\\", char::from(b'A' + i))))
-        .filter(|root| matches!(unsafe { GetDriveTypeW(&HSTRING::from(root.as_path())) }, 2 | 3))
-        .collect();
-    let begin = Instant::now();
-    let mut first = None;
-    let mut searched = 0;
-    for root in &roots {
-        if tsuta_index::below(
-            root,
-            word,
-            true,
-            || begin.elapsed() < WAIT,
-            |paths| {
-                if first.is_none() && paths.iter().any(|p| p.file_name().is_some_and(|f| f == word)) {
-                    first = Some(ms(begin));
-                }
-            },
-        )
-        .is_ok()
-        {
-            searched += 1;
-        }
-    }
-    if first.is_none() || searched != roots.len() {
-        return json!({"unavailable":"incomplete index or marker missing","queried":searched,"volumes":roots.len()});
-    }
-    json!({"ms":first,"completeMs":ms(begin),"volumes":roots.len()})
-}
+#[path = "measure_speed/live.rs"]
+mod live;
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let kind = args.next().expect("operation");
+    let mut kind = args.next().expect("operation");
+    let output = (kind == "--report").then(|| {
+        let path = args.next().expect("new report");
+        kind = args.next().expect("operation");
+        fs::File::create_new(path).expect("new report")
+    });
     let root = PathBuf::from(args.next().expect("fixture"));
     let mut take = || args.next().expect("argument");
     let before = memory().PrivateUsage;
@@ -322,7 +362,9 @@ fn main() {
             json!({})
         }
         "list" | "thumbnails" => read(&root, kind == "thumbnails"),
-        "below" => below(&take()),
+        "below" => live::below(&take()),
+        "finder" => live::finder(&root, &take(), take().parse().unwrap()),
+        "--prepare-search" => live::scope(&root, &take()),
         "index" => index(&root, take().parse().unwrap(), take().parse().unwrap()),
         _ => action(&root, &kind, Path::new(&take())),
     };
@@ -340,5 +382,9 @@ fn main() {
     sample["writes"] = (end.WriteOperationCount - start.WriteOperationCount).into();
     sample["writtenBytes"] = (end.WriteTransferCount - start.WriteTransferCount).into();
     sample["otherIo"] = (end.OtherOperationCount - start.OtherOperationCount).into();
-    println!("{sample}");
+    if let Some(mut file) = output {
+        writeln!(file, "{sample}").expect("save sample");
+    } else {
+        println!("{sample}");
+    }
 }

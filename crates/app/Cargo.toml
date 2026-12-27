@@ -23,6 +23,7 @@ winresource = "0.1"
 
 [dev-dependencies]
 tsuta-index = { path = "../index" }
+windows = { workspace = true, features = ["Win32_System_Search"] }
 
 [dependencies.windows]
 workspace = true
