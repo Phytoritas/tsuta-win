@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.1
+
+### Tsuta Notepad
+
+- Markdown files open as a formatted document. Switch between the preview and the source with Ctrl+Shift+V, or keep them side by side with Ctrl+Alt+V. Plain text still opens in the editor.
+- File > Default apps shows whether Tsuta Notepad opens .txt, .log, .md and .markdown files by default. Choose a default for each in Windows.
+
+### Desktop and tray
+
+- When Tsuta Win replaces Explorer, each monitor now repaints its own wallpaper. Dragging a selection or moving an icon no longer leaves the old image behind. Minimized windows stay on the bar.
+- The desktop follows Windows desktop icon settings. Turning on the Tsuta desktop no longer puts Home, Gallery and other hidden items on it.
+- The USB button keeps its picture and its place among your tray icons when you switch desktops. If Windows has no saved picture, a USB drive with a check mark takes its place.
+
+### Icons
+
+- The folder color you choose in the wallpaper pane now applies to Home, Gallery, This PC, Network, Libraries, your user folder, Control Panel, Linux and both states of the Recycle Bin. Choosing the original icons restores the previous pictures.
+- Each of the eight tools has its own icon in the Start menu, on its window and on the bar.
+
 ## 0.3.0
 
 ### New

@@ -57,10 +57,12 @@ Tsuta Win은 Direct2D와 Windows Composition으로 직접 그립니다. 화면�
 | 음량 | 표시줄 위에서 마우스 휠을 굴려 PC 전체 소리를 키우거나 줄입니다. |
 | Windows 대신 | 잎을 오른쪽 버튼으로 눌러 **Windows 대신**을 여세요. 첫 스위치를 켜면 Tsuta Win이 바탕 화면과 작업 표시줄을 맡습니다. 가상 데스크톱과 일부 Store 앱은 탐색기와 함께 시작하는 서비스가 필요해 이때는 쓸 수 없습니다. 다른 스위치로 NTFS 파일 테이블을 검색하거나 Tsuta Win과 Trellis에서 열 도구를 고릅니다. Windows 검색을 끄면 이 PC의 모든 계정에 적용됩니다. |
 | 도구 | 메모장, 작업 관리자, 레지스트리 편집기, 이벤트 뷰어, 장치 관리자, 디스크 관리, 계산기, 미디어 플레이어를 Trellis와 같은 모습으로 씁니다. |
+| Tsuta 메모장 | `.txt`와 `.log`는 편집기로, `.md`와 `.markdown`은 서식을 적용한 미리 보기로 열립니다. **원문 편집**과 **미리 보기**는 <kbd>Ctrl+Shift+V</kbd>로 전환합니다. <kbd>Ctrl+Alt+V</kbd>를 누르면 원문과 결과를 나란히 볼 수 있습니다. |
 | 실행 중인 프로그램 | CPU, RAM, GPU 고리를 눌러 어떤 프로그램이 많이 쓰는지 보고, 멈춘 프로그램을 끝냅니다. 옆 탭에서는 시작 프로그램을 켜고 끕니다. |
 | 캘린더 연결 | 직접 만든 앱 키로 Google 캘린더와 카카오톡 톡캘린더를 연결합니다. 이 PC에 적어 둔 일정과 한 목록에 보이고, 새 일정은 고른 캘린더에 저장합니다. |
-| 트레이 아이콘 | 화살표를 눌러 숨은 아이콘을 보고, 자주 쓰는 것은 표시줄에 고정합니다. USB 아이콘을 누르면 드라이브를 열거나 안전하게 꺼냅니다. |
-| 폴더 아이콘 | 배경 바꾸는 창에서 여덟 색 가운데 하나를 고르면 탐색기와 바탕화면의 폴더가 Trellis와 같은 모양으로 바뀝니다. |
+| 트레이 아이콘 | 화살표를 눌러 숨은 아이콘을 보고 표시줄에 고정합니다. 바탕화면을 전환해도 USB 아이콘은 제자리에 있습니다. 눌러서 드라이브를 열거나 안전하게 꺼냅니다. |
+| 폴더 아이콘 | 배경 바꾸는 창에서 여덟 색 중 하나를 고르면 폴더와 홈, 갤러리, 내 PC, 네트워크, 개인 폴더에 적용됩니다. 바탕화면에 보이는 항목은 Windows 바탕 화면 아이콘 설정을 따릅니다. |
+| 화면 공유 모드 | 잎을 오른쪽 버튼으로 눌러 켜면 Windows에 표시줄과 패널을 캡처에서 빼 달라고 요청합니다. 화면 전송을 시작하거나 다른 앱을 숨기지는 않습니다. 표시줄의 **공유 중**을 누르면 꺼집니다. |
 | 모음 서랍 | 파일과 링크, 그림, 글을 모아 한 폴더에 담거나 ZIP으로 묶습니다. |
 | 그때그때 | 받은 파일을 옮기고 전송을 잠시 멈춥니다. 화면에서 글자를 뽑거나 최근 작업 하나만 되돌릴 수도 있습니다. |
 | Tsuta Trellis | 가지를 따라 폴더를 열고 문서를 읽습니다. 여러 파일의 이름을 바꾸거나 파일을 쓰는 프로그램을 확인합니다. |
@@ -115,6 +117,13 @@ Tsuta Win은 Direct2D와 Windows Composition으로 직접 그립니다. 화면�
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/win-tools-dark-ko.webp">
   <img src="assets/win-tools-light-ko.webp" alt="작업 관리자의 성능 그래프 다섯 개 옆에 메모장의 찾기와 바꾸기, 레지스트리 편집기의 키와 값이 보입니다.">
+</picture>
+
+**메모장에서 마크다운 원문과 결과를 나란히**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/media/clips/win-markdown-dark-ko.webp">
+  <img src="site/media/clips/win-markdown-light-ko.webp" alt="왼쪽에 온실 기록의 마크다운 원문이 있고 오른쪽에는 할 일 목록과 작물별 잎 길이 표가 보입니다.">
 </picture>
 
 **어제 펼쳐 둔 창 그대로**
@@ -257,7 +266,8 @@ gh attestation verify .\Tsuta-Win-Setup.exe --repo Phytoritas/tsuta-win
 `tsuta-trellis.exe`, `tsuta-tools.exe` 등 모든 파일을 같은 폴더에 두고 `tsuta-win.exe`를 실행하세요. 첫 화면에서 Windows와 함께 켜기, 작업 표시줄 대신 쓰기, 배경화면으로 쓰기, Windows 창에도 테마 적용, 폴더와 <kbd>Win</kbd>+<kbd>E</kbd>를 Trellis로 열기를 고릅니다. 모두 꺼 두면 Windows 작업 표시줄과 나란히 써 볼 수 있습니다. Trellis만 따로 실행해도 됩니다.
 
 - **작업 표시줄.** 잎을 오른쪽 버튼으로 누르고 **Windows 작업 표시줄 대신 쓰기**를 끄세요. **Tsuta Win 끝내기**로 종료해도 작업 표시줄이 돌아옵니다. 따로 바꾸기 전까지 바탕화면은 Windows 탐색기가 맡습니다. **Windows를 켤 때 함께 켜기**도 같은 메뉴에 있습니다. 작업 표시줄을 대신하는 동안에는 <kbd>Win</kbd> 키가 지금 한눈에를, <kbd>Win</kbd>+<kbd>N</kbd>이 알림을, <kbd>Win</kbd>+<kbd>A</kbd>가 빠른 설정을 엽니다. <kbd>Alt</kbd>+<kbd>Tab</kbd>은 창을 앱별로 묶어 보여 줍니다. 두 가지 모두 같은 메뉴에서 끌 수 있습니다.
-- **Windows 대신.** 이 창의 스위치는 모두 꺼진 채로 시작하고, 필요한 항목에서만 Windows가 관리자 허용을 묻습니다. **모두 끄기**를 선택해 적용하고 확인하면 이전 설정으로 돌아갑니다. Tsuta Win을 제거해도 마찬가지입니다. 탐색기 바탕 화면을 바꿨다면 로그인할 때 <kbd>Shift</kbd>를 누르고 있으면 그때만 탐색기로 시작합니다. Tsuta Win이 1분 안에 두 번 갑자기 끝나면 탐색기가 저절로 돌아옵니다. 도구는 Tsuta Win과 Trellis에서 열 때만 바뀌고, 다른 프로그램은 Windows의 도구를 그대로 엽니다.
+- **Windows 대신.** 이 창의 스위치는 모두 꺼진 채로 시작하고, 필요한 항목에서만 Windows가 관리자 허용을 묻습니다. **모두 끄기**를 선택해 적용하고 확인하면 이전 설정으로 돌아갑니다. Tsuta Win을 제거해도 마찬가지입니다. 탐색기 바탕 화면을 바꿨다면 로그인할 때 <kbd>Shift</kbd>를 누르고 있으면 그때만 탐색기로 시작합니다. Tsuta Win이 1분 안에 두 번 갑자기 끝나면 탐색기가 저절로 돌아옵니다. 도구 스위치는 Tsuta Win과 Trellis에서 열 도구만 바꿉니다.
+- **텍스트 파일을 여는 기본 앱.** **Windows 대신**에서 메모장을 켜고 적용한 뒤, Tsuta 메모장의 **파일 → 기본 앱 설정**에서 `.txt`, `.log`, `.md`, `.markdown`의 현재 설정을 확인합니다. **Windows에서 기본 앱 선택**을 눌러 원하는 확장자마다 Tsuta Notepad를 선택하세요.
 - **Windows 설정.** Tsuta Win이 바탕 화면을 맡은 상태에서 <kbd>Win</kbd>+<kbd>I</kbd>를 누르거나 메뉴에서 Windows 설정을 고르면 탐색기로 전환할지 묻습니다. 동의하면 설정이 열리고, 마친 뒤 Tsuta Win으로 돌아올 수 있습니다. 소리나 마우스는 전환 없이 제어판에서 설정해도 됩니다.
 - **테마.** 같은 메뉴의 **Windows 창에도 테마 적용**을 켜면 탐색기와 설정, 제목 표시줄이 Tsuta Win의 색을 씁니다. 제목 표시줄을 직접 그리는 앱은 원래 모습 그대로입니다. 끄거나 Tsuta Win을 끝내면 이전 색으로 돌아갑니다.
 - **폴더 아이콘.** 색을 고르면 Windows가 관리자 허용을 한 번 묻고, 바탕화면의 폴더에는 숨김 파일 `desktop.ini`를 만듭니다. 직접 정한 폴더 그림은 그대로 둡니다. 배경 바꾸는 창에서 마지막 칸을 고르면 원래 아이콘으로 돌아갑니다. Tsuta Win을 끝내도 고른 색은 남습니다.
@@ -397,7 +407,7 @@ Tsuta Win은 기본으로 `%LOCALAPPDATA%\Tsuta Win`에 저장합니다.
 | `desks\`, `days\` | 저장한 책상과 선택 사항인 활동 기록 |
 | `index.bin`, `index-tables.bin` | 내 폴더 또는 모든 NTFS 드라이브의 검색 색인. 처음 전체 색인을 백그라운드에서 만드는 데 몇 분이 걸릴 수 있습니다. 그동안 일부 파일은 검색 결과에 나타나지 않습니다. |
 | `weather.json`, `download-folders.json` | 받아 둔 일기예보와 최근 파일을 옮긴 폴더 |
-| `icons\`, `folder-icons.json`, `desktop-folders.json` | 폴더 아이콘 그림과 되돌릴 때 쓰는 원래 값 |
+| `icons\`, `folder-icons.json`, `desktop-folders.json`, `place-icons.json` | 폴더와 주요 위치의 아이콘 그림, 되돌릴 때 쓰는 원래 값 |
 | `taskbar.json` | Windows 작업 표시줄을 숨긴 동안 보관하는 복구 정보 |
 | `Tools\` | 도구 설정과 메모장에서 저장하지 않은 탭 |
 

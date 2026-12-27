@@ -53,14 +53,16 @@ Install everything for your account without administrator rights. On a new insta
 | Pick up work | Save the current desk with a note and reopen its folders and windows later. An optional record helps you retrace the day. |
 | In place of Windows | Right-click the leaf and open **In place of Windows**. The first switch lets Tsuta Win replace the Explorer desktop and taskbar. While it’s on, virtual desktops and some Store apps won’t work because they need a service that starts with Explorer. Other switches let you search NTFS file tables, turn off Windows Search for everyone on this PC or choose which tools Tsuta Win and Trellis open. |
 | Tools | Notepad, Task Manager, Registry Editor, Event Viewer, Device Manager, Disk Management, Calculator and Media Player in the look of Trellis. |
+| Tsuta Notepad | Open `.txt` and `.log` in the editor and `.md` or `.markdown` in a formatted preview. Press <kbd>Ctrl+Shift+V</kbd> to switch between source and preview, or <kbd>Ctrl+Alt+V</kbd> to see them side by side. |
 | Tidy windows | Right-click the leaf to place windows in halves or columns, on one monitor or on all of them. Change the width of your main window or undo the layout. With the Explorer desktop, you can also switch virtual desktops here. |
 | Quick settings | Click the network or Bluetooth icon to join Wi-Fi and connect devices, a VPN or a hotspot. Set the brightness of each monitor and the volume. |
 | Notifications | Click the bell to read your notifications by app, with a calendar of the month below. Choose a day to see its appointments. |
 | Volume | Turn the mouse wheel over the bar to make the whole PC louder or quieter. |
 | Running programs | Click the CPU, RAM and GPU rings to see which programs use them, and end one that hangs. The other tab turns startup programs on and off. |
 | Calendars | Connect Google Calendar and Talk Calendar of KakaoTalk with an app key of your own. Their appointments join the ones you keep on this PC, and new ones go to the calendar you choose. |
-| Tray icons | Click the arrow to see the hidden icons and pin the ones you want on the bar. Click the USB icon to open a drive or eject it safely. |
-| Folder icons | Choose one of eight colors in the wallpaper pane, and the folders in Explorer and on the desktop look like those in Trellis. |
+| Tray icons | Click the arrow to see hidden icons and pin them to the bar. The USB button keeps its place when you switch desktops. Click it to open a drive or eject it safely. |
+| Folder icons | Choose one of eight colors in the wallpaper pane for folders, Home, Gallery, This PC, Network and your user folder. Windows desktop icon settings still decide which items appear on the desktop. |
+| Screen sharing mode | Right-click the leaf to ask Windows to exclude the bar and its panels from captures. This does not start a broadcast or hide other apps. Click **Sharing** on the bar to turn it off. |
 | Drawer | Gather files, links, pictures and text. Collect them in a folder or create a ZIP. |
 | Moments | Choose where to put a download, pause a transfer, read text in a region of the screen or undo one recent action. |
 | Tsuta Trellis | Follow a branch through folders, preview documents, rename a selection and see which app has a file open. |
@@ -115,6 +117,13 @@ Install everything for your account without administrator rights. On a new insta
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/win-tools-dark-en.webp">
   <img src="assets/win-tools-light-en.webp" alt="Task Manager shows five performance graphs beside Find and Replace in Notepad and the keys and values in Registry Editor.">
+</picture>
+
+**Edit Markdown alongside its preview in Notepad**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/media/clips/win-markdown-dark-en.webp">
+  <img src="site/media/clips/win-markdown-light-en.webp" alt="Greenhouse notes in Markdown on the left, with a checklist and a table of leaf lengths on the right.">
 </picture>
 
 **Pick up where you left off**
@@ -257,7 +266,8 @@ To upgrade an installed Tsuta Trellis 0.1.x, finish file operations and run the 
 Keep `tsuta-trellis.exe`, `tsuta-tools.exe` and the other files beside `tsuta-win.exe`. Start `tsuta-win.exe`. The welcome screen lets you start Tsuta Win with Windows, replace the taskbar, use a scene as wallpaper, give Windows the same theme, or open folders and <kbd>Win</kbd>+<kbd>E</kbd> in Trellis. Leave them all off to try the bar alongside Windows. You can run Trellis on its own.
 
 - **Taskbar.** Right-click the leaf. Turn off **Replace the Windows taskbar** to bring it back, or choose **Quit Tsuta Win**. The taskbar returns when Tsuta Win exits. Windows Explorer draws the desktop until you choose otherwise. **Start with Windows** is in the same menu. While the taskbar is replaced, the <kbd>Win</kbd> key opens At a glance, <kbd>Win</kbd>+<kbd>N</kbd> the notifications and <kbd>Win</kbd>+<kbd>A</kbd> the quick settings. <kbd>Alt</kbd>+<kbd>Tab</kbd> groups the windows by app. The same menu turns both off.
-- **In place of Windows.** Each switch in this pane starts off, and Windows asks an administrator where one is needed. To restore your previous settings, choose **Turn all off**, then **Apply** and **Confirm**. Removing Tsuta Win does the same. If you replace the Explorer desktop, hold <kbd>Shift</kbd> while you sign in to start Explorer for that session. When Tsuta Win ends unexpectedly twice within a minute, Explorer comes back by itself. The tools open from Tsuta Win and Trellis, and other programs keep opening those of Windows.
+- **In place of Windows.** Each switch in this pane starts off, and Windows asks an administrator where one is needed. To restore your previous settings, choose **Turn all off**, then **Apply** and **Confirm**. Removing Tsuta Win does the same. If you replace the Explorer desktop, hold <kbd>Shift</kbd> while you sign in to start Explorer for that session. When Tsuta Win ends unexpectedly twice within a minute, Explorer comes back by itself. The tool switches affect only the tools you open from Tsuta Win and Trellis.
+- **Default text editor.** Turn on Notepad under **In place of Windows** and select **Apply**. In Tsuta Notepad, open **File → Default apps** to check the current choices for `.txt`, `.log`, `.md` and `.markdown`. Select **Choose defaults in Windows** to pick Tsuta Notepad for each extension you want.
 - **Windows Settings.** Only while Tsuta Win replaces the desktop, <kbd>Win</kbd>+<kbd>I</kbd> and Settings links in Tsuta ask before switching to Explorer. Tsuta Win opens the page and offers to bring you back. For sound or mouse settings, you can open Control Panel without switching.
 - **Theme.** **Use this theme in Windows** in the same menu gives Explorer, Settings and title bars the colors of Tsuta Win. Apps that draw their own title bar keep their look. Your previous colors return when you turn it off or quit Tsuta Win.
 - **Folder icons.** Windows asks an administrator once when you choose a color. Each folder on the desktop gets a hidden `desktop.ini` file, and folders with a picture of their own keep it. The last choice in the wallpaper pane brings the original icons back. The color you chose stays after you quit Tsuta Win.
@@ -397,7 +407,7 @@ Tsuta Win uses `%LOCALAPPDATA%\Tsuta Win` by default.
 | `desks\`, `days\` | Saved desks and the optional activity record |
 | `index.bin`, `index-tables.bin` | The local search index for your folders or all NTFS drives. The first full index can take several minutes to build in the background. Until then, results are incomplete. |
 | `weather.json`, `download-folders.json` | Cached forecast and recent destinations |
-| `icons\`, `folder-icons.json`, `desktop-folders.json` | Pictures for the folder icons and the original values to restore |
+| `icons\`, `folder-icons.json`, `desktop-folders.json`, `place-icons.json` | Folder and location icons and the original values to restore |
 | `taskbar.json` | What to restore while the Windows taskbar is hidden |
 | `Tools\` | Tool settings and unsaved Notepad tabs |
 

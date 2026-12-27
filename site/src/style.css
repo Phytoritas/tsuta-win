@@ -417,6 +417,7 @@ kbd {
   filter: drop-shadow(0 4px 5px var(--shade-near));
 }
 .feature-text p { margin-top: 1rem; color: var(--soft); }
+.tool-icons { display: block; width: min(100%, 19.25rem); height: auto; margin-top: 1.2rem; }
 .feature-text :is(.formats, .note) { padding-top: .9rem; border-top: 1px solid var(--line); font-size: .9em; }
 .feature-text .formats { font: .9rem/1.6 var(--mono); }
 .cross { position: relative; height: clamp(72px, 8vw, 120px); }
@@ -429,7 +430,9 @@ kbd {
 .feature:nth-of-type(even) + .cross::before { left: var(--middle); right: calc(100% - var(--end) - var(--stem)); border-width: 0 var(--stem) var(--stem) 0; border-bottom-right-radius: 28px; }
 .feature:nth-of-type(even) + .cross::after { left: var(--start); right: calc(100% - var(--middle) - 1px); border-width: var(--stem) 0 0 var(--stem); border-top-left-radius: 28px; }
 
-.clip { position: relative; align-self: center; border-radius: 8px; box-shadow: 0 40px 70px -34px var(--shade), 0 6px 18px var(--shade-near); }
+.clip, .still { position: relative; align-self: center; border-radius: 8px; box-shadow: 0 40px 70px -34px var(--shade), 0 6px 18px var(--shade-near); }
+.still { outline: 1px solid var(--line); }
+.still img { display: block; width: 100%; height: auto; border-radius: 8px; }
 .clip :is(picture, img, video) { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 8px; object-fit: cover; }
 /* Empty glass until the still is there. */
 .clip picture { background: linear-gradient(100deg, light-dark(rgb(252 214 140 / .5), rgb(74 26 12 / .5)), transparent 24%), linear-gradient(light-dark(#eef2d6, #0e2a24), light-dark(#f8ecdf, #0b1d26)); }
@@ -463,7 +466,7 @@ kbd {
   .features { --at: 7px; }
   .feature-words { padding-left: 46px; }
   .fruit { left: -54px; }
-  .clip { margin-inline: calc(var(--edge) * -1 + 10px); }
+  .clip, .still { margin-inline: calc(var(--edge) * -1 + 10px); }
   .play, .calm .clip:not(.playing) .play { width: 46px; height: 46px; right: 8px; bottom: 8px; }
 }
 

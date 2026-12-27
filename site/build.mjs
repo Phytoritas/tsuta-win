@@ -164,9 +164,10 @@ function desktop(scene, words) {
 function features(list, language, root) {
   return list.map((feature, index) => {
     const { clip } = feature;
-    const [width, height] = clip.startsWith("win-") ? [1600, 1000] : CLIPS[clip];
+    const [width, height] = feature.still ?? (clip.startsWith("win-") ? [1600, 1000] : CLIPS[clip]);
     return {
-      note: null, formats: null, listenHere: clip === "win-sound",
+      note: null, formats: null, listenHere: clip === "win-sound", toolsHere: clip === "win-tools",
+      figureClass: feature.still ? "still" : "clip", animated: !feature.still,
       ...feature, index, width, height, last: index === list.length - 1,
       poster: picture({
         name: (look) => "clips/" + clip + "-" + look + "-" + language,

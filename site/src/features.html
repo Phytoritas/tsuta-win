@@ -6,6 +6,7 @@
         {{#win}}<span class="bud" aria-hidden="true"></span>{{/win}}
         {{^win}}<span class="fruit" style="--n:{{index}}" aria-hidden="true"></span>{{/win}}
         <h2>{{title}}</h2>
+        {{#toolsHere}}<img class="tool-icons" src="{{root}}media/tools.webp" width="1232" height="128" alt="" loading="lazy" decoding="async">{{/toolsHere}}
         <p>{{text}}</p>
         {{#listenHere}}
         <div id="listen" class="listen" role="group" aria-label="{{listen.title}}" data-play="{{listen.play}}" data-stop="{{listen.stop}}" data-error="{{listen.error}}" hidden>
@@ -24,7 +25,7 @@
         {{#formats}}<p class="formats">{{.}}</p>{{/formats}}
       </div>
     </div>
-    <figure class="clip" data-clip="{{clip}}" style="aspect-ratio:{{width}}/{{height}}">{{{poster}}}</figure>
+    <figure class="{{figureClass}}"{{#animated}} data-clip="{{clip}}"{{/animated}} style="aspect-ratio:{{width}}/{{height}}">{{{poster}}}</figure>
   </section>
   {{^last}}<div class="cross" aria-hidden="true"></div>{{/last}}
   {{/features}}

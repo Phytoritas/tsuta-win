@@ -93,7 +93,7 @@
       },
       {
         "name": "Share your screen",
-        "text": "Turn on screen sharing mode from the leaf menu to ask Windows to leave Tsuta Win out of captures."
+        "text": "Screen sharing mode asks Windows to leave the bar and its panels out of captures. Turning it on in the leaf menu does not start a broadcast."
       },
       {
         "name": "One clip for later",
@@ -120,8 +120,8 @@
         "text": "Turn it on in the leaf menu to give Explorer, Settings and title bars the colors of Tsuta Win. Turn it off to restore yours."
       },
       {
-        "name": "Folders that match",
-        "text": "Choose one of eight colors in the wallpaper pane, and the folders in Explorer and on the desktop look like those in Trellis. Windows asks an administrator once."
+        "name": "From Home to This PC",
+        "text": "Pick one of eight colors in the wallpaper pane for folders, Home, Gallery, This PC, Network and your user folder. Windows asks an administrator once."
       },
       {
         "name": "Volume under the wheel",
@@ -333,8 +333,16 @@
     {
       "clip": "win-tools",
       "title": "Eight tools in the style of Trellis",
-      "text": "Click a graph in Task Manager for a closer look. Replace every match in Notepad or find a value in Registry Editor. Event Viewer, Device Manager, Disk Management, Calculator and Media Player share the same look.",
+      "text": "Click a graph in Task Manager for a closer look or look up a value in Registry Editor. Each of the eight tools, from Notepad to Media Player, has its own icon.",
       "alt": "A theme value is selected in Registry Editor. Task Manager enlarges the CPU and GPU graphs, and Notepad replaces “truss 3” with “truss 4” throughout the file."
+    },
+    {
+      "clip": "win-markdown",
+      "still": [1920, 1360],
+      "title": "Markdown, side by side",
+      "text": "Open a .md or .markdown file in Notepad to see formatted headings and tables. Press [[Ctrl+Alt+V]] to edit the source on the left and see the result on the right.",
+      "note": "Choose Default apps in the File menu to check whether Tsuta Notepad opens .txt, .log, .md and .markdown files.",
+      "alt": "Greenhouse notes in Markdown on the left, with a heading, a checklist and a table of basil and mint leaf lengths on the right."
     },
     {
       "clip": "win-resume",
