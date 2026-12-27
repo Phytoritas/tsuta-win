@@ -15,6 +15,7 @@ pub enum Icon {
     Disk,
     CloudDrive,
     Eject,
+    UsbRemove,
     Share,
     Link,
     Desktop,
@@ -159,6 +160,10 @@ pub fn shape(icon: Icon) -> (&'static str, bool) {
         ),
         CloudDrive => ("M9.2 4.4 H14.8 L21 15 L18.2 19.6 H5.8 L3 15 Z M12 9.4 L15.3 15 H8.7 Z", false),
         Eject => ("M12 5.4 L18.8 13.6 H5.2 Z M5.4 18.4 H18.6", false),
+        UsbRemove => (
+            "M5.5 7 V1.6 H15.5 V7 M8.6 4.2 V4.8 M12.4 4.2 V4.8 M13 22 H5.5 A1.5 1.5 0 0 1 4 20.5 V7 H17 V15 M13.8 18.8 L16.8 21.7 L22.4 15.6",
+            false,
+        ),
         Share => (
             "M6 12.9 A2.7 2.7 0 1 1 6 18.3 A2.7 2.7 0 1 1 6 12.9 M14.6 4.2 A2.7 2.7 0 1 1 14.6 9.6 A2.7 2.7 0 1 1 14.6 4.2 M18.4 14 A2.5 2.5 0 1 1 18.4 19 A2.5 2.5 0 1 1 18.4 14 M7.7 13.5 L12.9 9 M15.5 9.5 L17.5 14.1 M8.7 15.8 L15.9 16.4",
             false,

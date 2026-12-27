@@ -1,7 +1,7 @@
 //! Windows keeps both the identities and the pictures it shows in Settings.
 //! The cache outlives programs, so check each entry with the running shell.
 
-use super::TrayIcon;
+use super::{REMOVAL, TrayIcon};
 use crate::text::{taken, until_end};
 use crate::windows::{Process, process_of, top_windows};
 use crate::{Picture, Rect};
@@ -47,17 +47,35 @@ fn listed() -> Option<(Owned<HKEY>, Listed)> {
     Some((key, entries))
 }
 
-/// The keys of the icons Windows shows beside the clock, with their order. Known before Explorer answers.
-pub(super) fn promoted() -> HashMap<String, usize> {
+#[derive(Default)]
+pub(super) struct Pins {
+    pub order: HashMap<String, usize>,
+    pub removal: Option<(Picture, bool)>,
+}
+
+/// Read once when the host starts. Windows can record a position and picture
+/// for Safely Remove Hardware without ever writing IsPromoted for it.
+pub(super) fn promoted() -> Pins {
+    let mut pins = Pins::default();
     let Some((_key, entries)) = listed() else {
-        return HashMap::new();
+        return pins;
     };
-    let shown = entries
-        .into_iter()
-        .filter(|(_, entry)| entry.number(w!("IsPromoted")) == Some(1));
-    shown
-        .filter_map(|(index, entry)| Some((entry.identity()?, index.unwrap_or(usize::MAX))))
-        .collect()
+    for (index, entry) in entries {
+        let promoted = entry.number(w!("IsPromoted")) == Some(1);
+        let key = if promoted {
+            entry.identity()
+        } else {
+            entry.guid_key()
+        };
+        let Some(key) = key else { continue };
+        if key == REMOVAL {
+            pins.removal = entry.picture();
+        } else if !promoted {
+            continue;
+        }
+        pins.order.insert(key, index.unwrap_or(usize::MAX));
+    }
+    pins
 }
 
 pub(super) fn read(mut buttons: Vec<(&mut TrayIcon, Rect)>, arrow: Option<Rect>) {
@@ -124,9 +142,7 @@ impl Saved {
     fn give(self, icon: &mut TrayIcon) {
         icon.key = Some(self.key);
         if icon.picture.is_none()
-            && let Some(bytes) = self.entry.bytes(w!("IconSnapshot"), RRF_RT_REG_BINARY)
-            && let Ok(picture) = Picture::decode(&bytes, 64)
-            && let Some(plain) = plain(&picture)
+            && let Some((picture, plain)) = self.entry.picture()
         {
             icon.picture = Some(picture);
             icon.plain = plain;
@@ -239,10 +255,22 @@ impl Entry {
         Some(until_end(&letters))
     }
 
+    fn picture(&self) -> Option<(Picture, bool)> {
+        let bytes = self.bytes(w!("IconSnapshot"), RRF_RT_REG_BINARY)?;
+        let picture = Picture::decode(&bytes, 64).ok()?;
+        let plain = plain(&picture)?;
+        Some((picture, plain))
+    }
+
+    fn guid_key(&self) -> Option<String> {
+        let guid = self.text(w!("IconGuid"))?;
+        let guid = GUID::try_from(guid.trim_matches(['{', '}'])).ok()?;
+        Some(format!("guid:{guid:?}"))
+    }
+
     fn identity(&self) -> Option<String> {
-        if let Some(guid) = self.text(w!("IconGuid")) {
-            let guid = GUID::try_from(guid.trim_matches(['{', '}'])).ok()?;
-            return Some(format!("guid:{guid:?}"));
+        if let Some(guid) = self.guid_key() {
+            return Some(guid);
         }
         let path = executable(&self.text(w!("ExecutablePath"))?)?;
         Some(format!("{}:{path}", self.number(w!("UID"))?))

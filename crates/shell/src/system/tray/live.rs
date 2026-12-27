@@ -6,7 +6,7 @@ use super::{REMOVAL, TrayIcon, TrayState, TrayWish, snapshots};
 use crate::pump::{WM_OWN, lock};
 use crate::windows::{Process, process_of};
 use crate::{Event, Picture, Rect, Sink, WindowId};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
@@ -36,7 +36,7 @@ struct Book {
     next: u64,
     clients: Vec<Client>,
     /// Where Windows shows the icons, until Explorer tells it itself.
-    pins: HashMap<String, usize>,
+    pins: snapshots::Pins,
     places: Vec<(String, Rect)>,
     viewing: bool,
 }
@@ -211,8 +211,12 @@ impl Link {
         }
     }
 
-    pub(super) fn pins(&self, pins: HashMap<String, usize>) {
-        lock(&self.0).pins = pins;
+    pub(super) fn pins(&self, pins: snapshots::Pins) {
+        let mut book = lock(&self.0);
+        book.pins = pins;
+        if !book.clients.is_empty() || !book.fallback.icons.is_empty() {
+            book.changed(false);
+        }
     }
 
     pub(crate) fn check_order(&self) {
@@ -479,9 +483,9 @@ fn key(address: Address, process: u32) -> Option<String> {
     Some(format!("{}:{}", address.uid, file.to_str()?.to_lowercase()))
 }
 
-fn merge(icons: &mut Vec<TrayIcon>, clients: Vec<Client>, pins: &HashMap<String, usize>) {
+fn merge(icons: &mut Vec<TrayIcon>, clients: Vec<Client>, pins: &snapshots::Pins) {
     let mut additional = Vec::new();
-    let place = |key: &Option<String>| key.as_ref().and_then(|key| pins.get(key)).copied();
+    let place = |key: &Option<String>| key.as_ref().and_then(|key| pins.order.get(key)).copied();
     for client in clients {
         let found = icons
             .iter()
@@ -532,6 +536,18 @@ fn merge(icons: &mut Vec<TrayIcon>, clients: Vec<Client>, pins: &HashMap<String,
             icon.picture = client.picture;
             icon.plain = client.plain;
         }
+    }
+    // In shell mode our device button is not an Explorer snapshot. Sort it
+    // with the live programs, not ahead of them. Leave Explorer's order alone.
+    if icons.len() == 1 && icons[0].id == REMOVAL {
+        let mut device = icons.pop().unwrap();
+        if device.picture.is_none()
+            && let Some((picture, plain)) = &pins.removal
+        {
+            device.picture = Some(picture.clone());
+            device.plain = *plain;
+        }
+        additional.push(device);
     }
     additional.sort_by_key(|icon| place(&icon.key).unwrap_or(usize::MAX));
     icons.extend(additional);
@@ -603,7 +619,10 @@ mod tests {
         let id = icons[0].id.clone();
         // Before Explorer has answered, the settings of Windows tell where an icon belongs.
         let early = Link::default();
-        early.pins(key.clone().into_iter().map(|key| (key, 0)).collect());
+        early.pins(snapshots::Pins {
+            order: key.clone().into_iter().map(|key| (key, 0)).collect(),
+            removal: None,
+        });
         early.update(
             Update {
                 message: NIM_ADD,
@@ -637,6 +656,69 @@ mod tests {
         assert!(!link.merge(&mut icons));
         assert!(icons.is_empty());
         unsafe { DestroyWindow(window) }.unwrap();
+    }
+
+    #[test]
+    fn the_shell_device_uses_its_saved_picture_and_place_only_while_connected() {
+        let device = || TrayIcon {
+            id: REMOVAL.into(),
+            key: Some(REMOVAL.into()),
+            name: String::new(),
+            promoted: true,
+            picture: None,
+            plain: false,
+            process: None,
+        };
+        let client = |id: &str| Client {
+            id: id.into(),
+            key: Some(id.into()),
+            tip: id.into(),
+            recipient: Recipient {
+                address: Address::default(),
+                process: 0,
+                message: WM_APP,
+                version: 0,
+            },
+            picture: None,
+            hidden: false,
+            plain: false,
+            activity: Activity::default(),
+        };
+        let clients = vec![client("chat"), client("calendar")];
+        let picture = Picture {
+            width: 1,
+            height: 1,
+            pixels: [255; 4].into(),
+        };
+        let mut pins = snapshots::Pins {
+            order: [
+                ("calendar".into(), 4),
+                ("chat".into(), 73),
+                (REMOVAL.into(), 77),
+            ]
+            .into(),
+            removal: Some((picture.clone(), true)),
+        };
+        for (position, expected) in [(77, 2), (12, 1), (1, 0)] {
+            pins.order.insert(REMOVAL.into(), position);
+            let mut icons = vec![device()];
+            merge(&mut icons, clients.clone(), &pins);
+            let usb = icons.remove(expected);
+            assert_eq!(usb.id, REMOVAL);
+            assert!(usb.plain && usb.promoted);
+            assert_eq!(usb.picture.as_ref(), Some(&picture));
+            let mut unplugged = Vec::new();
+            merge(&mut unplugged, clients.clone(), &pins);
+            assert_eq!(icons, unplugged);
+            assert_eq!(icons[0].id, "calendar");
+            assert_eq!(icons[1].id, "chat");
+        }
+        pins.order.remove(REMOVAL);
+        pins.removal = None;
+        let mut icons = vec![device()];
+        merge(&mut icons, clients, &pins);
+        assert_eq!(icons[2].id, REMOVAL);
+        assert!(icons[2].picture.is_none());
     }
 
     #[test]

@@ -946,7 +946,7 @@ impl Engines {
         let look = match (known, &icon.picture) {
             (Some(known), _) => known.look.clone(),
             (None, Some(picture)) => Look::Picture(shared(picture)),
-            (None, None) if icon.key.as_deref() == Some(tray::REMOVAL) => Look::Icon(Icon::Eject),
+            (None, None) if icon.key.as_deref() == Some(tray::REMOVAL) => Look::Icon(Icon::UsbRemove),
             (None, None) => Look::Icon(Icon::App),
         };
         TrayIcon {
