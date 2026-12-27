@@ -15,6 +15,7 @@ use tsuta_ui::text_field::{Step, TextField};
 use tsuta_ui::theme::{DARK, LIGHT, Theme};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
+use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::*;
@@ -83,8 +84,21 @@ fn preference(name: PCWSTR) -> u32 {
     value
 }
 
-pub(crate) fn language() {
-    Settings::read().select();
+pub(crate) struct Startup {
+    settings: Settings,
+    device: Option<std::thread::JoinHandle<Result<Device>>>,
+}
+
+fn graphics() -> Option<std::thread::JoinHandle<Result<Device>>> {
+    // Only the window thread uses this device after the worker hands it over.
+    std::thread::Builder::new().name("graphics".into()).spawn(Device::quick).ok()
+}
+
+pub(crate) fn prepare(expect_window: bool) -> Startup {
+    let device = if expect_window { graphics() } else { None };
+    let settings = Settings::read();
+    settings.select();
+    Startup { settings, device }
 }
 
 struct Window {
@@ -111,11 +125,12 @@ struct State {
     consumed_space: bool,
     wheel: i32,
     timer: u32,
+    first_picture: bool,
 }
 
-pub fn run(tool: Box<dyn Tool>) -> Result<()> {
-    let settings = Settings::read();
-    settings.select();
+pub(crate) fn run(mut tool: Box<dyn Tool>, startup: Startup) -> Result<()> {
+    let settings = startup.settings;
+    let device = startup.device.or_else(graphics);
     let title = tool.title();
     let (w, h) = tool.size();
     unsafe {
@@ -151,9 +166,8 @@ pub fn run(tool: Box<dyn Tool>) -> Result<()> {
             None,
         )?;
         let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
-        let canvas = Canvas::new(Device::quick()?)?;
-        let theme = settings.theme();
-        let surface = Surface::new(&canvas.device, hwnd, pixels(hwnd))?;
+        DragAcceptFiles(hwnd, true);
+        SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)?;
         let cx = Context {
             hwnd,
             point: Point { x: -1., y: -1. },
@@ -165,6 +179,12 @@ pub fn run(tool: Box<dyn Tool>) -> Result<()> {
             scale,
             closing: false,
         };
+        tool.prefetch(&cx);
+        transitions(hwnd, false);
+        let surface = Surface::without_pictures(hwnd, pixels(hwnd))?;
+        let theme = settings.theme();
+        let quick = device.and_then(|worker| worker.join().ok()).unwrap_or_else(Device::quick)?;
+        let canvas = Canvas::new(quick)?;
         let window = Window {
             state: RefCell::new(State {
                 cx,
@@ -184,24 +204,28 @@ pub fn run(tool: Box<dyn Tool>) -> Result<()> {
                 caret: None,
                 wheel: 0,
                 timer: 0,
+                first_picture: false,
                 glass: false,
             }),
             pending: Cell::new(false),
         };
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&raw const window) as isize);
         let result = (|| -> Result<()> {
-            DragAcceptFiles(hwnd, true);
-            SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)?;
             {
                 let mut state = window.state.borrow_mut();
-                state.look();
+                state.backdrop();
+                // Start takes any results the workers obtained during graphics setup.
+                let _ = PeekMessageW(&mut MSG::default(), Some(hwnd), WAKE, WAKE, PM_REMOVE);
                 state.dispatch(Event::Start);
                 state.paint()?;
+                state.first_picture = true;
+                let _ = state.surface.root().Compositor().and_then(|c| c.RequestCommitAsync());
             }
             let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+            transitions(hwnd, true);
             // As in Trellis, do not wait for a graphics driver to open the window.
             let mut state = window.state.borrow_mut();
-            if !state.canvas.device.has_card() {
+            if state.canvas.device.has_card() {
                 let (send, card) = std::sync::mpsc::channel();
                 let address = hwnd.0 as isize;
                 let _ = std::thread::Builder::new().name("card".into()).spawn(move || {
@@ -229,6 +253,20 @@ pub fn run(tool: Box<dyn Tool>) -> Result<()> {
     }
 }
 
+// Show the prepared picture without fading in from an empty window.
+// Leave minimize, restore and close to the user's Windows preferences.
+fn transitions(hwnd: HWND, enabled: bool) {
+    let disable = windows::core::BOOL::from(!enabled);
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            (&raw const disable).cast(),
+            size_of_val(&disable) as u32,
+        );
+    }
+}
+
 fn pixels(hwnd: HWND) -> (u32, u32) {
     let mut r = RECT::default();
     unsafe {
@@ -245,6 +283,10 @@ fn body(hwnd: HWND, scale: f32) -> Rect {
 impl State {
     fn look(&mut self) {
         self.theme = self.settings.theme();
+        self.backdrop();
+    }
+
+    fn backdrop(&mut self) {
         self.glass = preference(w!("EnableTransparency")) != 0
             && self.canvas.device.has_card()
             && self.surface.show_backdrop(Some(self.theme.light)).is_ok();
@@ -608,15 +650,22 @@ impl State {
                 WM_PAINT => {
                     let mut paint = PAINTSTRUCT::default();
                     let _ = BeginPaint(hwnd, &mut paint);
-                    self.redraw();
+                    // ShowWindow can request the same picture we just submitted.
+                    if !std::mem::take(&mut self.first_picture) || self.surface.size() != pixels(hwnd) {
+                        self.redraw();
+                    }
                     let _ = EndPaint(hwnd, &paint);
                     return Some(LRESULT(0));
                 }
                 WM_SIZE if wp.0 != SIZE_MINIMIZED as usize => {
+                    if self.first_picture && self.surface.size() == pixels(hwnd) {
+                        return Some(LRESULT(0));
+                    }
                     self.cx.area = body(hwnd, self.cx.scale);
                     self.dispatch(Event::Resize);
                 }
                 WM_SIZE => {
+                    self.first_picture = false;
                     self.surface.release();
                     self.canvas.cool();
                     return Some(LRESULT(0));
@@ -799,6 +848,7 @@ impl State {
                 }
                 _ => return None,
             }
+            self.first_picture = false;
             let _ = InvalidateRect(Some(hwnd), None, false);
         }
         Some(LRESULT(0))
