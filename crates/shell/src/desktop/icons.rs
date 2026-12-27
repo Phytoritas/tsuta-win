@@ -5,15 +5,36 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 use windows::Win32::Foundation::*;
-use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::*;
-use windows::core::Result;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{Interface, Result, w};
+
+pub(crate) fn explorer_view() -> Result<IShellView> {
+    unsafe {
+        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+        let desktop = windows.FindWindowSW(
+            &VARIANT::from(CSIDL_DESKTOP as i32),
+            &VARIANT::default(),
+            SWC_DESKTOP,
+            &mut 0,
+            SWFO_NEEDDISPATCH,
+        )?;
+        let browser: IShellBrowser = desktop
+            .cast::<IServiceProvider>()?
+            .QueryService(&SID_STopLevelBrowser)?;
+        browser.QueryActiveShellView()
+    }
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 struct Slot {
     monitor: String,
     offset: (i32, i32),
     dpi: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<(i32, i32)>,
 }
 
 impl Slot {
@@ -31,6 +52,7 @@ impl Slot {
             monitor: screen.name.clone(),
             offset: (point.left - screen.area.left, point.top - screen.area.top),
             dpi: screen.dpi,
+            origin: None,
         })
     }
 
@@ -39,8 +61,14 @@ impl Slot {
         let scale = |v| {
             i32::try_from(i64::from(v) * i64::from(screen.dpi) / i64::from(self.dpi.max(1))).ok()
         };
-        let x = screen.area.left.checked_add(scale(self.offset.0)?)?;
-        let y = screen.area.top.checked_add(scale(self.offset.1)?)?;
+        let (left, top) = self.origin.unwrap_or_default();
+        let (mut x, mut y) = (screen.area.left, screen.area.top);
+        if self.origin.is_some() {
+            x = screen.work.left.checked_sub(scale(left)?)?;
+            y = screen.work.top.checked_sub(scale(top)?)?;
+        }
+        let x = x.checked_add(scale(self.offset.0)?)?;
+        let y = y.checked_add(scale(self.offset.1)?)?;
         if x < screen.work.left
             || y < screen.work.top
             || x >= screen.work.right
@@ -56,8 +84,23 @@ impl Slot {
 }
 
 #[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
 pub(super) struct Layout {
     slots: BTreeMap<String, Slot>,
+    imported: bool,
+    size: Option<i32>,
+    arrange: Option<u32>,
+}
+
+fn icon_size(view: &IFolderView2) -> Option<i32> {
+    let mut size = 0;
+    let mut mode = FVM_AUTO;
+    unsafe { view.GetViewModeAndIconSize(&mut mode, &mut size) }.ok()?;
+    (size > 0).then_some(size)
+}
+
+fn arrangement() -> u32 {
+    (FWF_AUTOARRANGE | FWF_SNAPTOGRID).0 as u32
 }
 
 fn name(view: &IFolderView2, index: i32) -> Option<String> {
@@ -72,6 +115,86 @@ fn manual(view: &IFolderView2) -> Result<bool> {
 }
 
 impl Layout {
+    fn explorer() -> Result<Self> {
+        let _pixels = crate::monitors::TruePixels::new();
+        let _com = crate::pump::Apartment::single();
+        let shell = explorer_view()?;
+        let view: IFolderView2 = shell.cast()?;
+        let mut area = RECT::default();
+        unsafe {
+            let list = FindWindowExW(Some(shell.GetWindow()?), None, w!("SysListView32"), None)?;
+            GetWindowRect(list, &mut area)?;
+        }
+        let screens = crate::monitors();
+        let mut layout = Self::default().positions(&view, area.into(), &screens)?;
+        for slot in layout.slots.values_mut() {
+            if let Some(screen) = screens.iter().find(|m| m.name == slot.monitor) {
+                slot.origin = Some((
+                    screen.work.left - screen.area.left,
+                    screen.work.top - screen.area.top,
+                ));
+            }
+        }
+        layout.imported = true;
+        Ok(layout)
+    }
+
+    pub fn take_over(home: &Path) {
+        let file = home.join("desktop-icons.json");
+        let previous = Self::read(&file);
+        if previous.imported {
+            return;
+        }
+        // A stalled Explorer extension must not hold up the desktop forever.
+        // A late worker owns no file and cannot overwrite the new layout.
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        if std::thread::Builder::new()
+            .name("Explorer icons".into())
+            .spawn(move || {
+                let _ = send.send(Self::explorer());
+            })
+            .is_err()
+        {
+            return;
+        }
+        let Ok(Ok(layout)) = receive.recv_timeout(std::time::Duration::from_secs(12)) else {
+            super::note("Explorer icon positions unavailable");
+            return;
+        };
+        if layout.slots.is_empty() && !previous.slots.is_empty() {
+            return;
+        }
+        super::note(format_args!(
+            "importing {} Explorer icon positions, size {:?}",
+            layout.slots.len(),
+            layout.size
+        ));
+        let _ = layout.write(&file);
+    }
+
+    fn write(&self, file: &Path) -> std::io::Result<()> {
+        // The first release included virtual objects that were never on the
+        // user's desktop. Retain the original file before replacing it.
+        let backup = file.with_file_name("desktop-icons.0.3.0.json");
+        if !backup.exists() && file.is_file() && Self::read(file).size.is_none() {
+            std::fs::copy(file, backup)?;
+        }
+        store::save(file, self)
+    }
+
+    pub fn apply(&self, view: &IFolderView2) {
+        unsafe {
+            if let Some(size) = self.size
+                && icon_size(view) != Some(size)
+            {
+                let _ = view.SetViewModeAndIconSize(FVM_ICON, size);
+            }
+            if let Some(flags) = self.arrange {
+                let _ = view.SetCurrentFolderFlags(arrangement(), flags & arrangement());
+            }
+        }
+    }
+
     pub fn read(file: &Path) -> Self {
         store::load(file).unwrap_or_default()
     }
@@ -116,9 +239,14 @@ impl Layout {
         area: Rect,
         screens: &[Monitor],
     ) -> Result<()> {
-        if !manual(view)? {
-            return Ok(());
+        let next = self.positions(view, area, screens)?;
+        if !next.slots.is_empty() {
+            next.write(file)?;
         }
+        Ok(())
+    }
+
+    fn positions(&self, view: &IFolderView2, area: Rect, screens: &[Monitor]) -> Result<Self> {
         let count = unsafe { view.ItemCount(SVGIO_ALLVIEW)? };
         let mut slots = BTreeMap::new();
         for index in 0..count {
@@ -134,19 +262,24 @@ impl Layout {
                 continue;
             }
             let point = unsafe {
-                let item = view.Item(index)?;
+                let Ok(item) = view.Item(index) else { continue };
                 let at = view.GetItemPosition(item);
                 CoTaskMemFree(Some(item.cast()));
-                at?
+                let Ok(at) = at else { continue };
+                at
             };
             if let Some(slot) = Slot::from(point, area, screens) {
                 slots.insert(key, slot);
             }
         }
-        if !slots.is_empty() {
-            store::save(file, &Self { slots })?;
-        }
-        Ok(())
+        Ok(Self {
+            slots,
+            imported: self.imported,
+            size: icon_size(view),
+            arrange: unsafe { view.GetCurrentFolderFlags() }
+                .ok()
+                .map(|flags| flags & arrangement()),
+        })
     }
 }
 

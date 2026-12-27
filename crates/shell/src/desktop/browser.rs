@@ -95,8 +95,12 @@ fn visit(path: PathBuf) -> bool {
 }
 
 impl ICommDlgBrowser_Impl for Browser_Impl {
-    fn IncludeObject(&self, _: Ref<IShellView>, _: *const Common::ITEMIDLIST) -> Result<()> {
-        Ok(())
+    fn IncludeObject(&self, _: Ref<IShellView>, item: *const Common::ITEMIDLIST) -> Result<()> {
+        if super::visibility::include(item) {
+            Ok(())
+        } else {
+            Err(Error::from_hresult(S_FALSE))
+        }
     }
 
     fn OnStateChange(&self, _: Ref<IShellView>, _: u32) -> Result<()> {

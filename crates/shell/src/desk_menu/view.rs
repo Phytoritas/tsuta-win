@@ -193,19 +193,7 @@ impl Desktop {
             let shell = if crate::desktop::active() {
                 crate::desktop::current()?
             } else {
-                let windows: IShellWindows =
-                    CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
-                let desktop = windows.FindWindowSW(
-                    &VARIANT::from(CSIDL_DESKTOP as i32),
-                    &VARIANT::default(),
-                    SWC_DESKTOP,
-                    &mut 0,
-                    SWFO_NEEDDISPATCH,
-                )?;
-                let browser: IShellBrowser = desktop
-                    .cast::<IServiceProvider>()?
-                    .QueryService(&SID_STopLevelBrowser)?;
-                browser.QueryActiveShellView()?
+                crate::desktop::explorer_view()?
             };
             let list = FindWindowExW(Some(shell.GetWindow()?), None, w!("SysListView32"), None)?;
             let folder = path(SHGetKnownFolderPath(
