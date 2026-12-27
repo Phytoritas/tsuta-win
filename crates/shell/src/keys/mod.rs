@@ -191,7 +191,8 @@ impl Keeper {
             (take.folders, take.trellis) = choices(name, value);
             take.trellis |= crate::desktop::active();
             if take.folders
-                && self.dialogs.as_ref().is_none_or(|d| d.program != program)
+                && (self.dialogs.as_ref().is_none_or(|d| d.program != program)
+                    || !crate::desktop::active() && !crate::bars::taskbar::watcher_alive())
                 && crate::file_window::prepare(&self.home)
             {
                 self.dialogs = Dialogs::watch(self.window, program.clone());

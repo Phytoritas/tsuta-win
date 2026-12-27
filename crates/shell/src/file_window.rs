@@ -86,7 +86,10 @@ fn restore(w: HWND, tag: usize) {
             if !marked(w, tag) {
                 return;
             }
-            if !empty(w) || (SetWindowRgn(w, None, true) != 0 && settled(w, tag, false)) {
+            if !empty(w)
+                || (SetWindowRgn(w, None, IsWindowVisible(w).as_bool()) != 0
+                    && settled(w, tag, false))
+            {
                 if marked(w, tag) {
                     let _ = RemovePropW(w, MARK);
                 }
@@ -152,14 +155,14 @@ impl Clip {
             if rgn.is_invalid() {
                 return false;
             }
-            if !marked(w, tag) || SetWindowRgn(w, Some(rgn), true) == 0 {
+            if !marked(w, tag) || SetWindowRgn(w, Some(rgn), IsWindowVisible(w).as_bool()) == 0 {
                 let _ = DeleteObject(rgn.into());
                 return false;
             }
             if !settled(w, tag, true) {
                 // Undo a still-queued request as well.
                 if marked(w, tag) && region(w) == Some(RGN_ERROR) {
-                    SetWindowRgn(w, None, true);
+                    SetWindowRgn(w, None, IsWindowVisible(w).as_bool());
                 }
                 return false;
             }

@@ -412,7 +412,7 @@ impl Dialog {
                 next.fill(path.to_str()?)?;
                 next.press(false, &valid)?;
                 target = None;
-                end = Instant::now() + Duration::from_millis(300);
+                end = Instant::now() + Duration::from_millis(900);
             }
             std::thread::sleep(Duration::from_millis(12));
         }

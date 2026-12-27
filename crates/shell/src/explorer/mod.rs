@@ -133,13 +133,23 @@ struct Pending {
     address: Option<PathBuf>,
     view: New,
     sent: Option<trellis::Sent>,
-    closing: Option<Sender<()>>,
+    closing: Option<Sender<Cover>>,
+}
+
+enum Cover {
+    Shown(Instant),
+    Close,
+}
+
+// A failed early worker must not suppress the ordinary SHOW path.
+fn show(early: Option<Sender<Cover>>, began: Instant) -> Option<Sender<Cover>> {
+    early.filter(|worker| worker.send(Cover::Shown(began + LIMIT)).is_ok())
 }
 
 // Never hold up the shell pump on another program's window procedure. Even
 // if a shell extension stalls the COM lookup, give the original back. A
 // dropped sender (navigation, failure, disabled integration) restores it now.
-fn cover(id: WindowId, owner: Owner, began: Instant) -> Option<Sender<()>> {
+fn cover(id: WindowId, owner: Owner, began: Instant) -> Option<Sender<Cover>> {
     // The first Explorer view can take several seconds to initialise.
     // Never reveal it halfway through a still-valid transfer. This is the
     // same absolute deadline as the last permitted acknowledgement.
@@ -157,24 +167,47 @@ fn cover(id: WindowId, owner: Owner, began: Instant) -> Option<Sender<()>> {
             if Instant::now() >= until || !owner.still_owns(w) {
                 return;
             }
-            let Some(clip) = Clip::new(id) else { return };
+            let mut clip = Clip::new(id);
             let mut deadline = until;
             let mut closing = false;
-            while Instant::now() < deadline && clip.ensure() {
+            while Instant::now() < deadline {
+                if clip.as_ref().is_some_and(|c| !c.ensure()) {
+                    return;
+                }
                 // A new Explorer frame can reset its region as it lays out
                 // its first view. Check just this window during handoff,
                 // never poll the desktop or wait on the shortcut thread.
-                let step = Duration::from_millis(12);
+                let step = Duration::from_millis(if began.elapsed().as_millis() < 500 {
+                    4
+                } else {
+                    12
+                });
                 if closing {
                     // WM_CLOSE is asynchronous. Keep the marker through
                     // teardown, even if the visible flag changes first.
                     std::thread::sleep(step);
                     continue;
                 }
-                match result.recv_timeout(step) {
-                    Ok(()) => {
+                // If the window was not ready for a region, sleep until
+                // SHOW rather than spinning on a missing or custom frame.
+                let wait = if clip.is_some() {
+                    step
+                } else {
+                    deadline.saturating_duration_since(Instant::now())
+                };
+                match result.recv_timeout(wait) {
+                    Ok(Cover::Shown(end)) => {
+                        deadline = end;
+                        if clip.is_none() && owner.still_owns(w) && Instant::now() < end {
+                            clip = Clip::new(id);
+                        }
+                    }
+                    Ok(Cover::Close) => {
+                        if clip.is_none() {
+                            return;
+                        }
                         closing = true;
-                        deadline = Instant::now() + Duration::from_millis(450);
+                        deadline = Instant::now() + Duration::from_millis(1200);
                     }
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return,
@@ -189,7 +222,7 @@ pub(super) struct Explorer {
     window: HWND,
     _early: Option<Watch>,
     known: HashSet<WindowId>,
-    preparing: HashMap<WindowId, (Instant, Sender<()>)>,
+    preparing: HashMap<WindowId, (Instant, Sender<Cover>)>,
     pending: HashMap<WindowId, Pending>,
     native: Vec<Instant>,
 }
@@ -286,8 +319,7 @@ impl Explorer {
                 address: None,
                 view: New::at(began),
                 sent: None,
-                closing: early
-                    .map(|(_, cover)| cover)
+                closing: show(early.map(|(_, cover)| cover), began)
                     .or_else(|| cover(id, owner, began)),
             },
         );
@@ -346,17 +378,24 @@ impl Explorer {
             // every Explorer tab via COM on each retry. Check the actual
             // address, tab count and selection again immediately before close.
             if sent.confirmed(trellis) {
-                if look::place(window, &mut new.address)
-                    .ok()
-                    .flatten()
-                    .as_ref()
-                    == Some(&sent.place)
+                let place = match look::place(window, &mut new.address) {
+                    Ok(place) => place,
+                    // A busy shell can still settle. Ask Trellis again
+                    // rather than closing on a stale acknowledgement.
+                    Err(_) => {
+                        if new.view.wait(Instant::now()) {
+                            self.pending.insert(id, new);
+                        }
+                        return;
+                    }
+                };
+                if place.as_ref() == Some(&sent.place)
                     && new.owner.still_owns(window)
                     && new.view.began.elapsed() < LIMIT
                     && unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok()
                     && let Some(closing) = new.closing
                 {
-                    let _ = closing.send(());
+                    let _ = closing.send(Cover::Close);
                 }
             } else if new.view.wait(Instant::now()) {
                 self.pending.insert(id, new);
@@ -402,6 +441,17 @@ impl Drop for Explorer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_early_cover_must_take_the_show_deadline_or_be_replaced() {
+        let shown = Instant::now() + Duration::from_millis(1200);
+        let (send, receive) = channel();
+        let worker = show(Some(send), shown).unwrap();
+        assert!(matches!(receive.try_recv(), Ok(Cover::Shown(end)) if end == shown + LIMIT));
+        drop(receive);
+        assert!(show(Some(worker), shown).is_none());
+        assert!(show(None, shown).is_none());
+    }
 
     #[test]
     fn time_in_both_message_queues_counts_even_across_tick_wrap() {
