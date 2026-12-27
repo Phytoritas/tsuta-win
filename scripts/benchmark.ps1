@@ -11,9 +11,12 @@ Keep the two target directories separate so Cargo cannot reuse the other build.
 For a single long file spanning many compression workers use -Files 1 -BytesPerFile 33554432.
 -Desktop adds Explorer, Windows Search and all tool pairs. Use a disposable interactive
 desktop, first with the Windows shell and then with -Shell Tsuta -Suite Windows when it is
-already active. Use an indexed folder for -OutFile so Windows Search can find the marker.
+already active. Without preparation, use an indexed folder for -OutFile.
 Pass the first report's marker to -Marker for exactly the same query on the second run.
-The script never switches the shell or changes search or tool settings. Keep each JSON.
+Only on a disposable GitHub-hosted Windows runner, -PrepareSearch enables Windows Search,
+indexes a fresh folder and checks that the C: drive target is outside the index.
+With -PrepareTables as well, the first half then installs the packaged Tsuta file table
+reader and turns Windows Search off. Neither half switches shells. Keep each JSON.
 #>
 [CmdletBinding(DefaultParameterSetName='Run')]
 param(
@@ -27,11 +30,26 @@ param(
     [ValidateRange('Positive')][int]$Files = 512,
     [ValidateRange('Positive')][int]$BytesPerFile = 4096,
     [switch]$Desktop,
+    [switch]$PrepareSearch,
+    [switch]$PrepareTables,
     [ValidatePattern('^TsutaSample[0-9a-f]{12}$')][string]$Marker,
     [ValidateSet('Windows','Tsuta')][string]$Shell = 'Windows',
     [ValidateSet('All','Files','Index','Windows')][string]$Suite = 'All'
 )
 $ErrorActionPreference = 'Stop'
+$hosted = $env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and $env:RUNNER_OS -ceq 'Windows'
+if ($PrepareSearch -or $PrepareTables) {
+    if (!$hosted -or !$Desktop -or $Shell -ne 'Windows' -or $Suite -notin 'All','Windows' -or $PrepareReference -or
+        $env:TSUTA_HOME -or $env:TRELLIS_HOME -or $env:TRELLIS_TEST_PIPE) {
+        throw 'Preparation needs -Desktop -Shell Windows on a disposable GitHub-hosted Windows runner.'
+    }
+    if ($PrepareTables -and !$PrepareSearch) { throw '-PrepareTables needs -PrepareSearch.' }
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+    if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw 'Preparation needs the disposable runner administrator.'
+    }
+}
 if ($PrepareReference) {
     $base = (New-Item -ItemType Directory -Path $PrepareReference).FullName
     $commit = 'b7c7cfcb5b50574e8484b79ce853ad2df48a488e' # v0.2.2
@@ -47,10 +65,17 @@ tsuta-index = { path = "../index" }
 '@
     # Only the new live Finder has this pipe. The reference runs only generated inputs.
     $example = Get-Content -Raw -LiteralPath "$PSScriptRoot/../crates/app/examples/measure_speed.rs"
-    $start = $example.IndexOf('fn below(')
+    $start = $example.IndexOf('#[path = "measure_speed/live.rs"]')
     $end = $example.IndexOf('fn main()')
     if ($start -lt 0 -or $end -lt $start) { throw 'Unexpected probe layout' }
-    $absent = 'fn below(_: &str) -> Value { json!({"unavailable":"no live Finder in 0.2.2"}) }'
+    $absent = @'
+mod live {
+    use super::*;
+    pub fn below(_: &str) -> Value { json!({"unavailable":"no live Finder in 0.2.2"}) }
+    pub fn finder(_: &Path, word: &str, _: usize) -> Value { below(word) }
+    pub fn scope(_: &Path, word: &str) -> Value { below(word) }
+}
+'@
     $probe = $example.Substring(0, $start) + $absent + [Environment]::NewLine + $example.Substring($end)
     Set-Content -LiteralPath "$app/examples/measure_speed.rs" -Value $probe
     return
@@ -59,6 +84,9 @@ if ($Suite -eq 'Windows' -and !$Desktop) { throw '-Suite Windows needs -Desktop'
 $Bin = (Resolve-Path -LiteralPath $Bin).Path
 $probe = Join-Path $Bin 'examples\measure_speed.exe'
 if (!(Test-Path -LiteralPath $probe -PathType Leaf)) { throw 'Build the release example measure_speed first.' }
+if ($PrepareTables -and !(Test-Path -LiteralPath "$Bin\tsuta-components.exe" -PathType Leaf)) {
+    throw 'Place the protected components installer with the release binaries.'
+}
 $engines = @('Trellis')
 if ($ReferenceBin) {
     $reference = (Resolve-Path -LiteralPath (Join-Path $ReferenceBin 'examples\measure_speed.exe')).Path
@@ -70,7 +98,7 @@ $parent = Split-Path -Parent $OutFile
 $folder = Join-Path $parent ('tsuta-speed-' + [guid]::NewGuid().ToString('N'))
 $samples = [Collections.Generic.List[object]]::new()
 $report = [ordered]@{
-    schema = 1
+    schema = 2
     utc = [DateTime]::UtcNow.ToString('o')
     os = [Environment]::OSVersion.Version.ToString()
     processors = [Environment]::ProcessorCount
@@ -83,6 +111,13 @@ $report = [ordered]@{
     input = @{ indexEntries=$Entries; listEntries=$Items; files=$Files; bytesPerFile=$BytesPerFile; thumbnails=48 }
     samples = $samples
     complete = $false
+}
+$elapsed = [Diagnostics.Stopwatch]::StartNew()
+# Leave time for shell handover and JSON cleanup inside a 40-minute hosted job.
+$budget = if ($Shell -eq 'Windows') { 1680 } else { 480 }
+function Get-Remaining([int]$Maximum) {
+    if (!$Desktop -or !$hosted) { return $Maximum }
+    return [int][Math]::Max(0L, [Math]::Min([long]$Maximum, $budget * 1000L - $elapsed.ElapsedMilliseconds))
 }
 
 function Add-Sample([string]$Case, [string]$Side, [int]$Run, $Data) {
@@ -98,7 +133,7 @@ function Get-Summary {
             $data = $valid[0].data
             $row.perKeyMs = @{ n=$data['keys'].Count; median=$data.medianMs; p95=$data.p95Ms }
         }
-        $metrics = 'ms','firstMs','completeMs','visibleMs','nameMs','openMs','queryMs','contentMs','privateBytes','listedBytes','peakBytes',
+        $metrics = 'ms','firstMs','completeMs','visibleMs','nameMs','openMs','queryMs','completeQueryMs','engineMs','contentMs','privateBytes','listedBytes','peakBytes',
                    'readyBytes','readyResidentBytes','indexFileBytes','peakResidentBytes','buildMs','probeCpuMs',
                    'reads','writes','otherIo','readBytes','writtenBytes','zipBytes'
         foreach ($key in $metrics) {
@@ -116,6 +151,24 @@ function Get-Summary {
 
 function Invoke-Measure([string]$Name, [string[]]$Arguments, [string]$Side, [string]$Root = $folder) {
     $program = if ($Side -eq 'Reference') { $reference } else { $probe }
+    if ($Desktop) {
+        if ($Shell -eq 'Tsuta' -and $Name -like 'explorer-*') { throw 'Explorer cannot run under Tsuta.' }
+        $file = Join-Path $folder ([guid]::NewGuid().ToString('N') + '.sample')
+        $limit = switch ($Name) {
+            'finder' { 270000 }
+            'index' { 310000 }
+            'prepare' { 90000 }
+            'below' { 12000 }
+            default { 30000 }
+        }
+        $limit = Get-Remaining $limit
+        if ($limit -eq 0) { return @{unavailable='hosted time budget exhausted'} }
+        $argsForProbe = @('--report',$file,$Name,$Root) + $Arguments
+        $code = [FrameProbe]::Run($program, $argsForProbe, $null, $limit)
+        if ($code -eq -1) { return @{unavailable='probe timeout'; lowerBoundMs=$limit} }
+        if ($code) { return @{unavailable='probe failed'; exitCode=$code} }
+        return Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable
+    }
     $raw = & $program $Name $Root @Arguments
     if ($LASTEXITCODE -ne 0) { throw "measure_speed $Name failed ($LASTEXITCODE)" }
     $raw | ConvertFrom-Json -AsHashtable
@@ -153,6 +206,7 @@ function Test-Result([string]$Name, [string]$Path) {
 
 function Measure-Files {
     $meta = Invoke-Measure prepare @($Items, $Files, $BytesPerFile)
+    if ($meta.unavailable) { Add-Sample 'prepare' 'Trellis' 1 $meta; return }
     $report.version = $meta.version
     $archive = Join-Path $folder 'fixture.zip'
     $order = $null
@@ -168,6 +222,7 @@ function Measure-Files {
                     $data = Invoke-Measure $name @() $side
                     $expected = if ($name -eq 'list') { $Items } else { 48 }
                     Add-Sample $name $side $i $data
+                    if ($data.unavailable) { continue }
                     if ($data.count -ne $expected) { throw "$name count mismatch" }
                     if ($name -eq 'list') {
                         if ($order -and $order -ne $data.order) { throw 'list order changed' }
@@ -189,7 +244,8 @@ function Measure-Files {
                     }
                 }
                 Add-Sample $name $side $i $data
-                if ($data.unavailable -and $side -ne 'Explorer') { throw "$name failed verification" }
+                if ($data.unavailable -and $side -ne 'Explorer' -and
+                    $data.unavailable -notin 'probe timeout','hosted time budget exhausted') { throw "$name failed verification" }
             }
         }
     }
@@ -201,6 +257,7 @@ function Measure-Index {
         $indexRoot = Join-Path $folder $side
         [void][IO.Directory]::CreateDirectory($indexRoot)
         $data = Invoke-Measure index @($Entries, $Runs) $side $indexRoot
+        if ($data.unavailable) { Add-Sample 'synthetic keys' $side 1 $data; continue }
         if ($side -eq 'Trellis') { $report.version = $data.version }
         $ordered = @($data['keys'] | ForEach-Object { $_.ms } | Sort-Object)
         $data.p95Ms = $ordered[[Math]::Ceiling($ordered.Count * 0.95) - 1]
@@ -223,7 +280,7 @@ function Initialize-Probe {
     if ('FrameProbe' -as [type]) { return }
     Add-Type -AssemblyName System.Drawing.Common
     Add-Type -AssemblyName UIAutomationClient
-    $refs = @('System.Drawing.Common','System.Drawing.Primitives','System.Collections','System.Diagnostics.Process',
+    $refs = @('System.Drawing.Common','System.Drawing.Primitives','System.Collections','System.Diagnostics.Process','System.Runtime.InteropServices',
               'System.Threading.Thread','System.ComponentModel.Primitives','System.ComponentModel.TypeConverter')
     $refs += @(Get-ChildItem -LiteralPath $PSHOME -Filter 'System.Private.Windows.*.dll' | ForEach-Object BaseName)
     Add-Type -ReferencedAssemblies $refs -TypeDefinition @'
@@ -236,6 +293,89 @@ using System.Text;
 using System.Threading;
 
 public static class FrameProbe {
+    [StructLayout(LayoutKind.Sequential)]
+    struct Startup {
+        public int size;
+        public IntPtr reserved, desktop, title;
+        public int x, y, width, height, cols, rows, fill, flags;
+        public short show, count;
+        public IntPtr reserved2, input, output, error;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Child { public IntPtr process, thread; public int pid, tid; }
+    [DllImport("kernel32", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern bool CreateProcessW(string program, StringBuilder line, IntPtr pa, IntPtr ta, bool inherit,
+        uint flags, IntPtr env, string cwd, ref Startup startup, out Child child);
+    [DllImport("kernel32")] static extern uint WaitForSingleObject(IntPtr process, uint ms);
+    [DllImport("kernel32")] static extern bool GetExitCodeProcess(IntPtr process, out int code);
+    [DllImport("kernel32")] static extern bool TerminateProcess(IntPtr process, int code);
+    [DllImport("kernel32")] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32", CharSet=CharSet.Unicode)]
+    public static extern bool WaitNamedPipeW(string name, uint timeout);
+    [DllImport("user32")] static extern IntPtr GetShellWindow();
+    public static bool TsutaShell() {
+        var shell = GetShellWindow();
+        if (shell == IntPtr.Zero) return false;
+        using var owner = Process.GetProcessById(Owner(shell));
+        return owner.ProcessName.Equals("tsuta-win",StringComparison.OrdinalIgnoreCase);
+    }
+    // Literal paths and generated arguments, not a command interpreted by a shell.
+    static void Append(StringBuilder line, string arg) {
+        if (arg.Contains('"')) throw new ArgumentException("Unexpected quote");
+        if (line.Length > 0) line.Append(' ');
+        line.Append('"').Append(arg);
+        for (int i=arg.Length-1; i>=0 && arg[i]=='\\'; --i) line.Append('\\');
+        line.Append('"');
+    }
+    // In particular do not let Explorer or its descendants keep a workflow pipe open.
+    // Terminate on timeout only for the disposable probe, never a window the user owns.
+    public static int Run(string program, string[] args, string local, int wait) {
+        var line = new StringBuilder();
+        Append(line,program);
+        foreach (string arg in args) Append(line,arg);
+        var startup = new Startup { size=Marshal.SizeOf<Startup>() };
+        IntPtr env = IntPtr.Zero;
+        Child child;
+        try {
+            if (!String.IsNullOrEmpty(local)) {
+                var values = Environment.GetEnvironmentVariables();
+                values["LOCALAPPDATA"] = local;
+                var entries = new List<string>();
+                foreach (string key in values.Keys) entries.Add(key+"="+values[key]);
+                entries.Sort(StringComparer.OrdinalIgnoreCase);
+                env = Marshal.StringToHGlobalUni(String.Join("\0",entries)+"\0");
+            }
+            if (!CreateProcessW(program,line,IntPtr.Zero,IntPtr.Zero,false,0x08000400,env,null,ref startup,out child))
+                throw new ExternalException("CreateProcess",Marshal.GetHRForLastWin32Error());
+        } finally { if (env!=IntPtr.Zero) Marshal.FreeHGlobal(env); }
+        CloseHandle(child.thread);
+        try {
+            if (wait == 0) return 0;
+            var status = WaitForSingleObject(child.process,(uint)wait);
+            if (status == 258) {
+                if (args.Length>0 && args[0]=="--report") {
+                    TerminateProcess(child.process,1);
+                    WaitForSingleObject(child.process,3000);
+                }
+                return -1;
+            }
+            return status==0 && GetExitCodeProcess(child.process,out int code) ? code : -2;
+        } finally { CloseHandle(child.process); }
+    }
+    // DShellFolderViewEvents::FileListEnumDone, only for the new search results view.
+    // A missing event says nothing about completion. Never infer it from a still frame.
+    public sealed class Enumeration : IDisposable {
+        static readonly Guid events = new Guid("62112AA2-EBE4-11CF-A5FB-0020AFE7292D");
+        readonly object view;
+        readonly Action finished;
+        public double DoneMs;
+        public Enumeration(object document, Stopwatch clock) {
+            view = document;
+            finished = () => { if (DoneMs == 0) DoneMs = clock.Elapsed.TotalMilliseconds; };
+            ComEventsHelper.Combine(view,events,201,finished);
+        }
+        public void Dispose() { ComEventsHelper.Remove(view,events,201,finished); }
+    }
     delegate bool Visit(IntPtr window, IntPtr arg);
     [DllImport("user32")] static extern bool EnumWindows(Visit visit, IntPtr arg);
     [DllImport("user32")] public static extern bool IsWindowVisible(IntPtr window);
@@ -380,30 +520,32 @@ function Wait-Name([IntPtr]$Handle, [string]$Name, [int]$Timeout) {
 }
 
 function Measure-Window([string]$Program,[string[]]$Arguments,[string[]]$Owners,[string]$Class,[string]$Expected,[string]$DataFolder) {
+    if ((Get-Remaining 1) -eq 0) { return @{ unavailable='hosted time budget exhausted' } }
+    if ($Shell -eq 'Tsuta' -and ($Owners -contains 'explorer' -or ![FrameProbe]::TsutaShell())) {
+        return @{ unavailable='Tsuta is not the active shell' }
+    }
     if ($Program -and !(Test-Path -LiteralPath $Program -PathType Leaf)) { return @{ unavailable='not installed' } }
     $before = [FrameProbe]::Visible()
     $handle = [IntPtr]::Zero
-    $launch = $owner = $null
+    $owner = $null
     $result = [ordered]@{}
     try {
         if ($Program) {
-            $start = [Diagnostics.ProcessStartInfo]::new($Program)
-            $start.UseShellExecute = $false
-            if ($DataFolder) { $start.Environment['LOCALAPPDATA'] = [IO.Directory]::CreateDirectory($DataFolder).FullName }
-            foreach ($arg in $Arguments) { $start.ArgumentList.Add($arg) }
+            if ($DataFolder) { $DataFolder = [IO.Directory]::CreateDirectory($DataFolder).FullName }
             $watch = [Diagnostics.Stopwatch]::StartNew()
-            $launch = [Diagnostics.Process]::Start($start)
+            [void][FrameProbe]::Run($Program,$Arguments,$DataFolder,0)
         } else {
             $watch = [Diagnostics.Stopwatch]::StartNew()
             [FrameProbe]::Chord(0x45)
         }
         $handle = [FrameProbe]::Wait($before,$Owners,$Class,8000)
-        if ($handle -eq [IntPtr]::Zero) { return @{ unavailable='no new visible window' } }
+        if ($handle -eq [IntPtr]::Zero) { return @{ unavailable='no new visible window'; lowerBoundMs=$watch.Elapsed.TotalMilliseconds } }
         $result.visibleMs = $watch.Elapsed.TotalMilliseconds
         $owner = [Diagnostics.Process]::GetProcessById([FrameProbe]::Owner($handle))
         if ($Expected -or !$Program) {
             if (!(Wait-Name $handle $Expected 15000)) {
                 $result.unavailable = 'no visible named item'
+                $result.lowerBoundMs = $watch.Elapsed.TotalMilliseconds
                 return $result
             }
             $result.nameMs = $watch.Elapsed.TotalMilliseconds
@@ -421,7 +563,6 @@ function Measure-Window([string]$Program,[string[]]$Arguments,[string[]]$Owners,
     } finally {
         if ($handle -ne [IntPtr]::Zero) { [FrameProbe]::Close($handle) }
         if ($owner) { $owner.Dispose() }
-        if ($launch) { $launch.Dispose() }
     }
 }
 
@@ -492,13 +633,14 @@ function Measure-Idle {
 
 function Measure-SearchWindow([string]$Word) {
     # Tsuta Win publishes the visible search rows after painting, with a path after the name.
+    if ($Shell -ne 'Tsuta' -or ![FrameProbe]::TsutaShell()) { return @{unavailable='Tsuta is not the active shell'} }
     $before = [FrameProbe]::Visible()
     $handle = [IntPtr]::Zero
     $clock = [Diagnostics.Stopwatch]::StartNew()
     try {
         [FrameProbe]::Chord(0x53)
         $handle = [FrameProbe]::Wait($before,@('tsuta-win'),'TsutaWin',8000)
-        if ($handle -eq [IntPtr]::Zero) { return @{ unavailable='no new search window' } }
+        if ($handle -eq [IntPtr]::Zero) { return @{ unavailable='no new search window'; lowerBoundMs=$clock.Elapsed.TotalMilliseconds } }
         $type = [System.Windows.Automation.AutomationElement]::ControlTypeProperty
         $scope = [System.Windows.Automation.TreeScope]::Descendants
         $field = [System.Windows.Automation.PropertyCondition]::new($type,[System.Windows.Automation.ControlType]::Edit)
@@ -513,7 +655,7 @@ function Measure-SearchWindow([string]$Word) {
             } catch [System.Windows.Automation.ElementNotAvailableException] { }
             Start-Sleep -Milliseconds 1
         } while ($clock.ElapsedMilliseconds -lt 15000)
-        if (!$edit) { return @{ unavailable='no search field' } }
+        if (!$edit) { return @{ unavailable='no search field'; lowerBoundMs=$clock.Elapsed.TotalMilliseconds } }
         $opened = $clock.Elapsed.TotalMilliseconds
         # nameMs, like Explorer's, includes opening the window. Also retain query time alone.
         if (![FrameProbe]::Type($handle,$Word)) { return @{ unavailable='search field unavailable' } }
@@ -526,8 +668,9 @@ function Measure-SearchWindow([string]$Word) {
                 }
             }
             Start-Sleep -Milliseconds 1
-        } while ($clock.ElapsedMilliseconds -lt 15000)
-        return @{ unavailable='no visible search result'; openMs=$opened }
+        } while ($clock.Elapsed.TotalMilliseconds - $opened -lt 15000)
+        $end = $clock.Elapsed.TotalMilliseconds
+        return @{ unavailable='no visible search result'; openMs=$opened; lowerBoundMs=$end; queryLowerBoundMs=$end-$opened }
     } catch {
         return @{ unavailable='search observation failed'; hresult=$_.Exception.HResult }
     } finally {
@@ -535,57 +678,278 @@ function Measure-SearchWindow([string]$Word) {
     }
 }
 
-function Measure-Search([string]$Word) {
-    # Only the generated marker can satisfy a sample. Windows Server may not include this service.
-    $connection = $null
-    if ($Shell -eq 'Windows') {
-        try {
-            $connection = New-Object -ComObject ADODB.Connection
-            $connection.Open("Provider=Search.CollatorDSO;Extended Properties='Application=Windows';")
-            $connection.CommandTimeout = 10
-        } catch { $connection = $null }
-    }
-    $explorer = "$env:SystemRoot\explorer.exe"
-    $uri = "search-ms:query=System.FileName%3A%3D$Word&crumb=location:%3A%3A%7B20D04FE0-3AEA-1069-A2D8-08002B30309D%7D"
-    for ($i=1; $i -le $Runs; $i++) {
-        $sides = if ($Shell -eq 'Windows') { @('Windows Search','Explorer') } else { @('Tsuta','Tsuta window') }
-        if ($i % 2 -eq 0) { [array]::Reverse($sides) }
-        foreach ($side in $sides) {
-            $data = switch ($side) {
-                'Windows Search' {
-                    if (!$connection) { @{ unavailable='provider absent' }; break }
-                    try {
-                        $query = "SELECT TOP 1 System.FileName FROM SYSTEMINDEX WHERE System.FileName='$Word'"
-                        $clock = [Diagnostics.Stopwatch]::StartNew()
-                        $rows = $connection.Execute($query)
-                        $found = !$rows.EOF -and $rows.Fields.Item(0).Value -eq $Word
-                        $time = $clock.Elapsed.TotalMilliseconds
-                        $rows.Close()
-                        if ($found) { @{ ms=$time } } else { @{ unavailable='marker not indexed' } }
-                    } catch { @{ unavailable='query failed'; hresult=$_.Exception.HResult } }
-                }
-                'Explorer' {
-                    Measure-Window $explorer @($uri) @('explorer') 'CabinetWClass' $Word
-                }
-                'Tsuta' { Invoke-Measure 'below' @($Word) }
-                'Tsuta window' { Measure-SearchWindow $Word }
-            }
-            Add-Sample 'find marker' $side $i $data
+function Start-SearchService {
+    if (!$PrepareSearch -or !$hosted -or $Shell -ne 'Windows') { throw 'Unprepared runner.' }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        $service = Get-Service WSearch -ErrorAction SilentlyContinue
+        if (!$service) { return @{unavailable='WSearch service is not installed'} }
+        Set-Service -Name WSearch -StartupType Automatic
+        if ($service.Status -ne 'Running') {
+            [void][FrameProbe]::Run("$env:SystemRoot\System32\sc.exe",@('start','WSearch'),$null,15000)
+            $service.WaitForStatus('Running',[timespan]::FromSeconds(30))
         }
+        return @{ running=$true; elapsedMs=$clock.Elapsed.TotalMilliseconds }
+    } catch { return @{unavailable='Windows Search service unavailable'; hresult=$_.Exception.HResult} }
+}
+
+function Open-Catalog {
+    try {
+        if ($Shell -ne 'Windows') { return $null }
+        $db = New-Object -ComObject ADODB.Connection
+        $db.ConnectionTimeout = 5
+        $db.CommandTimeout = 5
+        $db.Open("Provider=Search.CollatorDSO.1;Extended Properties='Application=Windows';")
+        return ,$db
+    } catch { return $null }
+}
+
+function Find-InCatalog($Connection, [string]$Word) {
+    if (!$Connection) { return @{unavailable='provider absent'} }
+    $rows = $null
+    try {
+        # Marker is always generated by this script or validated by -Marker.
+        $query = "SELECT TOP 1 System.FileName FROM SYSTEMINDEX WHERE System.FileName='$Word'"
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $rows = $Connection.Execute($query)
+        $found = !$rows.EOF -and $rows.Fields.Item(0).Value -ceq $Word
+        $time = $clock.Elapsed.TotalMilliseconds
+        if ($found) { return @{ms=$time; found=$true} }
+        return @{unavailable='marker not indexed'; found=$false}
+    } catch { return @{unavailable='catalog query failed'; hresult=$_.Exception.HResult} }
+    finally { if ($rows) { $rows.Close() } }
+}
+
+function Wait-Catalog([string]$Word,[bool]$Present,[int]$Timeout) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $limit = Get-Remaining $Timeout
+    $connection = $null
+    try {
+        while ($clock.ElapsedMilliseconds -lt $limit) {
+            if (!$connection) { $connection = Open-Catalog }
+            $result = Find-InCatalog $connection $Word
+            if ($result.Contains('found') -and $result.found -eq $Present) {
+                return @{present=$Present; elapsedMs=$clock.Elapsed.TotalMilliseconds}
+            }
+            if ($connection -and !$result.Contains('found')) {
+                $connection.Close()
+                $connection = $null
+            }
+            Start-Sleep -Milliseconds 500
+        }
+        return @{unavailable='catalog readiness timeout'; lowerBoundMs=$clock.Elapsed.TotalMilliseconds; last=$result.unavailable; hresult=$result.hresult}
+    } finally { if ($connection) { $connection.Close() } }
+}
+
+function Measure-ExplorerSearch([string]$Place,[string]$Word,[int]$Timeout) {
+    if ($Shell -ne 'Windows') { throw 'Explorer cannot run under Tsuta.' }
+    $limit = Get-Remaining $Timeout
+    if (!$limit) { return @{unavailable='hosted time budget exhausted'} }
+    $before = [FrameProbe]::Visible()
+    $handle = [IntPtr]::Zero
+    $events = $null
+    $result = [ordered]@{}
+    try {
+        # Navigate the actual folder window, not a second explorer.exe invocation
+        # that might hand the URI to a tab in an entirely different window.
+        $uri = 'search-ms:query=' + [uri]::EscapeDataString($Word) + '&crumb=location:' + [uri]::EscapeDataString($Place)
+        $shellWindows = New-Object -ComObject Shell.Application
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        [void][FrameProbe]::Run("$env:SystemRoot\explorer.exe",@($Place),$null,0)
+        $handle = [FrameProbe]::Wait($before,@('explorer'),'CabinetWClass',8000)
+        if ($handle -eq [IntPtr]::Zero) {
+            return @{unavailable='no folder window'; lowerBoundMs=$clock.Elapsed.TotalMilliseconds}
+        }
+        $browser = $null
+        do {
+            foreach ($candidate in $shellWindows.Windows()) {
+                if ($candidate.HWND -eq $handle.ToInt64()) { $browser = $candidate; break }
+            }
+            if ($browser -and $browser.Document) { break }
+            Start-Sleep -Milliseconds 20
+        } while ($clock.ElapsedMilliseconds -lt 15000)
+        if (!$browser -or !$browser.Document) { return @{unavailable='folder navigation unavailable'} }
+        $result.openMs = $clock.Elapsed.TotalMilliseconds
+        $browser.Navigate2($uri)
+        $subscribed = $false
+        do {
+            if (!$subscribed) {
+                try {
+                    $document = $browser.Document
+                    if ($document.Folder.Self.Path -like 'search-ms:*' -or $browser.LocationURL -like 'search-ms:*') {
+                        $subscribed = $true
+                        $events = [FrameProbe+Enumeration]::new($document,$clock)
+                    }
+                } catch {
+                    # A view may be unavailable during navigation. Retry until the new view exists.
+                    if ($subscribed) { $result.eventHresult = $_.Exception.HResult }
+                }
+            }
+            if (!$result.nameMs) {
+                if (Wait-Name $handle $Word 1) {
+                    $result.nameMs = $clock.Elapsed.TotalMilliseconds
+                    $result.queryMs = $result.nameMs - $result.openMs
+                }
+            }
+            if ($events -and $events.DoneMs -gt 0) {
+                $result.completeMs = $events.DoneMs
+                $result.completeQueryMs = $events.DoneMs - $result.openMs
+                $result.completion = 'FileListEnumDone'
+            }
+            if ($result.nameMs -and (!$events -or $result.completeMs)) { break }
+            if ($result.completeMs -and $clock.Elapsed.TotalMilliseconds - $result.completeMs -gt 2000) { break }
+            if (![FrameProbe]::IsWindowVisible($handle)) { $result.unavailable='window closed'; return $result }
+            if ($clock.Elapsed.TotalMilliseconds - $result.openMs -gt 1000) { Start-Sleep -Milliseconds 60 }
+        } while ($clock.Elapsed.TotalMilliseconds - $result.openMs -lt $limit -and (Get-Remaining 1))
+        if (!$result.nameMs) {
+            if ($result.completeMs) { $result.unavailable = 'completed without a visible match' }
+            else {
+                $result.unavailable = 'visible match timeout'
+                $result.lowerBoundMs = $clock.Elapsed.TotalMilliseconds
+                $result.queryLowerBoundMs = $result.lowerBoundMs - $result.openMs
+            }
+        }
+        if (!$result.completeMs) { $result.completion = 'not observed' }
+        return $result
+    } catch {
+        $result.unavailable = 'Explorer search observation failed'
+        $result.hresult = $_.Exception.HResult
+        $result.line = $_.InvocationInfo.ScriptLineNumber
+        return $result
+    } finally {
+        if ($events) { try { $events.Dispose() } catch {} }
+        if ($handle -ne [IntPtr]::Zero) { [FrameProbe]::Close($handle) }
     }
-    if ($connection) { $connection.Close() }
+}
+
+function Measure-VolumeIndex([string]$Word) {
+    if (!$PrepareTables -or !$hosted -or $Shell -ne 'Windows') { throw 'Unprepared runner.' }
+    $limit = Get-Remaining 90000
+    if (!$limit) { return @{unavailable='hosted time budget exhausted'} }
+    $sid = $identity.User.Value
+    $options = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/OWNER=$sid",'/PARTS=6')
+    $code = [FrameProbe]::Run("$Bin\tsuta-components.exe",$options,$null,$limit)
+    if ($code) { return @{unavailable='components installer did not finish successfully'; exitCode=$code} }
+    # /PARTS=6 contains no per-user file handlers. No second installer run is needed.
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $pipe = "\\.\pipe\Tsuta.Win.FileTables.1.$sid"
+    while (![FrameProbe]::WaitNamedPipeW($pipe,500)) {
+        if ($clock.ElapsedMilliseconds -ge 20000 -or !(Get-Remaining 1)) {
+            return @{unavailable='file table reader timeout'; lowerBoundMs=$clock.Elapsed.TotalMilliseconds}
+        }
+        Start-Sleep -Milliseconds 150
+    }
+    $result = Invoke-Measure finder @($Word,$Runs)
+    if ($result.queries) {
+        for ($i=0; $i -lt $result.queries.Count; $i++) {
+            $label = if ($i) { 'name on all drives, repeat' } else { 'name on all drives, first after build' }
+            Add-Sample $label 'Tsuta Finder' $i $result.queries[$i]
+        }
+        [void]$result.Remove('queries')
+    }
+    return $result
+}
+
+function Wait-VolumeIndex([string]$Word) {
+    $limit = if ($hosted) { Get-Remaining 240000 } else { 12000 }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ($clock.ElapsedMilliseconds -lt $limit) {
+        $answer = Invoke-Measure below @($Word)
+        if (!$answer.unavailable) { return @{observedAfterMs=$clock.Elapsed.TotalMilliseconds; folders=$answer.folders} }
+        Start-Sleep -Milliseconds 1000
+    }
+    return @{unavailable='live C: index readiness timeout'; lowerBoundMs=$clock.Elapsed.TotalMilliseconds}
+}
+
+function Measure-Search([string]$Word,[string]$Root,[bool]$Indexed) {
+    if ($Shell -eq 'Tsuta') {
+        if (!$report.liveIndex.unavailable) {
+            for ($i=1; $i -le $Runs; $i++) {
+                if (!(Get-Remaining 1)) { break }
+                $phase = if ($i -eq 1) { 'first window' } else { 'repeat' }
+                Add-Sample "name on all drives, $phase" 'Tsuta Win+S' $i (Measure-SearchWindow $Word)
+                Add-Sample 'name on C:, ready index' 'Tsuta Trellis pipe' $i (Invoke-Measure below @($Word))
+            }
+        } else { Add-Sample 'name on all drives' 'Tsuta Win+S' 0 $report.liveIndex }
+        return
+    }
+    $indexedRoot = Join-Path $Root 'indexed'
+    if ($Indexed) {
+        $connection = Open-Catalog
+        try {
+            for ($i=1; $i -le $Runs; $i++) {
+                if (!(Get-Remaining 1)) { break }
+                $phase = if ($i -eq 1) { 'first window' } else { 'repeat' }
+                Add-Sample 'name in ready catalog' 'Windows Search' $i (Find-InCatalog $connection $Word)
+                Add-Sample "name in indexed folder, $phase" 'Explorer' $i (Measure-ExplorerSearch $indexedRoot $Word 15000)
+            }
+        } finally { if ($connection) { $connection.Close() } }
+    } else {
+        Add-Sample 'name in ready catalog' 'Windows Search' 0 $report.catalog
+        Add-Sample 'name in indexed folder' 'Explorer' 0 @{unavailable='catalog did not confirm the marker'}
+    }
+    if (!$PrepareSearch) { return }
+    # Only one copy may exist. Move the generated marker to the same place
+    # used by the subsequent cold build and the live Tsuta window.
+    $from = Join-Path $indexedRoot "items\$Word"
+    $to = Join-Path $Root "drive\items\$Word"
+    if ($Root -cne ('C:\TsutaSpeed-' + $Word.Substring('TsutaSample'.Length))) { throw 'Unexpected fixture path.' }
+    [IO.File]::Move($from,$to)
+    $report.outsideCatalog = Wait-Catalog $Word $false 30000
+    if ($report.scope.targetExcluded -and !$report.outsideCatalog.unavailable) {
+        for ($i=1; $i -le [Math]::Min(3,$Runs); $i++) {
+            if (!(Get-Remaining 1)) { break }
+            $phase = if ($i -eq 1) { 'first window' } else { 'repeat' }
+            Add-Sample "name on C: outside the index, $phase" 'Explorer' $i (Measure-ExplorerSearch 'C:\' $Word 180000)
+        }
+    } else {
+        Add-Sample 'name on C: outside the index' 'Explorer' 0 @{unavailable='exclusion not confirmed'}
+    }
+    if ($PrepareTables) {
+        Add-Sample 'initial file table build' 'Tsuta Finder' 1 (Measure-VolumeIndex $Word)
+    }
 }
 
 function Measure-Desktop {
     # Name without a suffix, so the two folder windows show exactly the same name.
     if (!$Marker) { $Marker = 'TsutaSample' + [Guid]::NewGuid().ToString('N').Substring(0,12) }
     $report.marker = $Marker
-    $place = Join-Path $folder 'folder'
-    [void][IO.Directory]::CreateDirectory($place)
-    [IO.File]::WriteAllText((Join-Path $place $marker), 'sample')
-    Measure-Idle
+    $prepared = 'C:\TsutaSpeed-' + $Marker.Substring('TsutaSample'.Length)
+    $root = Join-Path $folder 'search'
+    $sameMarker = $hosted -and $Shell -eq 'Tsuta' -and (Test-Path -LiteralPath "$prepared\drive\items\$Marker" -PathType Leaf)
+    if ($Shell -eq 'Tsuta') { $report.reusedDriveMarker = $sameMarker }
+    if ($hosted -and $Shell -eq 'Tsuta' -and !$sameMarker -and (Test-Path -LiteralPath $prepared)) {
+        Add-Sample 'name on all drives' 'Tsuta Win+S' 0 @{unavailable='prepared marker missing'}
+        return
+    }
+    if ($PrepareSearch) {
+        $report.service = Start-SearchService
+        $root = (New-Item -ItemType Directory -Path $prepared).FullName
+        [void][IO.Directory]::CreateDirectory("$root\drive\items")
+    }
+    if ($sameMarker) {
+        $place = Join-Path $prepared 'drive\items'
+    } else {
+        $place = [IO.Directory]::CreateDirectory("$root\indexed\items").FullName
+        if ($PrepareSearch -and $report.service.running) {
+            $wait = [Diagnostics.Stopwatch]::StartNew()
+            do {
+                $report.scope = Invoke-Measure '--prepare-search' @($marker) 'Trellis' $root
+                if ($report.scope.folderIncluded -and $report.scope.targetExcluded) { break }
+                Start-Sleep -Milliseconds 750
+            } while ($wait.ElapsedMilliseconds -lt 30000 -and (Get-Remaining 1))
+        }
+        $file = [IO.File]::Open((Join-Path $place $marker),'CreateNew','Write')
+        try { $file.Write([Text.Encoding]::ASCII.GetBytes('sample')) } finally { $file.Dispose() }
+    }
+    if ($Shell -eq 'Windows') {
+        $timeout = if ($PrepareSearch -and $report.service.running) { 120000 } else { 10000 }
+        $report.catalog = Wait-Catalog $marker $true $timeout
+    } else { $report.liveIndex = Wait-VolumeIndex $marker }
+    if ((Get-Remaining 10000) -ge 10000) { Measure-Idle }
     for ($i=1; $i -le $Runs; $i++) {
         # Start Explorer only under its own shell. It can otherwise re-create the Windows desktop.
+        if (!(Get-Remaining 1)) { break }
         $sides = if ($Shell -eq 'Windows') { @('Explorer','Trellis') } else { ,@('Trellis') }
         if ($i % 2 -eq 0) { [array]::Reverse($sides) }
         foreach ($side in $sides) {
@@ -603,8 +967,8 @@ function Measure-Desktop {
         }
         Add-Sample 'Win+E' $Shell $i $value
     }
-    Measure-Search $marker
-    if ($Shell -eq 'Windows') { Measure-Tools }
+    if ($Shell -eq 'Windows' -and (Get-Remaining 1)) { Measure-Tools }
+    Measure-Search $marker $root ($report.catalog.present -eq $true)
 }
 
 # Reserve a new report. Even a failed validation leaves its preceding raw samples.
@@ -615,6 +979,10 @@ try {
         Initialize-Probe
         $interactive = [FrameProbe]::Interactive()
         if (!$interactive) { Add-Sample 'desktop' $Shell 0 @{ unavailable='no interactive desktop' } }
+        elseif ($Shell -eq 'Tsuta' -and ![FrameProbe]::TsutaShell()) {
+            $interactive = $false
+            Add-Sample 'desktop' $Shell 0 @{unavailable='Tsuta is not the active shell'}
+        }
     }
     if ($Suite -in 'All','Files') { Measure-Files }
     if ($Suite -in 'All','Index') { Measure-Index }
@@ -623,6 +991,7 @@ try {
     $report.complete = $true
 } finally {
     try {
+        $report.elapsedMs = $elapsed.Elapsed.TotalMilliseconds
         $bytes = [Text.Encoding]::UTF8.GetBytes(($report | ConvertTo-Json -Depth 12))
         $stream.Write($bytes)
     } finally { $stream.Dispose() }
