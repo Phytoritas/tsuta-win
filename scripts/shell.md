@@ -17,7 +17,7 @@ The native desktop view is an in-process [IShellView](https://learn.microsoft.co
 
 ## Windows Settings
 
-The first switch in **Instead of Windows** warns about Settings, some Store apps and virtual desktops before replacement. For the complete Windows Settings app choose **Switch to Explorer and open Settings**. The request runs outside the shell that is about to exit. It waits for Explorer to own both the desktop and the tray, brings up the ordinary Tsuta bar and opens the requested page. **Return to the Tsuta Win desktop** switches back. Closing the return window keeps Explorer for this session. Neither action changes the chosen sign-in shell. Links opened directly by other software remain Windows' responsibility.
+The first switch in **In place of Windows** warns about Settings, some Store apps and virtual desktops before replacement. For the complete Windows Settings app choose **Switch to Explorer and open Settings**. The request runs outside the shell that is about to exit. It waits for Explorer to own both the desktop and the tray, brings up the ordinary Tsuta bar and opens the requested page. **Return to the Tsuta Win desktop** switches back. Closing the return window keeps Explorer for this session. Neither action changes the chosen sign-in shell. Links opened directly by other software remain Windows' responsibility.
 
 Classic controls cover specific tasks without a desktop switch. For example, the sound page offers Sound, the mouse page offers Mouse Properties, and the power page offers Power Options. Tsuta names the applet rather than implying it offers the full Settings page. A fixed list selects the control. User-supplied page names are never control.exe arguments.
 
