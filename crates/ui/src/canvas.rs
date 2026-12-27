@@ -1177,6 +1177,11 @@ impl Canvas {
 
     /// A folder or the start mark in a square. Its place is moved to whole pixels, where it is sharpest.
     pub fn emblem(&mut self, emblem: Emblem, area: Rect, opacity: f32) {
+        if let Emblem::SignedFolder(tone, sign) = emblem {
+            self.emblem(Emblem::Folder(tone), area, opacity);
+            self.folder_sign(sign, area, opacity, area.w * self.scale);
+            return;
+        }
         let side = (area.w * self.scale).round() as u32;
         if side == 0 || opacity <= 0.0 {
             return;
@@ -1196,6 +1201,32 @@ impl Canvas {
         stamp.used = self.frame;
         let exact = D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
         unsafe { self.context.DrawBitmap(&stamp.bitmap, Some(&place), opacity.min(1.0), exact, None, None) };
+    }
+
+    pub(crate) fn folder_sign(&mut self, sign: Icon, area: Rect, opacity: f32, pixels: f32) {
+        let unit = area.w / emblems::SIDE;
+        let length = unit
+            * if pixels < 32. {
+                52.
+            } else if pixels < 64. {
+                44.
+            } else {
+                38.
+            };
+        let middle = Rect::new(area.x, area.y + 68. * unit, area.w, 36. * unit).centered(length, length);
+        self.icon(
+            sign,
+            middle,
+            length
+                * if pixels < 32. {
+                    0.14
+                } else if pixels < 64. {
+                    0.1
+                } else {
+                    0.085
+                },
+            Color::rgb(0xFFFFFF).alpha(0.96 * opacity),
+        );
     }
 
     fn stamp(&mut self, emblem: Emblem, side: u32) -> Result<ID2D1Bitmap1> {
@@ -1902,7 +1933,14 @@ mod tests {
     fn every_layer_of_an_emblem_has_room_for_its_colours() {
         let canvas = Canvas::new(Device::quick().unwrap()).unwrap();
         let places = emblems::Location::ALL.map(|place| Emblem::Location(place, emblems::Tone::Jade));
-        for emblem in emblems::Tone::ALL.map(Emblem::Folder).into_iter().chain([Emblem::Mark, Emblem::MarkDusk]).chain(places) {
+        let badges = emblems::Badge::TOOLS
+            .into_iter()
+            .chain(emblems::Badge::DEVICES)
+            .chain(emblems::Badge::FILES)
+            .map(|badge| Emblem::Badge(badge, badge.tone()));
+        for emblem in
+            emblems::Tone::ALL.map(Emblem::Folder).into_iter().chain([Emblem::Mark, Emblem::MarkDusk]).chain(places).chain(badges)
+        {
             for layer in emblem.layers() {
                 let path = canvas.shape(|sink| trace(layer.path, true, sink)).unwrap();
                 let bounds = unsafe { path.GetBounds(None) }.unwrap();

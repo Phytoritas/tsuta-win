@@ -60,6 +60,16 @@ pub struct Start {
     pub folder: Option<PathBuf>,
 }
 
+impl Start {
+    pub fn of(program: &Program) -> Option<Self> {
+        let mut start = Self::from(Target::of(program)?);
+        if let Some(tool) = program.tool() {
+            start.arguments = tool.name().into();
+        }
+        Some(start)
+    }
+}
+
 impl From<Target> for Start {
     fn from(target: Target) -> Start {
         Start {

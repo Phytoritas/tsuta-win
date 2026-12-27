@@ -21,12 +21,13 @@ pub struct Pin {
 
 impl Pin {
     pub fn of(program: &Program, name: String) -> Option<Pin> {
+        let start = Start::of(program)?;
         Some(Pin {
             name,
-            target: Target::of(program)?,
+            target: start.target,
             window_id: program.app_id.clone().filter(|id| !id.contains('!')),
-            arguments: String::new(),
-            folder: None,
+            arguments: start.arguments,
+            folder: start.folder,
         })
     }
 
@@ -81,6 +82,11 @@ impl Pin {
         let Some(path) = &program.path else {
             return false;
         };
+        if let Some(tool) = program.tool()
+            && (self.window_id.is_some() || !self.arguments.eq_ignore_ascii_case(tool.name()))
+        {
+            return false;
+        }
         if key.eq_ignore_ascii_case("Microsoft.Windows.Explorer") {
             let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
             return path
@@ -166,6 +172,24 @@ mod tests {
     fn pin(name: &str) -> Pin {
         let program = Program::new(Some(format!(r"C:\Tools\{name}.exe").into()), None);
         Pin::of(&program, name.into()).unwrap()
+    }
+
+    #[test]
+    fn sibling_tools_have_their_own_pins_and_launch_arguments() {
+        use tsuta_takeover::Tool;
+        let program = |tool: Tool| {
+            Program::new(
+                Some(r"C:\Tools\tsuta-tools.exe".into()),
+                Some(tool.app_id().into()),
+            )
+        };
+        let pad = program(Tool::Notepad);
+        let tasks = program(Tool::Tasks);
+        let pins = [Pin::of(&pad, "Notepad".into()).unwrap()];
+        assert_eq!(Pin::place(&pins, &pad), Some(0));
+        assert_eq!(Pin::place(&pins, &tasks), None);
+        assert_eq!(pins[0].start().arguments, "notepad");
+        assert_eq!(Start::of(&tasks).unwrap().arguments, "tasks");
     }
 
     #[test]

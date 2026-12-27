@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 use tsuta_takeover::Tool;
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
 use windows::core::{HSTRING, w};
 
@@ -61,11 +62,12 @@ fn launch(start: Start<'_>) -> Result<(), String> {
     if start.original {
         return tsuta_takeover::original(start.tool, start.args).map_err(|e| e.to_string());
     }
+    let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(start.tool.app_id())) };
     // Printing, importing or exporting may finish without a window.
     let startup = frame::prepare(start.args.is_empty());
     unsafe { OleInitialize(None) }.map_err(|e| e.to_string())?;
     let result = open(start.tool, start.args).and_then(|tool| match tool {
-        Some(tool) => frame::run(tool, startup).map_err(|e| e.to_string()),
+        Some(tool) => frame::run(tool, startup, start.tool).map_err(|e| e.to_string()),
         None => Ok(()),
     });
     unsafe {

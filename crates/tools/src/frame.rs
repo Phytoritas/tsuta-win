@@ -23,6 +23,10 @@ pub fn tr<'a>(ko: &'a str, en: &'a str) -> &'a str {
 }
 
 pub trait Tool {
+    #[cfg(test)]
+    fn identity(&self) -> Option<tsuta_takeover::Tool> {
+        None
+    }
     fn title(&self) -> String;
     /// Start background reads while the frame gets ready. Collect replies on Start.
     fn prefetch(&mut self, _cx: &Context) {}

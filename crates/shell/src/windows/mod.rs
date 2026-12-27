@@ -20,7 +20,7 @@ pub use crate::explorer::leave_in_explorer;
 pub use borrowed::trellis_path;
 pub use helper::serve_looks;
 pub use list::{Action, Call, Entry, Group, List, WindowChange};
-pub use looks::{Look, icon_of};
+pub use looks::{Look, file_icon, icon_of};
 pub use pins::{Pin, Pins};
 pub use program::{Program, is_start};
 pub use recent::Recent;

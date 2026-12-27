@@ -23,6 +23,14 @@ pub struct Program {
 }
 
 impl Program {
+    pub(super) fn tool(&self) -> Option<tsuta_takeover::Tool> {
+        let file = self.path.as_ref()?.file_name()?;
+        if !file.eq_ignore_ascii_case("tsuta-tools.exe") {
+            return None;
+        }
+        tsuta_takeover::Tool::from_app_id(self.app_id.as_deref()?)
+    }
+
     pub fn new(path: Option<PathBuf>, app_id: Option<String>) -> Program {
         let place = |path: &PathBuf| path.to_string_lossy().to_lowercase();
         let key = app_id

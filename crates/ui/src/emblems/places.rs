@@ -1,5 +1,17 @@
 //! The shell's places, cut from the same glass and paper as the folders.
-use super::{Layer, Shades, three};
+use super::{Layer, Shades, Tone, three};
+use crate::icons::Icon;
+use windows::Win32::UI::Shell::*;
+use windows::core::GUID;
+
+pub const KNOWN: [(&str, GUID, Tone, Icon); 6] = [
+    ("desktop", FOLDERID_Desktop, Tone::Moss, Icon::Desktop),
+    ("downloads", FOLDERID_Downloads, Tone::Jade, Icon::Download),
+    ("documents", FOLDERID_Documents, Tone::Mist, Icon::TextLines),
+    ("pictures", FOLDERID_Pictures, Tone::Rain, Icon::Photo),
+    ("music", FOLDERID_Music, Tone::Sunset, Icon::Note),
+    ("videos", FOLDERID_Videos, Tone::Plum, Icon::PlayFull),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Location {
@@ -51,15 +63,15 @@ impl Location {
     }
 }
 
-fn glass(path: &'static str, colours: [u32; 3]) -> Layer {
+pub(super) fn glass(path: &'static str, colours: [u32; 3]) -> Layer {
     Layer::new(path, three((0.25, 0.0), (0.60, 1.0), colours))
 }
 
-fn line(path: &'static str, width: f32, colours: [u32; 3]) -> Layer {
+pub(super) fn line(path: &'static str, width: f32, colours: [u32; 3]) -> Layer {
     Layer { line: Some(width), ..glass(path, colours) }
 }
 
-fn fold(clip: &'static str, colours: [u32; 3]) -> Layer {
+pub(super) fn fold(clip: &'static str, colours: [u32; 3]) -> Layer {
     let wave = "M 6 76 C 48 102 67 72 122 76 V 122 H 6 Z";
     Layer { within: Some(clip), opacity: 0.55, ..glass(wave, colours) }
 }
