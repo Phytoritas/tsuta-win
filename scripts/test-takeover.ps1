@@ -71,6 +71,7 @@ function Invoke-Checked([string] $File, [string[]] $Arguments, [switch] $ExpectF
         if (!$job.WaitForExit(120000)) { throw "Timed out running $name" }
         Write-Host "$name returned $($job.ExitCode)"
         if (($job.ExitCode -eq 0) -eq [bool]$ExpectFailure) { throw "$name returned $($job.ExitCode)" }
+        if ($File -eq $uninstall) { Wait-Removal }
     } catch {
         # A nested component setup uses its own Inno-generated name in TEMP.
         if ($log -and (Test-Path -LiteralPath $log)) { Get-Content -LiteralPath $log -Tail 120 | Out-Host }
@@ -155,11 +156,55 @@ function Wait-Reader {
     throw 'The scheduled reader did not enter the Running state and listen on its pipe.'
 }
 
+function Show-RemainingKey([Microsoft.Win32.RegistryKey] $Key) {
+    if (!$Key) { return }
+    try {
+        $children = $Key.GetSubKeyNames()
+        $values = foreach ($name in $Key.GetValueNames()) {
+            $data = $Key.GetValue($name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            if ($data -is [byte[]]) { $data = [Convert]::ToHexString($data) }
+            [ordered]@{ name = $name; kind = [string]$Key.GetValueKind($name); data = $data }
+        }
+        Write-Host ([ordered]@{ key = $Key.Name; subkeys = $children; values = @($values) } | ConvertTo-Json -Depth 5 -Compress)
+        foreach ($child in $children) { Show-RemainingKey ($Key.OpenSubKey($child)) }
+    } finally { $Key.Dispose() }
+}
+
+function Show-Remaining([string[]] $Paths) {
+    foreach ($path in $Paths) {
+        Write-Host "Remaining: $path"
+        try {
+            $item = Get-Item -LiteralPath $path -Force
+            if ($item -is [Microsoft.Win32.RegistryKey]) {
+                Show-RemainingKey $item
+            } elseif ($item.PSIsContainer) {
+                Get-ChildItem -LiteralPath $path -Recurse -Force | ForEach-Object { Write-Host "  $($_.FullName)" }
+            }
+        } catch { Write-Host "While inspecting $path : $($_.Exception.Message)" }
+    }
+}
+
+function Wait-Removal {
+    # Inno's second phase waits for the first to exit before deleting unins000.exe and the app folder.
+    $elapsed = [Diagnostics.Stopwatch]::StartNew()
+    $first = $true
+    while ($true) {
+        $left = @($removalPaths | Where-Object { Test-Path -LiteralPath $_ })
+        if (!$left.Count) {
+            Write-Host "Removal complete $($elapsed.ElapsedMilliseconds) ms after the uninstaller exited."
+            return
+        }
+        $expired = $elapsed.Elapsed.TotalSeconds -ge 30
+        if ($first -or $expired) { Show-Remaining $left }
+        if ($expired) { throw "Removal left components behind: $($left -join ', ')" }
+        $first = $false
+        Start-Sleep -Milliseconds 100
+    }
+}
+
 function Confirm-Removal {
     if ((Get-SearchState) -ne $before -or (Get-Untouched) -cne $foreign -or (Get-Reader) -or
         (Get-ReaderProcess) -or [TsutaReaderProbe]::Listen($pipe) -ne 2) { throw 'Settings or reader not restored.' }
-    if ((Test-Path -LiteralPath $protected) -or (Test-Path -LiteralPath $app) -or
-        (Test-Path -LiteralPath "HKLM:\$record") -or (Test-Path -LiteralPath "HKCU:\$record")) { throw 'Removal left components behind.' }
     $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($classes)
     try {
         if (!$key -or $key.GetValueKind('') -ne 'ExpandString' -or (Get-Value $classes -User) -cne $previous) {
@@ -172,6 +217,15 @@ if ((Test-Path -LiteralPath $app) -or (Test-Path -LiteralPath $protected) -or (G
     (Test-Path -LiteralPath "HKLM:\$record") -or (Test-Path -LiteralPath "HKCU:\$record") -or
     (Test-Path -LiteralPath "HKCU:\$classes") -or (Get-Value $registered 'Tsuta Notepad' -User)) {
     throw 'A fresh runner is required.'
+}
+# Include every newly created parent, without requiring the removal of a pre-existing shared location.
+$removalPaths = foreach ($path in $app, $protected, "HKLM:\$record", "HKCU:\$record") {
+    while ((Split-Path -Leaf $path) -ne 'Tsuta Win') {
+        $parent = Split-Path -Parent $path
+        if (!$parent -or (Test-Path -LiteralPath $parent)) { break }
+        $path = $parent
+    }
+    $path
 }
 $before = Get-SearchState
 $foreign = Get-Untouched
@@ -269,14 +323,26 @@ try {
     Stop-ScheduledTask -TaskPath '\' -TaskName $task
     Disable-ScheduledTask -TaskPath '\' -TaskName $task | Out-Null
     $until = [datetime]::UtcNow.AddSeconds(30)
-    while ((Get-ReaderProcess) -or [TsutaReaderProbe]::Listen($pipe) -ne 2) {
-        if ([datetime]::UtcNow -ge $until) { throw 'Cannot stop the fixture reader.' }
+    while ((Get-Reader).State -ne 'Disabled' -or (Get-ReaderProcess) -or [TsutaReaderProbe]::Listen($pipe) -ne 2) {
+        if ([datetime]::UtcNow -ge $until) { throw 'Cannot stop and disable the fixture reader.' }
         Start-Sleep -Milliseconds 100
     }
-    if ((Get-Reader).State -ne 'Disabled') { throw 'Reader task was not disabled.' }
-    # Only the verified copy we installed on this disposable image.
-    if ((Get-FileHash -LiteralPath $exe).Hash -cne (Get-FileHash -LiteralPath $win).Hash) { throw 'Unexpected protected program.' }
-    Remove-Item -LiteralPath $exe
+    # Windows may still hold the image. Verify the disposable copy again on every attempt.
+    $expected = (Get-FileHash -LiteralPath $win).Hash
+    while ($true) {
+        try {
+            if ((Get-FileHash -LiteralPath $exe).Hash -cne $expected) { throw 'Unexpected protected program.' }
+            Remove-Item -LiteralPath $exe
+            break
+        } catch {
+            if (($_.Exception.HResult -band 0xffff) -notin 5, 32, 33 -or [datetime]::UtcNow -ge $until) { throw }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+    while (Test-Path -LiteralPath $exe) {
+        if ([datetime]::UtcNow -ge $until) { throw "The fixture executable still exists: $exe" }
+        Start-Sleep -Milliseconds 100
+    }
     Show-Reader 'removing a disabled reader with a missing program'
     $cleanup = $false
     Invoke-Checked $uninstall $quiet
