@@ -1990,6 +1990,12 @@ impl Engine for Engines {
         std::mem::take(&mut self.bars)
     }
 
+    fn refresh_bars(&mut self) {
+        if let Some(bars) = self.shell.bars() {
+            bars.refresh();
+        }
+    }
+
     fn session_ends(&mut self, state: &State) {
         tsuta_shell::desktop::session_ends();
         // The next session begins with the bar again. Giving the colours back in between would only flash.

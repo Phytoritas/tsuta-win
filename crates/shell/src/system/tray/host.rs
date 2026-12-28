@@ -24,6 +24,7 @@ mod appbar;
 mod edges;
 mod late;
 pub(crate) use appbar::appbar;
+pub(crate) use edges::recover_work;
 
 const BAR_TIMEOUT: u32 = 5_000;
 const ICON_TIMEOUT: u32 = 750;

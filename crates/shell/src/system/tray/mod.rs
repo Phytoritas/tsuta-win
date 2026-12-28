@@ -13,7 +13,7 @@ mod snapshots;
 mod trace;
 mod wire;
 
-pub(crate) use host::{Host, appbar};
+pub(crate) use host::{Host, appbar, recover_work};
 pub(crate) use live::Link;
 use trace::trace;
 

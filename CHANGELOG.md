@@ -10,6 +10,11 @@
 - Ordinary typing skips input language checks for keys that cannot change the language. Plain Tab and grave accent need fewer modifier checks. Shortcuts and language switching remain available.
 - The volume mixer and Sound settings show one row per app on the current output. Changing its volume or mute setting updates all its sessions. Adjusting master volume no longer queries each idle session.
 
+### Fixed
+
+- The desktop keeps the original icon positions across temporary resolution and scale changes. It discards late wallpaper frames from a previous monitor layout.
+- Trellis, system tools and taskbars follow display changes without applying a new scale to old window bounds. Restoring a workspace respects the space reserved for the taskbar.
+
 ## 0.3.11
 
 ### Added

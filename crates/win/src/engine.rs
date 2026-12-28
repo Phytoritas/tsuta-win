@@ -87,6 +87,9 @@ pub trait Engine {
         Vec::new()
     }
 
+    /// A visible bar reported a display change before the hidden service window did.
+    fn refresh_bars(&mut self) {}
+
     /// A new window of ours, which has to disappear from recordings in screen sharing mode.
     fn own_window(&mut self, _window: WindowId) {}
 

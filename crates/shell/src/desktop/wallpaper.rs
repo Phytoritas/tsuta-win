@@ -5,6 +5,7 @@ use crate::text::{taken, until_end};
 use crate::{Monitor, Rect, WindowId};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, mpsc};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -52,15 +53,18 @@ thread_local! {
 }
 
 pub(super) struct Loader {
-    send: mpsc::Sender<(Rect, Vec<Monitor>)>,
-    receive: mpsc::Receiver<(Option<Scene>, Frame)>,
+    latest: Arc<AtomicUsize>,
+    send: mpsc::Sender<(usize, Rect, Vec<Monitor>)>,
+    receive: mpsc::Receiver<(usize, Option<Scene>, Frame)>,
 }
 
 impl Loader {
     pub fn new(window: HWND) -> Self {
         let window = WindowId::from(window);
-        let (send, work) = mpsc::channel::<(Rect, Vec<Monitor>)>();
+        let (send, work) = mpsc::channel::<(usize, Rect, Vec<Monitor>)>();
         let (complete, receive) = mpsc::channel();
+        let latest = Arc::new(AtomicUsize::new(0));
+        let wanted = latest.clone();
         let _ = std::thread::Builder::new()
             .name("desktop picture".into())
             .spawn(move || {
@@ -71,15 +75,17 @@ impl Loader {
                     for latest in work.try_iter() {
                         request = latest;
                     }
-                    let (area, screens) = request;
+                    let (number, area, screens) = request;
+                    if number != wanted.load(Relaxed) {
+                        continue;
+                    }
                     let scene = *crate::pump::lock(&SCENE);
                     let source = Source::for_desktop(scene);
                     let next = source.draw(area, &screens, previous.as_ref());
-                    // Never replace the displayed picture with a stale completion.
                     if *crate::pump::lock(&SCENE) != scene {
                         continue;
                     }
-                    if complete.send((scene, next.clone())).is_err() {
+                    if complete.send((number, scene, next.clone())).is_err() {
                         break;
                     }
                     previous = Some(next);
@@ -88,22 +94,36 @@ impl Loader {
                     }
                 }
             });
-        Self { send, receive }
+        Self {
+            latest,
+            send,
+            receive,
+        }
     }
 
     pub fn load(&self, area: Rect, screens: &[Monitor]) {
-        // Reuse only an already displayed frame. A completion on its way to the
-        // desktop may still be discarded if the user changes scenes quickly.
         let scene = *crate::pump::lock(&SCENE);
+        self.request(scene, area, screens);
+    }
+
+    fn request(&self, scene: Option<Scene>, area: Rect, screens: &[Monitor]) {
+        // Even a cache hit supersedes an in-flight render. A display can go
+        // away and return before its temporary layout reaches the desktop.
+        let number = self.latest.fetch_add(1, Relaxed).wrapping_add(1);
         if CURRENT.with_borrow(|frame| unchanged(scene, frame, area, screens)) {
             return;
         }
-        let _ = self.send.send((area, screens.to_vec()));
+        let _ = self.send.send((number, area, screens.to_vec()));
     }
 
     pub fn update(&self) -> Option<u32> {
-        let (scene, frame) = self.receive.try_iter().last()?;
-        if scene != *crate::pump::lock(&SCENE) {
+        let scene = *crate::pump::lock(&SCENE);
+        self.apply(scene)
+    }
+
+    fn apply(&self, current: Option<Scene>) -> Option<u32> {
+        let (number, scene, frame) = self.receive.try_iter().last()?;
+        if number != self.latest.load(Relaxed) || scene != current {
             return None;
         }
         let slide = frame.slide;

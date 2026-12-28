@@ -27,18 +27,15 @@ fn render(width: i32, height: i32, check: impl FnOnce(HDC, *mut u8)) {
     }
 }
 
-#[test]
-fn native_scene_reuses_pixels_across_panels_but_not_scenes_or_resizes() {
-    let _com = crate::pump::Apartment::single();
+fn native_scene() -> (Scene, Rect, [Monitor; 3]) {
     let image = Picture {
         width: 2,
         height: 2,
         pixels: [50, 130, 190, 255].repeat(4).into(),
     };
     let scene = Scene(image.to_png().unwrap().leak());
-    let source = Source::for_desktop(Some(scene));
     let span = Rect::new(-160, 0, 480, 90);
-    let mut panels = [-160, 0, 160].map(|left| {
+    let panels = [-160, 0, 160].map(|left| {
         let area = Rect::new(left, 0, 160, 90);
         Monitor {
             area,
@@ -49,6 +46,14 @@ fn native_scene_reuses_pixels_across_panels_but_not_scenes_or_resizes() {
             primary: left == 0,
         }
     });
+    (scene, span, panels)
+}
+
+#[test]
+fn native_scene_reuses_pixels_across_panels_but_not_scenes_or_resizes() {
+    let _com = crate::pump::Apartment::single();
+    let (scene, span, mut panels) = native_scene();
+    let source = Source::for_desktop(Some(scene));
     let frame = source.draw(span, &panels, None);
     assert_eq!(frame.pictures.len(), 3);
     assert!(
@@ -67,6 +72,43 @@ fn native_scene_reuses_pixels_across_panels_but_not_scenes_or_resizes() {
     let updated = source.draw(span, &panels, Some(&frame));
     assert!(Arc::ptr_eq(&updated.pictures[1].1, &frame.pictures[1].1));
     assert!(!Arc::ptr_eq(&updated.pictures[2].1, &frame.pictures[2].1));
+}
+
+#[test]
+fn returning_to_cached_panels_rejects_a_late_single_panel_frame() {
+    let _com = crate::pump::Apartment::single();
+    let (scene, span, panels) = native_scene();
+    let scene = Some(scene);
+    let source = Source::for_desktop(scene);
+    let all = source.draw(span, &panels, None);
+    let primary = &panels[1..2];
+    let one = primary[0].area;
+    let single = source.draw(one, primary, Some(&all));
+    let before = CURRENT.replace(all);
+    let (send, work) = mpsc::channel();
+    let (complete, receive) = mpsc::channel();
+    let loader = Loader {
+        latest: Arc::default(),
+        send,
+        receive,
+    };
+
+    // Hold the single-display result until the original layout is back.
+    loader.request(scene, one, primary);
+    let (old, _, _) = work.try_recv().unwrap();
+    loader.request(scene, span, &panels);
+    assert!(work.try_recv().is_err());
+    complete.send((old, scene, single.clone())).unwrap();
+    assert_eq!(loader.apply(scene), None);
+    assert!(CURRENT.with_borrow(|frame| unchanged(scene, frame, span, &panels)));
+
+    // A later, intentional switch to that same layout must still be accepted.
+    loader.request(scene, one, primary);
+    let (new, _, _) = work.try_recv().unwrap();
+    complete.send((new, scene, single)).unwrap();
+    assert_eq!(loader.apply(scene), Some(0));
+    assert!(CURRENT.with_borrow(|frame| unchanged(scene, frame, one, primary)));
+    CURRENT.replace(before);
 }
 
 #[test]
@@ -281,7 +323,11 @@ fn repeated_4k_scene_refresh() {
     let before = CURRENT.replace(native);
     let (send, work) = mpsc::channel();
     let (_, receive) = mpsc::channel();
-    let loader = Loader { send, receive };
+    let loader = Loader {
+        latest: Arc::default(),
+        send,
+        receive,
+    };
     let mut files = Vec::new();
     let mut hits = Vec::new();
     for _ in 0..11 {

@@ -109,6 +109,7 @@ pub(crate) fn prepare(tool: tsuta_takeover::Tool, args: &[OsString]) -> Option<S
 
 struct Window {
     state: RefCell<State>,
+    resized: Cell<bool>,
     pending: Cell<bool>,
     page: Cell<Option<usize>>,
 }
@@ -240,6 +241,7 @@ pub(crate) fn run(mut tool: Box<dyn Tool>, startup: Startup, identity: tsuta_tak
                 first_picture: false,
                 glass: false,
             }),
+            resized: Cell::new(false),
             pending: Cell::new(false),
             page: Cell::new(None),
         };
@@ -670,6 +672,34 @@ impl State {
         self.cx.point = Point { x: p.x as f32 / self.cx.scale, y: p.y as f32 / self.cx.scale };
     }
 
+    fn resized(&mut self) {
+        let hwnd = self.cx.hwnd;
+        unsafe {
+            let dpi = GetDpiForWindow(hwnd);
+            if dpi == 0 {
+                return;
+            }
+            let scale = dpi as f32 / 96.;
+            let same_scale = self.cx.scale == scale;
+            self.cx.scale = scale;
+            if IsIconic(hwnd).as_bool() {
+                self.dispatch(Event::Visibility(false));
+                self.first_picture = false;
+                self.surface.release();
+                self.canvas.cool();
+                return;
+            }
+            self.dispatch(Event::Visibility(IsWindowVisible(hwnd).as_bool()));
+            if self.first_picture && same_scale && self.surface.size() == pixels(hwnd) {
+                return;
+            }
+            self.cx.area = body(hwnd, scale);
+            self.dispatch(Event::Resize);
+            self.first_picture = false;
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+    }
+
     fn message(&mut self, message: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         let hwnd = self.cx.hwnd;
         // A shortcut can put the focus on a newly opened search field.
@@ -698,36 +728,6 @@ impl State {
                 WM_SHOWWINDOW => {
                     self.dispatch(Event::Visibility(wp.0 != 0 && !IsIconic(hwnd).as_bool()));
                     return None;
-                }
-                WM_SIZE if wp.0 != SIZE_MINIMIZED as usize => {
-                    self.dispatch(Event::Visibility(IsWindowVisible(hwnd).as_bool()));
-                    if self.first_picture && self.surface.size() == pixels(hwnd) {
-                        return Some(LRESULT(0));
-                    }
-                    self.cx.area = body(hwnd, self.cx.scale);
-                    self.dispatch(Event::Resize);
-                }
-                WM_SIZE => {
-                    self.dispatch(Event::Visibility(false));
-                    self.first_picture = false;
-                    self.surface.release();
-                    self.canvas.cool();
-                    return Some(LRESULT(0));
-                }
-                WM_DPICHANGED => {
-                    self.cx.scale = GetDpiForWindow(hwnd) as f32 / 96.;
-                    let pos = *(lp.0 as *const RECT);
-                    let _ = SetWindowPos(
-                        hwnd,
-                        None,
-                        pos.left,
-                        pos.top,
-                        pos.right - pos.left,
-                        pos.bottom - pos.top,
-                        SWP_NOZORDER | SWP_NOACTIVATE,
-                    );
-                    self.cx.area = body(hwnd, self.cx.scale);
-                    self.dispatch(Event::Resize);
                 }
                 WM_GETMINMAXINFO => {
                     let info = &mut *(lp.0 as *mut MINMAXINFO);
@@ -933,11 +933,32 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wp: WPARAM, lp: LP
         }
         if let Some(window) = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Window).as_ref() {
             // Dialogs and UI Automation both dispatch messages while a tool is handling an event.
-            if let Ok(mut state) = window.state.try_borrow_mut() {
-                let result = state.message(message, wp, lp);
+            let state = window.state.try_borrow_mut();
+            let resizing = matches!(message, WM_SIZE | WM_DPICHANGED);
+            if resizing {
+                window.resized.set(true);
+                if message == WM_DPICHANGED {
+                    // Apply the borrowed rectangle now. The resulting WM_SIZE shares our pending resize.
+                    let pos = *(lp.0 as *const RECT);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        pos.left,
+                        pos.top,
+                        pos.right - pos.left,
+                        pos.bottom - pos.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+            }
+            if let Ok(mut state) = state {
+                let result = if resizing { Some(LRESULT(0)) } else { state.message(message, wp, lp) };
                 if let Some(page) = window.page.take() {
                     state.dispatch(Event::Reopen(page));
                     let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                if window.resized.take() {
+                    state.resized();
                 }
                 if window.pending.replace(false) {
                     super::wake(hwnd.0 as isize);
@@ -954,7 +975,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wp: WPARAM, lp: LP
             } else if matches!(message, WAKE | SET_VALUE) {
                 window.pending.set(true);
                 return LRESULT(0);
-            } else if message == WM_CLOSE {
+            } else if resizing || message == WM_CLOSE {
                 return LRESULT(0);
             }
         }

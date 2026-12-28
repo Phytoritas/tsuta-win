@@ -30,6 +30,9 @@ const SLIDE: usize = 5;
 const REFRESH: usize = 6;
 const REPAIR: usize = 7;
 const FIRST_GRID: usize = 8;
+const SETTLED: usize = 9;
+const RETRY: usize = 10;
+const FRAME_READY: usize = 11;
 pub(super) const WORK_CHANGED: u32 = WM_APP + 108;
 
 pub(super) fn repair_after_drag(window: HWND) {
@@ -111,20 +114,44 @@ fn span() -> Rect {
     }
 }
 
+fn bounds(rects: impl Iterator<Item = Rect>) -> Option<Rect> {
+    rects.reduce(|a, b| Rect {
+        left: a.left.min(b.left),
+        top: a.top.min(b.top),
+        right: a.right.max(b.right),
+        bottom: a.bottom.max(b.bottom),
+    })
+}
+
 // DefView can reset LVM_SETWORKAREAS as it finishes enumerating icons.
 // Keep even the default grid below the bar, not just the restored items.
 fn icon_area(area: Rect, monitors: &[Monitor]) -> Rect {
-    monitors
-        .iter()
-        .map(|screen| screen.work.shared(&area))
-        .filter(|work| !work.is_empty())
-        .reduce(|a, b| Rect {
-            left: a.left.min(b.left),
-            top: a.top.min(b.top),
-            right: a.right.max(b.right),
-            bottom: a.bottom.max(b.bottom),
-        })
-        .unwrap_or(area)
+    bounds(
+        monitors
+            .iter()
+            .map(|screen| screen.work.shared(&area))
+            .filter(|work| !work.is_empty()),
+    )
+    .unwrap_or(area)
+}
+
+// During a mode switch the virtual bounds and the enumerated displays
+// can belong to different frames. Don't save a grid against that mixture.
+fn complete(area: Rect, screens: &[Monitor], count: i32) -> bool {
+    // EnumDisplayMonitors may also include a mirror driver.
+    !area.is_empty()
+        && count > 0
+        && screens.len() >= count as usize
+        && screens.iter().any(|s| s.primary)
+        && screens
+            .iter()
+            .all(|s| s.dpi > 0 && !s.area.shared(&s.work).is_empty())
+        && bounds(screens.iter().map(|s| s.area)) == Some(area)
+}
+
+fn occupies(window: HWND, expected: Rect) -> bool {
+    let mut rect = RECT::default();
+    unsafe { GetWindowRect(window, &mut rect) }.is_ok() && Rect::from(rect) == expected
 }
 
 #[test]
@@ -138,6 +165,17 @@ fn three_monitors_share_an_inset_icon_grid_but_not_a_cropped_background() {
         primary: left == 0,
     });
     let full = Rect::new(-3840, 0, 11520, 2160);
+    assert!(complete(full, &screens, 3));
+    assert!(complete(full, &screens, 2));
+    assert!(!complete(
+        full,
+        &[screens[1].clone(), screens[2].clone()],
+        2
+    ));
+    assert!(!complete(full, &screens[1..], 3));
+    assert!(!complete(full, &screens[..1], 1));
+    assert!(!complete(full, &[], 0));
+    assert!(complete(screens[0].area, &screens[..1], 1));
     assert_eq!(icon_area(full, &screens), Rect::new(-3840, 92, 11520, 2068));
     assert_eq!(icon_area(full, &[]), full);
 }
@@ -155,6 +193,7 @@ pub(super) struct Desktop {
     area: Rect,
     view_area: Rect,
     restoring: bool,
+    retries: u8,
     wallpaper: wallpaper::Loader,
     keys: Keys,
     _minimized: Minimized,
@@ -228,6 +267,7 @@ impl Desktop {
             area,
             view_area: area,
             restoring: true,
+            retries: 0,
             keys: Keys::register(window),
             _minimized: Minimized::hide(),
             root,
@@ -254,13 +294,28 @@ impl Desktop {
         Ok(desktop)
     }
 
+    fn retry(&mut self) {
+        if self.retries < 4 {
+            unsafe {
+                SetTimer(Some(self.root.window), RETRY, 100 << self.retries, None);
+            }
+            self.retries += 1;
+        }
+    }
+
     fn place(&mut self, repaint_unchanged: bool) {
         let area = span();
-        if area.is_empty() {
+        let displays = monitors();
+        if !complete(area, &displays, unsafe { GetSystemMetrics(SM_CMONITORS) }) {
+            self.retry();
             return;
         }
-        let displays = monitors();
-        if displays == self.monitors && area == self.area {
+        if displays == self.monitors
+            && area == self.area
+            && self.retries == 0
+            && occupies(self.root.window, area)
+            && occupies(self.surface, self.view_area)
+        {
             if repaint_unchanged {
                 self.wallpaper.load(area, &displays);
                 self.repaint();
@@ -268,7 +323,7 @@ impl Desktop {
             return;
         }
         self.wallpaper.load(area, &displays);
-        if !self.monitors.is_empty() {
+        if !self.monitors.is_empty() || self.retries != 0 {
             self.layout.reload(&self.file);
             self.restoring = true;
             unsafe {
@@ -286,7 +341,7 @@ impl Desktop {
             .map(|screen| screen.work.moved(-surface.left, -surface.top).into())
             .collect();
         unsafe {
-            let _ = SetWindowPos(
+            let root = SetWindowPos(
                 self.root.window,
                 Some(HWND_BOTTOM),
                 area.left,
@@ -295,7 +350,7 @@ impl Desktop {
                 area.height(),
                 SWP_NOACTIVATE,
             );
-            let _ = SetWindowPos(
+            let view = SetWindowPos(
                 self.surface,
                 None,
                 surface.left - area.left,
@@ -304,6 +359,14 @@ impl Desktop {
                 surface.height(),
                 SWP_NOACTIVATE | SWP_NOZORDER,
             );
+            if root.is_err() || view.is_err() {
+                self.retry();
+                return;
+            }
+            if self.retries != 0 {
+                let _ = KillTimer(Some(self.root.window), RETRY);
+                self.retries = 0;
+            }
             SendMessageW(
                 self.list,
                 LVM_SETWORKAREAS,
@@ -344,7 +407,7 @@ impl Desktop {
     }
 
     fn save(&mut self) {
-        if self.restoring {
+        if self.restoring || self.retries != 0 {
             return;
         }
         let _ = unsafe { self.view.SaveViewState() };
@@ -358,7 +421,18 @@ impl Desktop {
         let _ = unsafe { KillTimer(Some(window), timer) };
         match timer {
             SLIDE => self.wallpaper.load(self.area, &self.monitors),
-            RESIZE => self.place(true),
+            FRAME_READY => {
+                if let Some(slide) = self.wallpaper.update() {
+                    let _ = unsafe { KillTimer(Some(window), SLIDE) };
+                    if slide != 0 {
+                        unsafe {
+                            SetTimer(Some(window), SLIDE, slide, None);
+                        }
+                    }
+                    self.repaint();
+                }
+            }
+            RESIZE | RETRY | SETTLED => self.place(timer != SETTLED),
             REPAIR => {
                 if let Some(region) = super::trail::finish(window, self.list, self.area) {
                     self.paint_region(Some(region));
@@ -366,6 +440,9 @@ impl Desktop {
                 }
             }
             FIRST_GRID | RESTORE => {
+                if self.retries != 0 {
+                    return;
+                }
                 let early = timer == FIRST_GRID;
                 let refreshed = !early && std::mem::take(&mut self.restoring);
                 let moved = self
@@ -418,13 +495,7 @@ impl Desktop {
                                 continue;
                             }
                             wallpaper::LOADED => {
-                                if let Some(slide) = self.wallpaper.update() {
-                                    let _ = KillTimer(Some(window), SLIDE);
-                                    if slide != 0 {
-                                        SetTimer(Some(window), SLIDE, slide, None);
-                                    }
-                                    self.repaint();
-                                }
+                                self.timer(FRAME_READY);
                                 continue;
                             }
                             WM_TIMER => {
@@ -542,12 +613,30 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 super::session_ends();
                 PostQuitMessage(0);
             }
+            // A nested shell menu or drag loop can dispatch a notification
+            // before Desktop::run sees it. Timers survive until it returns.
+            wallpaper::LOADED => {
+                SetTimer(Some(window), FRAME_READY, USER_TIMER_MINIMUM, None);
+                return LRESULT(0);
+            }
+            wallpaper::CHANGED => {
+                SetTimer(Some(window), SLIDE, USER_TIMER_MINIMUM, None);
+                return LRESULT(0);
+            }
             WM_SETTINGCHANGE if w.0 == SPI_SETDESKWALLPAPER.0 as usize => {
                 SetTimer(Some(window), SLIDE, USER_TIMER_MINIMUM, None);
                 return LRESULT(0);
             }
-            WORK_CHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED
-            | WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
+            WM_POWERBROADCAST
+                if matches!(w.0 as u32, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND) =>
+            {
+                SetTimer(Some(window), SETTLED, 350, None);
+            }
+            WM_DISPLAYCHANGE | WM_DPICHANGED => {
+                SetTimer(Some(window), RESIZE, USER_TIMER_MINIMUM, None);
+                SetTimer(Some(window), SETTLED, 350, None);
+            }
+            WORK_CHANGED | WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
                 SetTimer(Some(window), RESIZE, USER_TIMER_MINIMUM, None);
             }
             WM_DEVICECHANGE if matches!(w.0, 0x8000 | 0x8004) => {

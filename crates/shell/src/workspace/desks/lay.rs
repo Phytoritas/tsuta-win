@@ -22,10 +22,14 @@ const TRELLIS_PATIENCE: Duration = Duration::from_secs(10);
 /// Where a saved frame belongs on the monitors of today.
 pub(super) fn target(place: &Place, now: &[Monitor]) -> Option<(Rect, Monitor)> {
     let monitor = same_monitor(now, &place.monitor)?;
-    let same = monitor.area == place.monitor.area && monitor.dpi == place.monitor.dpi;
-    let frame = match same {
-        true => place.frame,
-        false => place.frame.carried(&place.monitor.work, &monitor.work),
+    let frame = if monitor.area != place.monitor.area || monitor.dpi != place.monitor.dpi {
+        place.frame.carried(&place.monitor.work, &monitor.work)
+    } else if monitor.work != place.monitor.work {
+        // The bar may have reserved its edge after the window was saved.
+        // Keep its size and move it only as far as needed to clear the bar.
+        place.frame.kept_in(&monitor.work)
+    } else {
+        place.frame
     };
     Some((frame, monitor.clone()))
 }
@@ -306,6 +310,25 @@ mod tests {
             Rect::new(500, 250, 400, 200)
         );
         assert!(target(&place, &[]).is_none());
+    }
+
+    #[test]
+    fn a_new_reserved_edge_does_not_hide_a_restored_title_bar() {
+        let mut left = monitor("left", 3840, 192);
+        left.area = Rect::new(-3840, 0, 3840, 2160);
+        left.work = left.area;
+        let mut place = Place {
+            frame: Rect::new(-3400, 0, 900, 700),
+            stand: Stand::Usual,
+            monitor: left.clone(),
+        };
+        left.work.top = 76;
+        assert_eq!(
+            target(&place, std::slice::from_ref(&left)).unwrap().0,
+            Rect::new(-3400, 76, 900, 700)
+        );
+        place.frame.top += 120;
+        assert_eq!(target(&place, &[left]).unwrap().0, place.frame);
     }
 
     #[test]

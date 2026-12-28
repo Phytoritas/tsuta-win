@@ -4,7 +4,7 @@
 mod space;
 pub(crate) mod taskbar;
 
-pub use space::strip;
+pub use space::{same_strip, strip};
 pub use taskbar::{
     give_back as give_back_taskbar, recover as recover_taskbar, watch_taskbar_if_asked,
 };
@@ -100,6 +100,11 @@ impl Bars {
     pub fn set_mode(&self, mode: Mode) {
         self.pump.run(move |keeper| keeper.set_mode(mode));
     }
+
+    /// The drawing thread has already waited for display changes to settle.
+    pub fn refresh(&self) {
+        self.pump.run(Keeper::recover_monitors);
+    }
 }
 
 impl Drop for Bars {
@@ -151,6 +156,7 @@ struct Keeper {
     sink: Sink,
     explorer_started: u32,
     strips: Vec<Strip>,
+    check_work: bool,
     taskbar: Option<Watch>,
     tray: Link,
     host: Option<Host>,
@@ -183,6 +189,7 @@ impl Keeper {
             sink,
             explorer_started: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
             strips: Vec::new(),
+            check_work: false,
             taskbar: None,
             tray,
             host: None,
@@ -202,8 +209,19 @@ impl Keeper {
         (self.sink)(Event::Bars(change));
     }
 
+    fn recover_monitors(&mut self) {
+        self.check_work = false;
+        self.follow_monitors();
+        if crate::desktop::active() {
+            crate::system::tray::recover_work();
+        }
+    }
+
     fn follow_monitors(&mut self) {
         let now = monitors();
+        if now.is_empty() {
+            return;
+        }
         let old: Vec<Monitor> = self
             .strips
             .iter()
@@ -411,7 +429,19 @@ impl Listener for Keeper {
                 self.tray.check_order();
                 self.look_for_cover();
             }
+            WM_POWERBROADCAST
+                if matches!(
+                    wparam.0 as u32,
+                    PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND
+                ) =>
+            {
+                self.check_work = true;
+                unsafe { SetTimer(Some(window), MONITORS, MONITORS_AFTER, None) };
+                return None;
+            }
             WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED => {
+                // Reapplying a transient reservation broadcasts WM_SETTINGCHANGE itself.
+                self.check_work |= message != WM_SETTINGCHANGE;
                 unsafe { SetTimer(Some(window), MONITORS, MONITORS_AFTER, None) };
                 return None;
             }
@@ -421,7 +451,11 @@ impl Listener for Keeper {
             }
             WM_TIMER => {
                 let _ = unsafe { KillTimer(Some(window), wparam.0) };
-                self.follow_monitors();
+                if self.check_work {
+                    self.recover_monitors();
+                } else {
+                    self.follow_monitors();
+                }
             }
             WM_ENDSESSION if wparam.0 != 0 => self.set_mode(Mode::Beside),
             message if message == self.explorer_started => self.explorer_is_back(),

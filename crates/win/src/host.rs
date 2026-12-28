@@ -18,7 +18,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tsuta_index::local_now;
-use tsuta_shell::bars::BarChange;
+use tsuta_shell::bars::{BarChange, same_strip};
 use tsuta_shell::{Monitor, Rect as Pixels, leave_out, monitors};
 use tsuta_ui::canvas::Canvas;
 use tsuta_ui::desk::{BAR_HEIGHT, PANE_RADIUS};
@@ -531,7 +531,14 @@ impl Host {
                 program.engine.desktop_changed(&program.state);
             }
             Heard::Look => self.look(),
-            Heard::Locked(locked) => self.program.borrow_mut().lock(locked),
+            Heard::Locked(locked) => {
+                let mut program = self.program.borrow_mut();
+                program.lock(locked);
+                if !locked {
+                    program.engine.refresh_bars();
+                    self.monitors_at = Some(Instant::now() + CALM);
+                }
+            }
             Heard::End if !self.finished => {
                 {
                     let program = &mut *self.program.borrow_mut();
@@ -619,11 +626,11 @@ impl Host {
     }
 
     fn place_bars(&mut self) {
-        let sites = match self.options.stand {
+        let (sites, screens) = match self.options.stand {
             Stand::Aside { width, height, dpi } => {
                 let area = Pixels::new(-30_000, -30_000, width, height);
                 let monitor = Monitor { handle: 1, name: String::new(), area, work: area, dpi, primary: true };
-                vec![site(&monitor, bar_at(&monitor, false), false, false)]
+                (vec![site(&monitor, bar_at(&monitor, false), false, false)], None)
             }
             Stand::Trial { at_bottom } => {
                 leave_out(Vec::new());
@@ -632,29 +639,25 @@ impl Host {
                 let chosen = chosen.or(all.iter().find(|monitor| monitor.primary)).or(all.first());
                 let chosen = chosen.map(|monitor| (monitor, bar_at(monitor, at_bottom)));
                 leave_out(chosen.iter().map(|(_, bar)| *bar).collect());
-                chosen.map(|(monitor, bar)| site(monitor, bar, false, at_bottom)).into_iter().collect()
+                let sites = chosen.map(|(monitor, bar)| site(monitor, bar, false, at_bottom)).into_iter().collect();
+                (sites, Some(monitors()))
             }
             Stand::Reserved => {
                 let all = monitors();
                 let slim_ones = self.program.borrow().state.settings.slim_bars;
-                let chosen = self.options.monitor.and_then(|number| all.get(number)).map(|monitor| monitor.name.clone());
-                let is_main = |monitor: &Monitor| chosen.as_ref().map_or(monitor.primary, |name| *name == monitor.name);
-                let mut sites = Vec::new();
-                for (monitor, area, covered) in &self.placed {
-                    if is_main(monitor) || slim_ones {
-                        let site = site(monitor, *area, !is_main(monitor), false);
-                        sites.push(Site { covered: *covered, ..site });
-                    }
+                let (sites, refresh) = reserved_sites(&mut self.placed, &all, self.options.monitor, slim_ones);
+                if refresh && !all.is_empty() {
+                    self.program.borrow_mut().engine.refresh_bars();
                 }
-                sites
+                (sites, Some(all))
             }
         };
         // The largest place for an icon of a program. The bar draws the same one smaller.
         let side = sites.iter().map(|site| site.scale).fold(1.0, f32::max) * 42.0;
         let mut program = self.program.borrow_mut();
         program.home = sites.iter().position(|site| !site.slim).unwrap_or(0);
-        if !matches!(self.options.stand, Stand::Aside { .. }) {
-            program.tidy_monitors(monitors());
+        if let Some(screens) = screens {
+            program.tidy_monitors(screens);
         }
         program.set_sites(sites);
         if !matches!(self.options.stand, Stand::Aside { .. })
@@ -739,6 +742,64 @@ impl Drop for Host {
         }
         while glass::next_heard().is_some() {}
     }
+}
+
+/// The work area is measured again after the shell grants the strip. Never apply a new DPI to an old grant.
+fn reserved_sites(
+    placed: &mut [(Monitor, Pixels, bool)],
+    all: &[Monitor],
+    chosen: Option<usize>,
+    slim_ones: bool,
+) -> (Vec<Site>, bool) {
+    let chosen = chosen.and_then(|number| all.get(number));
+    let mut sites = Vec::new();
+    let mut refresh = false;
+    for (monitor, area, covered) in placed {
+        if let Some(now) = all.iter().find(|now| same_strip(monitor, now)) {
+            monitor.work = now.work;
+            monitor.primary = now.primary;
+        } else {
+            // Keep the last matching pair until the service sends its next placement.
+            refresh = true;
+        }
+        let main = chosen.map_or(monitor.primary, |one| one.name == monitor.name);
+        if main || slim_ones {
+            sites.push(Site { covered: *covered, ..site(monitor, *area, !main, false) });
+        }
+    }
+    (sites, refresh)
+}
+
+#[test]
+fn a_reserved_bar_follows_dpi_and_work_without_mixing_two_placements() {
+    let area = Pixels::new(-3840, 0, 3840, 2160);
+    let mut screen = Monitor { name: "left".into(), handle: 2, area, work: area, dpi: 192, primary: false };
+    // Another bar already owns the first 12 pixels.
+    let grant = |screen: &Monitor| tsuta_shell::bars::strip(screen, BAR_HEIGHT as i32).moved(0, 12);
+    let mut placed = [(screen.clone(), grant(&screen), true)];
+    for (dpi, height) in [(192, 76), (144, 57), (192, 76)] {
+        screen.dpi = dpi;
+        let previous = placed[0].0.dpi;
+        let (waiting, refresh) = reserved_sites(&mut placed, std::slice::from_ref(&screen), None, true);
+        assert_eq!(refresh, previous != dpi);
+        assert_eq!(waiting[0].scale, previous as f32 / 96.0);
+        // The service measures the monitor before its new reservation changes the work area.
+        placed[0] = (screen.clone(), grant(&screen), true);
+        screen.work.top = 12 + height;
+        let (sites, refresh) = reserved_sites(&mut placed, std::slice::from_ref(&screen), None, true);
+        let site = sites[0];
+        assert!(!refresh && site.slim && site.covered);
+        assert_eq!(site.corner, (-3840, 0));
+        assert_eq!(site.room.bar.h, BAR_HEIGHT);
+        assert_eq!(site.room.bar.h * site.scale, height as f32);
+        assert_eq!(site.room.bar.y * site.scale, 12.0);
+        assert_eq!(site.room.free().y * site.scale, screen.work.top as f32);
+    }
+    screen.primary = true;
+    screen.work.right -= 40;
+    let (sites, refresh) = reserved_sites(&mut placed, &[screen], None, false);
+    assert!(!refresh && !sites[0].slim);
+    assert_eq!(sites[0].room.free().w, 1900.0);
 }
 
 /// The strip for the bar of a trial, below everything that is reserved at the top.

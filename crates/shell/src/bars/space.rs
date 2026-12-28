@@ -64,20 +64,22 @@ pub(super) fn difference<'a>(
     old: &[Monitor],
     new: &'a [Monitor],
 ) -> (Vec<&'a Monitor>, Vec<String>) {
-    let same = |one: &Monitor, other: &Monitor| {
-        one.name == other.name
-            && one.area == other.area
-            && one.dpi == other.dpi
-            && one.handle == other.handle
-    };
     let changed = new
         .iter()
-        .filter(|new| !old.iter().any(|old| same(old, new)))
+        .filter(|new| !old.iter().any(|old| same_strip(old, new)))
         .collect();
     let gone = old
         .iter()
         .filter(|old| !new.iter().any(|new| new.name == old.name));
     (changed, gone.map(|monitor| monitor.name.clone()).collect())
+}
+
+/// The reservation can be reused even if the work area or the primary flag changed.
+pub fn same_strip(one: &Monitor, other: &Monitor) -> bool {
+    one.name == other.name
+        && one.area == other.area
+        && one.dpi == other.dpi
+        && one.handle == other.handle
 }
 
 #[cfg(test)]

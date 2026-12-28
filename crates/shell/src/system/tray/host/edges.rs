@@ -72,21 +72,21 @@ pub(super) fn primary() -> Option<Rect> {
         .map(|b| b.rect)
 }
 
-fn changed(screen: Rect, exclude: WindowId, bars: &[Bar]) {
-    if screen.is_empty() {
-        return;
-    }
-    let work = room(screen, bars, WindowId(0));
+fn set_work(work: Rect) {
     if !work.is_empty() {
         let mut work: RECT = work.into();
         unsafe {
             // Transient only. Never persist a shell reservation in the profile.
-            let _ = SystemParametersInfoW(
+            if SystemParametersInfoW(
                 SPI_SETWORKAREA,
                 0,
                 Some((&raw mut work).cast()),
                 SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-            );
+            )
+            .is_err()
+            {
+                return;
+            }
             crate::desktop::work_changed();
             let _ = PostMessageW(
                 Some(HWND_BROADCAST),
@@ -96,6 +96,34 @@ fn changed(screen: Rect, exclude: WindowId, bars: &[Bar]) {
             );
         }
     }
+}
+
+// On resume Windows can forget a transient work area while the appbars
+// still own the same rectangles. Don't expand another program's inset.
+fn missing_work(screen: Rect, current: Rect, bars: &[Bar]) -> Option<Rect> {
+    let expected = room(screen, bars, WindowId(0)).shared(&current);
+    (!expected.is_empty() && expected != current).then_some(expected)
+}
+
+pub(crate) fn recover_work() {
+    let screens = monitors();
+    let mut bars = lock(&BARS).clone();
+    bars.retain(|b| process_of(b.id.handle()) == b.pid);
+    for screen in screens {
+        if bars.iter().any(|bar| {
+            bar.pid == std::process::id() && bar.monitor == screen.area && !bar.rect.is_empty()
+        }) && let Some(area) = missing_work(screen.area, screen.work, &bars)
+        {
+            set_work(area);
+        }
+    }
+}
+
+fn changed(screen: Rect, exclude: WindowId, bars: &[Bar]) {
+    if screen.is_empty() {
+        return;
+    }
+    set_work(room(screen, bars, WindowId(0)));
     for bar in bars {
         if bar.id != exclude
             && bar.monitor == screen
@@ -251,6 +279,12 @@ mod tests {
         assert_eq!(room(screen, &both, bar.id), screen);
         assert_eq!(room(screen, &both, client.id), free);
         assert_eq!(room(screen, &both, WindowId(0)).top, 96);
+        let mut reset = screen;
+        reset.right -= 40;
+        let fixed = missing_work(screen, reset, &both).unwrap();
+        assert_eq!(fixed, Rect::new(-1920, 96, 1880, 984));
+        assert_eq!(missing_work(screen, fixed, &both), None);
+        assert_eq!(missing_work(screen, reset, &[]), None);
         assert_eq!(room(screen, &[client], client.id), screen);
         assert_eq!(
             place(ABE_TOP, bar.rect, free),

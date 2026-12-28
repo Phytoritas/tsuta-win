@@ -94,6 +94,8 @@ struct Window {
     bin_watch: u32,
     owner: Option<Owner>,
     state: RefCell<State>,
+    /// A synchronous resize arrived while a command or picture held the state.
+    resized: Cell<bool>,
     drops: RefCell<Option<shell::DropRegistration>>,
     /// When the timer fires.
     timer: Cell<Option<Instant>>,
@@ -330,6 +332,7 @@ fn create(mut app: App, opening: Opening, warm: Option<ID3D11Device>) -> Result<
                 tracked: false,
                 half: None,
             }),
+            resized: Cell::new(false),
             drops: RefCell::new(None),
             bin_watch: if detached || browser || system::trial() { 0 } else { watch_bin(handle) },
             timer: Cell::new(None),
@@ -809,6 +812,18 @@ impl Window {
         let mut state = self.state.try_borrow_mut().ok()?;
         state.app.now = Instant::now();
         let result = react(&mut state);
+        if self.resized.take() {
+            // SetWindowPos can deliver several nested size and DPI changes. Use the final window,
+            // not a saved message pointer or the scale from an intermediate monitor.
+            let dpi = unsafe { GetDpiForWindow(self.handle) };
+            if dpi != 0 {
+                state.app.scale = dpi as f32 / 96.0;
+                if !unsafe { IsIconic(self.handle) }.as_bool() {
+                    state.app.maximized = unsafe { IsZoomed(self.handle) }.as_bool();
+                }
+                state.app.dirty = true;
+            }
+        }
         let requests = std::mem::take(&mut state.app.requests);
         let (dirty, wake) = (state.app.dirty, state.app.next_wake());
         let hidden = state.app.hidden;
@@ -967,11 +982,15 @@ impl Window {
             }
             WM_SIZE => {
                 if wparam.0 as u32 != SIZE_MINIMIZED {
-                    self.with(|state| {
+                    let updated = self.with(|state| {
                         state.app.maximized = wparam.0 as u32 == SIZE_MAXIMIZED;
                         state.app.dirty = true;
                     });
-                    let _ = unsafe { UpdateWindow(handle) };
+                    if updated.is_some() {
+                        let _ = unsafe { UpdateWindow(handle) };
+                    } else {
+                        self.resized.set(true);
+                    }
                 }
                 DONE
             }
@@ -987,10 +1006,13 @@ impl Window {
                 DONE
             }
             WM_DPICHANGED => {
-                self.with(|state| {
+                let updated = self.with(|state| {
                     state.app.scale = (wparam.0 & 0xFFFF) as f32 / 96.0;
                     state.app.dirty = true;
                 });
+                if updated.is_none() {
+                    self.resized.set(true);
+                }
                 let area = unsafe { *(lparam.0 as *const RECT) };
                 let (width, height) = (area.right - area.left, area.bottom - area.top);
                 let _ = unsafe { SetWindowPos(handle, None, area.left, area.top, width, height, SWP_NOZORDER | SWP_NOACTIVATE) };

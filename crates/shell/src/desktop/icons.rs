@@ -2,7 +2,7 @@
 //! The view may enumerate items after it returns from CreateViewWindow.
 use crate::{Monitor, Rect, store, text::taken};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, btree_map::Entry};
 use std::path::Path;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
@@ -103,6 +103,9 @@ pub(super) struct Layout {
     saved: Snapshot,
     // Only unmatched slots are eligible on subsequent enumeration events.
     pending: BTreeMap<String, Slot>,
+    // DefView parks out-of-bounds items on a temporarily smaller desktop.
+    // Remember that placement only until the next layout change or user move.
+    parked: BTreeMap<String, POINT>,
     first_batch: bool,
 }
 
@@ -208,6 +211,7 @@ impl Layout {
     fn from_snapshot(saved: Snapshot) -> Self {
         Self {
             pending: saved.slots.clone(),
+            parked: BTreeMap::new(),
             saved,
             first_batch: true,
         }
@@ -220,6 +224,7 @@ impl Layout {
             self.saved = saved;
         }
         self.pending.clone_from(&self.saved.slots);
+        self.parked.clear();
     }
 
     fn align_legacy(&mut self, screens: &[Monitor]) {
@@ -312,6 +317,7 @@ impl Layout {
         ));
         for (_, key, _) in moves {
             self.pending.remove(&key);
+            self.parked.remove(&key);
         }
         Ok(true)
     }
@@ -330,18 +336,29 @@ impl Layout {
         for (index, key) in items {
             self.first_batch = false;
             let mut newcomer = None;
+            let mut located = None;
             if let Some(key) = key {
                 if let Some(slot) = self.pending.get(&key) {
                     if let Some(at) = slot.at(area, screens) {
                         targets.push((index, key, at));
                         continue;
                     }
+                    if slot.origin.is_some()
+                        && screens.iter().any(|s| s.name == slot.monitor)
+                        && let Entry::Vacant(parked) = self.parked.entry(key)
+                        && let Some(at) = position(index)
+                        && Slot::from(at, area, screens)
+                            .is_some_and(|s| s.at(area, screens) == Some(at))
+                    {
+                        parked.insert(at);
+                        located = Some(at);
+                    }
                 } else if first {
                     newcomer = Some(key);
                 }
             }
             if spacing.is_some() {
-                others.push((index, newcomer));
+                others.push((index, newcomer, located));
             }
         }
         let Some(step) = spacing else { return targets };
@@ -355,14 +372,16 @@ impl Layout {
         let mut incoming = Vec::new();
         // A new icon may have been auto-placed exactly on a returning
         // icon's saved location. Only that first-batch tie is provisional.
-        let occupied = others.iter().any(|(_, key)| key.is_some()).then(|| {
+        let occupied = others.iter().any(|(_, key, _)| key.is_some()).then(|| {
             targets
                 .iter()
                 .map(|t| (t.2.x, t.2.y))
                 .collect::<HashSet<_>>()
         });
-        for (index, newcomer) in others {
-            let Some(at) = position(index) else { continue };
+        for (index, newcomer, located) in others {
+            let Some(at) = located.or_else(|| position(index)) else {
+                continue;
+            };
             if let Some(key) = newcomer
                 && occupied
                     .as_ref()
@@ -413,9 +432,35 @@ impl Layout {
         area: Rect,
         screens: &[Monitor],
     ) -> Result<()> {
-        let next = self.saved.positions(view, area, screens)?;
+        let mut next = self.saved.positions(view, area, screens)?;
+        self.keep_placements(&mut next, area, screens);
         self.save_snapshot(file, next)?;
         Ok(())
+    }
+
+    fn keep_placements(&mut self, next: &mut Snapshot, area: Rect, screens: &[Monitor]) {
+        for (key, current) in &mut next.slots {
+            let Some(original) = self.saved.slots.get(key) else {
+                continue;
+            };
+            if *original == *current || original.origin.is_none() {
+                continue;
+            }
+            let observed = current.at(area, screens);
+            let keep = match original.at(area, screens) {
+                // A projected pixel may have lost precision at a lower DPI.
+                // Keep its original units when the user has not moved it.
+                Some(at) => observed == Some(at),
+                None if self.pending.contains_key(key) => observed.is_none_or(|at| {
+                    // Enumeration may not have supplied a position at restore.
+                    *self.parked.entry(key.clone()).or_insert(at) == at
+                }),
+                None => false,
+            };
+            if keep {
+                current.clone_from(original);
+            }
+        }
     }
 
     fn save_snapshot(&mut self, file: &Path, next: Snapshot) -> std::io::Result<bool> {
@@ -425,6 +470,18 @@ impl Layout {
             return Ok(false);
         }
         next.write(file)?;
+        // Only retire a pending fallback after its replacement is durable.
+        self.parked.retain(|key, _| {
+            if next
+                .slots
+                .get(key)
+                .is_some_and(|slot| self.saved.slots.get(key) != Some(slot))
+            {
+                self.pending.remove(key);
+                return false;
+            }
+            true
+        });
         self.saved = next;
         Ok(true)
     }
