@@ -342,7 +342,8 @@ impl Host {
             // Do not wait for visibility or an input event to enable audio
             // and network status, even on a locked or covered desktop.
             if std::mem::take(&mut self.first_desktop_frame) {
-                program.engine.after_desktop_frame();
+                let program = &mut *program;
+                program.engine.after_desktop_frame(&program.state);
             }
             self.pages.write(&program);
             if program.trouble {

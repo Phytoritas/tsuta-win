@@ -48,6 +48,18 @@ fn named(index: i32) -> (i32, Option<String>) {
 }
 
 #[test]
+fn only_an_exact_first_batch_can_use_the_early_grid() {
+    let layout = Layout::from_snapshot(snapshot(3));
+    assert!(!layout.complete(&[named(0), named(1)]));
+    assert!(!layout.complete(&[named(0), named(1), named(3)]));
+    assert!(!layout.complete(&[named(0), named(1), named(1)]));
+    assert!(!layout.complete(&[named(0), named(1), (2, None)]));
+    assert!(layout.complete(&[named(2), named(0), named(1)]));
+    assert!(layout.first_batch);
+    assert_eq!(layout.pending.len(), 3);
+}
+
+#[test]
 fn a_new_login_icon_yields_to_the_saved_grid_only_on_the_first_batch() {
     let mut layout = Layout::from_snapshot(snapshot(35));
     let screens = displays();

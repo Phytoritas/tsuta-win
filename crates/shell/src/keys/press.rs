@@ -119,6 +119,7 @@ pub(super) enum Act {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Press {
     win: Option<VIRTUAL_KEY>,
+    win_missing_since: Option<u32>,
     last_task_escape: Option<u32>,
     alone: bool,
     /// Another key went down during this press.
@@ -219,6 +220,7 @@ impl Press {
         }
         let modified = || held(VK_CONTROL) || held(VK_SHIFT) || held(VK_MENU);
         if matches!(key, VK_LWIN | VK_RWIN) {
+            self.win_missing_since = None;
             if down {
                 // The asynchronous state still describes the previous event.
                 if held(key) {
@@ -272,7 +274,19 @@ impl Press {
             }
             Capture
         } else {
-            if !self.win.is_some_and(&held) || held(key) || (held(VK_LWIN) && held(VK_RWIN)) {
+            let Some(win) = self.win else { return Pass };
+            if !held(win) {
+                // A release on another desktop may never reach us. A single
+                // asynchronous read can be transient, so require a second one
+                // beyond the repeat interval. Neither needs an extra key poll.
+                let since = *self.win_missing_since.get_or_insert(time);
+                if time.wrapping_sub(since) > REPEAT_GAP_MS {
+                    self.win = None;
+                }
+                return Pass;
+            }
+            self.win_missing_since = None;
+            if held(key) || (held(VK_LWIN) && held(VK_RWIN)) {
                 return Pass;
             }
             match key {

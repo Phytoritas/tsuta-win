@@ -169,8 +169,13 @@ pub(super) fn install(window: HWND, keys: Option<SwitchKeys>) {
 }
 
 pub(super) fn watches(key: VIRTUAL_KEY) -> bool {
-    matches!(key, VK_MENU | VK_LMENU | VK_RMENU | VK_TAB | VK_OEM_3)
-        || ALT.with_borrow(|press| press.watches(key))
+    ALT.with_borrow(|press| press.watches(key))
+}
+
+/// Injected keys do not always carry LLKHF_ALTDOWN. Keep the same fallback
+/// as an active switch, without polling the other modifiers for a plain Tab.
+pub(super) fn held() -> bool {
+    LINK.with_borrow(Option::is_some) && read(VK_MENU) < 0
 }
 
 pub(super) fn key(
@@ -178,7 +183,8 @@ pub(super) fn key(
     keeper: WindowId,
     key: VIRTUAL_KEY,
     down: bool,
-    event: &KBDLLHOOKSTRUCT,
+    time: u32,
+    alt_down: bool,
 ) -> bool {
     LINK.with_borrow(|link| {
         let Some(link) = link else { return false };
@@ -187,7 +193,7 @@ pub(super) fn key(
                 Some(window),
                 what,
                 WPARAM(id as usize),
-                LPARAM(event.time as isize),
+                LPARAM(time as isize),
             )
             .is_ok()
         };
@@ -198,7 +204,7 @@ pub(super) fn key(
         let active = ALT.with_borrow(|press| link.current(press.active));
         let held = if down && (active || matches!(key, VK_TAB | VK_OEM_3)) {
             Modifiers {
-                alt: event.flags.contains(LLKHF_ALTDOWN) || read(VK_MENU) < 0,
+                alt: alt_down || read(VK_MENU) < 0,
                 shift: read(VK_SHIFT) < 0,
                 ctrl: read(VK_CONTROL) < 0,
                 win: read(VK_LWIN) < 0 || read(VK_RWIN) < 0,

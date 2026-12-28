@@ -73,6 +73,9 @@ impl Drop for Shared {
 pub(super) struct Browser {
     pub window: WindowId,
     pub state: PathBuf,
+    // Keep the view's own namespace on this apartment. IncludeObject can
+    // run once per desktop item, including every refresh and batch.
+    pub folder: IShellFolder,
 }
 
 impl IOleWindow_Impl for Browser_Impl {
@@ -96,7 +99,7 @@ fn visit(path: PathBuf) -> bool {
 
 impl ICommDlgBrowser_Impl for Browser_Impl {
     fn IncludeObject(&self, _: Ref<IShellView>, item: *const Common::ITEMIDLIST) -> Result<()> {
-        if super::visibility::include(item) {
+        if super::visibility::include(&self.folder, item) {
             Ok(())
         } else {
             Err(Error::from_hresult(S_FALSE))

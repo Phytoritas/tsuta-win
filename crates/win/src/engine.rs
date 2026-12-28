@@ -41,7 +41,7 @@ pub trait Engine {
     fn begin(&mut self, _state: &State) {}
 
     /// Once, after the first desktop draw pass, including a covered monitor.
-    fn after_desktop_frame(&mut self) {}
+    fn after_desktop_frame(&mut self, _state: &State) {}
 
     /// Changes the state at once where that is possible, and hands the rest on. Never waits.
     fn carry_out(&mut self, state: &mut State, command: Command) -> Reply;

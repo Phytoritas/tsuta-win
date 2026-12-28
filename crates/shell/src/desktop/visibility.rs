@@ -138,7 +138,7 @@ fn desktop_child(path: String) -> bool {
         })
 }
 
-pub(super) fn include(id: *const Common::ITEMIDLIST) -> bool {
+pub(super) fn include(folder: &IShellFolder, id: *const Common::ITEMIDLIST) -> bool {
     if id.is_null() || hidden() {
         return false;
     }
@@ -146,15 +146,14 @@ pub(super) fn include(id: *const Common::ITEMIDLIST) -> bool {
     // before trying the canonical name, never compare localized labels.
     unsafe {
         let mut item = SHDESCRIPTIONID::default();
-        if let Ok(folder) = SHGetDesktopFolder()
-            && SHGetDataFromIDListW(
-                &folder,
-                id,
-                SHGDFIL_DESCRIPTIONID,
-                (&raw mut item).cast(),
-                size_of::<SHDESCRIPTIONID>() as i32,
-            )
-            .is_ok()
+        if SHGetDataFromIDListW(
+            folder,
+            id,
+            SHGDFIL_DESCRIPTIONID,
+            (&raw mut item).cast(),
+            size_of::<SHDESCRIPTIONID>() as i32,
+        )
+        .is_ok()
         {
             if item.dwDescriptionId == SHDID_ROOT_REGITEM.0 as u32 && item.clsid != GUID::zeroed() {
                 return visible(&format!("{{{:?}}}", item.clsid));

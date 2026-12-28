@@ -29,6 +29,7 @@ const VOLUMES: usize = 4;
 const SLIDE: usize = 5;
 const REFRESH: usize = 6;
 const REPAIR: usize = 7;
+const FIRST_GRID: usize = 8;
 pub(super) const WORK_CHANGED: u32 = WM_APP + 108;
 
 pub(super) fn repair_after_drag(window: HWND) {
@@ -173,12 +174,14 @@ impl Desktop {
         let root = Root::new(area)?;
         super::root_opened();
         let window = root.window;
+        let folder = unsafe { SHGetDesktopFolder()? };
+        let view: IShellView = unsafe { folder.CreateViewObject(window)? };
         let browser: IShellBrowser = Browser {
             window: window.into(),
             state: home.join("desktop-view.dat"),
+            folder,
         }
         .into();
-        let view: IShellView = unsafe { SHGetDesktopFolder()?.CreateViewObject(window)? };
         let flags = FWF_DESKTOP
             | FWF_TRANSPARENT
             | FWF_NOCLIENTEDGE
@@ -363,11 +366,12 @@ impl Desktop {
                     unsafe { SetTimer(Some(window), SAVE, 1200, None) };
                 }
             }
-            RESTORE => {
-                let refreshed = std::mem::take(&mut self.restoring);
+            FIRST_GRID | RESTORE => {
+                let early = timer == FIRST_GRID;
+                let refreshed = !early && std::mem::take(&mut self.restoring);
                 let moved = self
                     .layout
-                    .restore(&self.icons, self.view_area, &self.monitors)
+                    .restore(&self.icons, self.view_area, &self.monitors, early)
                     .unwrap_or(false);
                 if refreshed || moved {
                     self.repaint();
@@ -402,6 +406,12 @@ impl Desktop {
                         match msg.message {
                             WORK_CHANGED => {
                                 self.place(false);
+                                // Both the view and the tray are ready at sign-in.
+                                // Try the saved grid on the next idle turn, without
+                                // postponing or replacing the normal settled pass.
+                                if self.restoring {
+                                    SetTimer(Some(window), FIRST_GRID, USER_TIMER_MINIMUM, None);
+                                }
                                 continue;
                             }
                             wallpaper::CHANGED => {

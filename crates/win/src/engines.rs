@@ -253,6 +253,13 @@ impl Engines {
             Mode::Beside if state.settings.instead => options.bars.mode = Mode::Instead,
             mode => state.settings.instead = mode == Mode::Instead,
         }
+        let mut shell = Shell::new(home, options, sink);
+        if keeps_room && tsuta_shell::desktop::active() {
+            // Progman already belongs to us. Reserve the work areas and let
+            // the tray answer clients while the drawing device is created.
+            // Placement events queue in the mailbox until the host is ready.
+            shell.start(Service::Bars);
+        }
         state.moments.folders = kept.download_folders();
         let colours = colours::Colours::new(home, keeps_room);
         let pins = Pins::open(home);
@@ -284,7 +291,7 @@ impl Engines {
             home: home.to_owned(),
             mail,
             post,
-            shell: Shell::new(home, options, sink),
+            shell,
             kept,
             tasks: Default::default(),
             to: Default::default(),
@@ -339,21 +346,27 @@ impl Engines {
             startup,
         };
         state.day.recording = state.settings.record_day;
-        if real {
-            engines.system(crate::session::Action::ReadPower, &state);
-        }
-        if real {
-            engines.resume_places(state.settings.folder_icons);
-            if state.settings.folder_icons.is_some() {
-                engines.follow_desktop();
-            }
-        }
-        if home.join("agenda.dat").is_file() {
-            engines.start_agenda();
+        if !tsuta_shell::desktop::active() {
+            engines.background(&state);
         }
         engines.list_apps(&mut state);
         engines.see_weather(&mut state);
         Ok((engines, state))
+    }
+
+    // Leave icon enumeration and the first bar frame ahead of optional
+    // service queries and icon maintenance, not ahead of input listeners.
+    fn background(&mut self, state: &State) {
+        if state.session.real {
+            self.system(crate::session::Action::ReadPower, state);
+            self.resume_places(state.settings.folder_icons);
+            if state.settings.folder_icons.is_some() && self.desktop_folders.is_none() {
+                self.follow_desktop();
+            }
+        }
+        if self.home.join("agenda.dat").is_file() {
+            self.start_agenda();
+        }
     }
 
     // Programs.
@@ -1346,26 +1359,24 @@ impl Engines {
 
 impl Engine for Engines {
     fn begin(&mut self, state: &State) {
-        self.watch_rings(state);
-        if personal::allowed(self.keeps_room) {
-            self.windows_choices(None);
-        }
-        if tsuta_shell::desktop::active() {
+        let desktop = tsuta_shell::desktop::active();
+        if desktop {
             self.wall(state);
         } else {
             self.desktop_changed(state);
         }
-        if self.keeps_room {
-            self.shell.start(Service::Bars);
-        } else {
+        if !self.keeps_room {
             self.start_colours(state);
+        } else if !desktop {
+            // Do not touch the Explorer taskbar until our bar can take over.
+            self.shell.start(Service::Bars);
         }
         if let Some(startup) = &self.startup {
             startup.make_known();
         }
         SERVICES.into_iter().for_each(|service| self.shell.start(service));
-        if !tsuta_shell::desktop::active() {
-            self.after_desktop_frame();
+        if !desktop {
+            self.after_desktop_frame(state);
         }
         if self.keeps_room && self.keys {
             if let Some(keys) = &state.switches.keys {
@@ -1386,7 +1397,14 @@ impl Engine for Engines {
         }
     }
 
-    fn after_desktop_frame(&mut self) {
+    fn after_desktop_frame(&mut self, state: &State) {
+        if tsuta_shell::desktop::active() {
+            self.background(state);
+        }
+        self.watch_rings(state);
+        if personal::allowed(self.keeps_room) && self.windows_request == 0 {
+            self.windows_choices(None);
+        }
         STATUS.into_iter().for_each(|service| self.shell.start(service));
     }
 

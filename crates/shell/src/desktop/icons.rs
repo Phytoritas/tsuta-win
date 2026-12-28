@@ -244,14 +244,31 @@ impl Layout {
         }
     }
 
+    // Counts alone can't distinguish a returning item from a new one. Leave
+    // an incomplete first batch untouched until DefView finishes enumerating.
+    fn complete(&self, items: &[(i32, Option<String>)]) -> bool {
+        if items.len() != self.pending.len() || items.is_empty() {
+            return false;
+        }
+        let mut seen = HashSet::with_capacity(items.len());
+        items.iter().all(|(_, name)| {
+            name.as_ref()
+                .is_some_and(|key| self.pending.contains_key(key) && seen.insert(key))
+        })
+    }
+
     pub fn restore(
         &mut self,
         view: &IFolderView2,
         area: Rect,
         screens: &[Monitor],
+        early: bool,
     ) -> Result<bool> {
         // Return whether a visible item was positioned. DefView can add
         // another batch of items well after the first restore timer.
+        if early && !self.first_batch {
+            return Ok(false);
+        }
         if self.pending.is_empty() {
             self.first_batch = false;
             return Ok(false);
@@ -261,20 +278,28 @@ impl Layout {
             self.first_batch = false;
             return Ok(false);
         }
-        self.align_legacy(screens);
         let count = unsafe { view.ItemCount(SVGIO_ALLVIEW)? };
+        if early && count as usize != self.pending.len() {
+            return Ok(false);
+        }
+        let items = (0..count).map(|index| (index, name(view, index)));
+        self.align_legacy(screens);
         let mut spacing = POINT::default();
         let snap = flags & FWF_SNAPTOGRID.0 as u32 != 0
             && unsafe { view.GetSpacing(&mut spacing) }.is_ok()
             && spacing.x > 1
             && spacing.y > 1;
-        let moves = self.plan(
-            area,
-            screens,
-            snap.then_some(spacing),
-            (0..count).map(|index| (index, name(view, index))),
-            |index| position(view, index),
-        );
+        let step = snap.then_some(spacing);
+        let locate = |index| position(view, index);
+        let moves = if early {
+            let items: Vec<_> = items.collect();
+            if !self.complete(&items) {
+                return Ok(false);
+            }
+            self.plan(area, screens, step, items.into_iter(), locate)
+        } else {
+            self.plan(area, screens, step, items, locate)
+        };
         // Submit a single move, including swaps. Moving items one by one
         // allows the list to snap onto a cell its old occupant hasn't left.
         if moves.is_empty() {

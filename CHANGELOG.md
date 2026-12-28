@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.12
+
+### Improved
+
+- At sign-in, Tsuta Win reserves the taskbar area while the drawing device starts. Background checks for system settings and folder colours wait until the first drawing pass.
+- The desktop reuses its folder interface across icons. It can restore positions as soon as the visible items match the saved layout. If items are missing or new, it waits for the usual placement pass.
+- Search uses less temporary memory when saving a large index after files are removed. Existing search data and saved folder bookmarks keep the same format.
+- Ordinary typing skips input language checks for keys that cannot change the language. Plain Tab and grave accent need fewer modifier checks. Shortcuts and language switching remain available.
+
 ## 0.3.11
 
 ### Added

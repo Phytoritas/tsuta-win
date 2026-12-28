@@ -66,6 +66,44 @@ pub struct Memory {
     pub rest: usize,
 }
 
+/// Renumber survivors without keeping a second ID for every entry during a
+/// save. Each group of 32 needs just the number of earlier survivors and
+/// one bit per entry. With only spelling changes the numbering is unchanged.
+struct PackedNumbers(Vec<(u32, u32)>);
+
+impl PackedNumbers {
+    fn new(index: &Index) -> Self {
+        if index.gone == 0 {
+            return Self(Vec::new());
+        }
+        let mut groups = Vec::with_capacity(index.len().div_ceil(32));
+        let mut earlier = 0;
+        for chunk in index.about.chunks(32) {
+            let mut live = 0u32;
+            for (bit, &about) in chunk.iter().enumerate() {
+                live |= u32::from(about & KIND != GONE) << bit;
+            }
+            groups.push((earlier, live));
+            earlier += live.count_ones();
+        }
+        debug_assert_eq!(earlier as usize, index.count());
+        Self(groups)
+    }
+
+    fn get(&self, old: u32) -> u32 {
+        if old == NONE || self.0.is_empty() {
+            return old;
+        }
+        let (earlier, live) = self.0[old as usize / 32];
+        let bit = 1u32 << (old % 32);
+        if live & bit == 0 {
+            return NONE;
+        }
+        // Only survivors before this bit contribute to its new number.
+        earlier + (live & (bit - 1)).count_ones()
+    }
+}
+
 /// Exact below 128 MB and to eight digits above.
 pub(crate) fn pack_size(size: u64) -> u32 {
     let shift = (64 - size.leading_zeros()).saturating_sub(27).min(31);
@@ -503,51 +541,31 @@ impl Index {
         fresh.visibility(at, self.hidden(id), self.away(id));
     }
 
+    fn survivors(&self) -> impl Iterator<Item = usize> {
+        (0..self.len()).filter(|&id| self.exists(id as u32))
+    }
+
     /// Columns in a packed file have known offsets. Only the translation of old
     /// numbers and the reverse lookup table must survive across output blocks.
     pub(crate) fn packed_shape(&self) -> (usize, usize, usize) {
-        let names = (0..self.len())
-            .filter(|&id| self.exists(id as u32))
+        let names = self
+            .survivors()
             .map(|id| self.extent(id).len())
             .sum::<usize>()
             + PAD;
         (self.count(), names, self.table_size())
     }
 
-    /// Give the surviving entries the same numbers as compact() would.
-    fn packed_numbers(&self) -> Vec<u32> {
-        let mut next = 0;
-        (0..self.len() as u32)
-            .map(|id| {
-                if self.exists(id) {
-                    next += 1;
-                    next - 1
-                } else {
-                    NONE
-                }
-            })
-            .collect()
-    }
-
-    fn packed_parent(&self, id: usize, numbers: &[u32]) -> u32 {
-        match self.parent[id] {
-            NONE => NONE,
-            old => numbers[old as usize],
-        }
-    }
-
     pub(crate) fn packed_blocks(
         &self,
         mut write: impl FnMut(&Index) -> std::io::Result<()>,
     ) -> std::io::Result<Column<u32>> {
-        let numbers = self.packed_numbers();
+        let numbers = PackedNumbers::new(self);
         let lookup = || {
             let mut table = Column::filled(self.table_size(), NONE);
-            for (id, &new) in numbers.iter().enumerate() {
-                if new != NONE {
-                    let parent = self.packed_parent(id, &numbers);
-                    Self::insert_slot(&mut table, new, hash(parent, self.name(id).keys()));
-                }
+            for (new, id) in self.survivors().enumerate() {
+                let parent = numbers.get(self.parent[id]);
+                Self::insert_slot(&mut table, new as u32, hash(parent, self.name(id).keys()));
             }
             table
         };
@@ -562,12 +580,9 @@ impl Index {
                 });
             let mut batch = Index::default();
             let mut offset = 0;
-            for (id, &new) in numbers.iter().enumerate() {
-                if new == NONE {
-                    continue;
-                }
+            for id in self.survivors() {
                 let at = batch.len();
-                self.append_to(id, &mut batch, self.packed_parent(id, &numbers), offset);
+                self.append_to(id, &mut batch, numbers.get(self.parent[id]), offset);
                 self.append_features(id, &mut batch, at);
                 // Only a full sieve block can be flushed before the final block.
                 if batch.len().is_multiple_of(crate::sieve::BLOCK)
@@ -601,18 +616,16 @@ impl Index {
     pub fn compact(&self) -> Index {
         let mut fresh = Index::new();
         fresh.names.truncate(0);
-        let numbers = self.packed_numbers();
-        for (id, &new) in numbers.iter().enumerate() {
-            if new != NONE {
-                self.append_to(id, &mut fresh, self.packed_parent(id, &numbers), 0);
-                self.append_features(id, &mut fresh, new as usize);
-            }
+        let numbers = PackedNumbers::new(self);
+        for (new, id) in self.survivors().enumerate() {
+            self.append_to(id, &mut fresh, numbers.get(self.parent[id]), 0);
+            self.append_features(id, &mut fresh, new);
         }
         fresh.names.extend(&[0; PAD]);
         fresh.used = self
             .used
             .iter()
-            .map(|&(id, points)| (numbers[id as usize], points))
+            .map(|&(id, points)| (numbers.get(id), points))
             .filter(|&(id, _)| id != NONE)
             .collect();
         fresh.altered = self.altered;
@@ -880,6 +893,45 @@ mod tests {
 
     fn root(index: &mut Index) -> u32 {
         index.put_root(&["Home"], &units("C:\\Home"), 0)
+    }
+
+    #[test]
+    fn packed_numbers_preserve_parents_and_uses_across_empty_groups() {
+        let mut index = Index::new();
+        let home = root(&mut index);
+        for n in 1..=128 {
+            let name = units(&format!("folder-{n}"));
+            assert_eq!(index.put(home, &name, true, 0, 0).0, n);
+        }
+        let file = index.put(95, &units("엽록소.csv"), false, 17, 3).0;
+        let unchanged = PackedNumbers::new(&index);
+        assert!(unchanged.0.is_empty());
+        assert_eq!(unchanged.get(file), file);
+        index.set_used(vec![(32, 1.0), (95, 2.0), (file, 3.0)]);
+        for old in 31..=64 {
+            index.remove(old);
+        }
+        index.remove(127);
+
+        // A full empty group, both ends of neighbouring groups and a
+        // partial final group. Check against independent sequential IDs.
+        let numbers = PackedNumbers::new(&index);
+        assert_eq!(numbers.get(NONE), NONE);
+        let mut next = 0;
+        for old in 0..=file {
+            if matches!(old, 31..=64 | 127) {
+                assert_eq!(numbers.get(old), NONE);
+            } else {
+                assert_eq!(numbers.get(old), next);
+                next += 1;
+            }
+        }
+        let packed = index.compact();
+        assert!(packed.is_sound());
+        assert_eq!(packed.used, [(61, 2.0), (94, 3.0)]);
+        let path = units(r"C:\Home\folder-95\엽록소.csv");
+        assert_eq!(packed.find_path(&path), Some(94));
+        assert_eq!(packed.path(94), path);
     }
 
     #[test]

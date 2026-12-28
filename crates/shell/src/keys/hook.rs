@@ -58,63 +58,48 @@ fn remember(state: Option<State>) {
     STATE.set(state);
 }
 
-/// Most typing needs neither a copy of every shortcut record nor a scan for repeats.
-/// Keep the IME informed and leave ordinary keys with the foreground application.
-fn typing(key: VIRTUAL_KEY) -> bool {
-    IDLE.get()
-        && !matches!(
-            key,
-            VK_LWIN | VK_RWIN | VK_SNAPSHOT | VK_ESCAPE | VK_APPS | VK_F10
-        )
-        && !alt::watches(key)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route {
+    Pass,
+    Input,
+    Shortcut { alt_down: bool },
 }
 
-#[test]
-fn typing_skips_only_idle_keys_and_resumes_after_the_last_release() {
-    let mut state = State {
-        window: HWND::default(),
-        keeper: WindowId::default(),
-        take: Take {
-            start: true,
-            ..Take::default()
-        },
-        press: Press::default(),
-    };
-    remember(Some(state));
-    for key in [VK_A, VK_S, VK_1, VK_SHIFT, VK_HANGUL, VK_SPACE] {
-        assert!(typing(key));
+/// Only the keys that can change the input language need the IME tracker.
+/// A pending shortcut, including its repeats and release, always goes first.
+fn route(event: &KBDLLHOOKSTRUCT, alt_held: impl FnOnce() -> bool) -> Route {
+    let key = VIRTUAL_KEY(event.vkCode as u16);
+    // Tools, remote sessions and the screen keyboard also inject real input.
+    if event.dwExtraInfo == OWN || key == UNUSED {
+        return Route::Pass;
     }
-    for key in [
-        VK_LWIN,
-        VK_RWIN,
-        VK_SNAPSHOT,
-        VK_ESCAPE,
-        VK_APPS,
-        VK_F10,
-        VK_MENU,
-        VK_LMENU,
-        VK_RMENU,
-        VK_TAB,
-        VK_OEM_3,
-    ] {
-        assert!(!typing(key));
+    let alt_down = event.flags.contains(LLKHF_ALTDOWN);
+    if !IDLE.get()
+        || matches!(
+            key,
+            VK_LWIN
+                | VK_RWIN
+                | VK_SNAPSHOT
+                | VK_ESCAPE
+                | VK_APPS
+                | VK_F10
+                | VK_MENU
+                | VK_LMENU
+                | VK_RMENU
+        )
+        || alt::watches(key)
+    {
+        return Route::Shortcut { alt_down };
     }
-    state.press.key(state.take, VK_LWIN, true, 0, |_| false);
-    remember(Some(state));
-    assert!(!typing(VK_SHIFT));
-    let chord = |k| k == VK_LWIN || k == VK_SHIFT;
-    assert_eq!(
-        state.press.key(state.take, VK_S, true, 1, chord),
-        Act::Capture
-    );
-    state.press.key(state.take, VK_LWIN, false, 2, chord);
-    remember(Some(state));
-    assert!(!typing(VK_S));
-    state.press.key(state.take, VK_S, false, 3, |_| false);
-    remember(Some(state));
-    assert!(typing(VK_S));
-    remember(None);
-    assert!(!typing(VK_S));
+    match key {
+        VK_TAB | VK_OEM_3 if !event.flags.contains(LLKHF_UP) && (alt_down || alt_held()) => {
+            Route::Shortcut { alt_down: true }
+        }
+        // system::input::hear handles Win and Alt through the shortcut path above.
+        VK_HANGUL | VK_SPACE | VK_SHIFT | VK_LSHIFT | VK_RSHIFT | VK_CONTROL | VK_LCONTROL
+        | VK_RCONTROL => Route::Input,
+        _ => Route::Pass,
+    }
 }
 
 fn ask_capture(key: VIRTUAL_KEY) -> bool {
@@ -163,125 +148,134 @@ fn interrupt(mut state: State) {
 unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let event = unsafe { &*(l.0 as *const KBDLLHOOKSTRUCT) };
-        let key = VIRTUAL_KEY(event.vkCode as u16);
-        let down = !event.flags.contains(LLKHF_UP);
-        // Other tools use the same unused key to keep Start closed.
-        let external = event.dwExtraInfo != OWN && key != UNUSED;
-        if external && typing(key) {
-            crate::system::input::hear(key, down, event.flags.contains(LLKHF_EXTENDED));
-        } else if external && let Some(mut state) = STATE.get() {
-            let post = |message| unsafe {
-                PostMessageW(Some(state.window), message, WPARAM(0), LPARAM(0)).is_ok()
-            };
-            if key == VK_ESCAPE
-                && state.press.task_escape(
-                    super::TASKS.load(std::sync::atomic::Ordering::Acquire),
-                    down,
-                    event.time,
-                    |k| read(k) < 0,
-                    || post(TASKS),
-                )
-            {
-                remember(Some(state));
-                return LRESULT(1);
-            }
-            if state.take.start && crate::desk_menu::key(key, down) {
-                return LRESULT(1);
-            }
-            if down && key == VK_ESCAPE {
-                crate::snap::escape();
-            }
-            state.take.snap = state.take.start && crate::snap::listening();
-            crate::system::input::hear(key, down, event.flags.contains(LLKHF_EXTENDED));
-            if matches!(key, VK_LWIN | VK_RWIN) {
-                LAST.set(Some(Instant::now()));
-            }
-            let alone = state.press.alone().is_some();
-            let act = state
-                .press
-                .key(state.take, key, down, event.time, |k| read(k) < 0);
-            remember(Some(state));
-            if state.take.start && down && matches!(key, VK_LWIN | VK_RWIN) && read(key) >= 0 {
-                Win.ask(state.keeper);
-            }
-            match act {
-                Act::Mask => {
-                    MASKED.set(false);
-                    post(MASK);
-                }
-                Act::Start => {
-                    // A short press on a busy PC ends before the message arrives. This is the last moment.
-                    if !MASKED.get() {
-                        MASKED.set(mask());
-                    }
-                    post(START);
-                }
-                Act::Explorer => {
-                    post(EXPLORER);
-                }
-                Act::Trellis if post(TRELLIS) => return LRESULT(1),
-                Act::Capture if ask_capture(key) && post(CAPTURE) => return LRESULT(1),
-                Act::Snap
-                    if Win.ready()
-                        && unsafe {
-                            PostMessageW(
-                                Some(state.window),
-                                SNAP,
-                                WPARAM(key.0.into()),
-                                LPARAM(GetForegroundWindow().0 as isize),
-                            )
-                            .is_ok()
-                        } =>
-                {
-                    return LRESULT(1);
-                }
-                Act::Notifications
-                    if Win.ready() && alt::bar_ready(None) && post(NOTIFICATIONS) =>
-                {
-                    return LRESULT(1);
-                }
-                Act::QuickSettings
-                    if Win.ready() && alt::bar_ready(None) && post(QUICK_SETTINGS) =>
-                {
-                    return LRESULT(1);
-                }
-                Act::Shortcut(action)
-                    if ask_bar(
-                        state.window,
-                        Shortcut {
-                            action,
-                            key,
-                            time: event.time,
-                        },
-                    ) =>
-                {
-                    return LRESULT(1);
-                }
-                Act::Trellis
-                | Act::Capture
-                | Act::Notifications
-                | Act::QuickSettings
-                | Act::Shortcut(_)
-                | Act::Snap => {
-                    state.press.pass(key);
-                    remember(Some(state));
-                    post(INTERRUPTED);
-                }
-                Act::Cover => {
-                    mask();
-                }
-                Act::Eat => return LRESULT(1),
-                Act::Pass if alone && state.press.alone().is_none() => {
-                    post(INTERRUPTED);
-                }
-                Act::Pass => {}
-            }
-            if state.take.start && alt::key(state.window, state.keeper, key, down, event) {
-                return LRESULT(1);
-            }
+        match route(event, alt::held) {
+            Route::Input => hear(event),
+            Route::Shortcut { alt_down } if shortcut(event, alt_down) => return LRESULT(1),
+            _ => {}
         }
     }
     unsafe { CallNextHookEx(None, code, w, l) }
+}
+
+fn hear(event: &KBDLLHOOKSTRUCT) {
+    crate::system::input::hear(
+        VIRTUAL_KEY(event.vkCode as u16),
+        !event.flags.contains(LLKHF_UP),
+        event.flags.contains(LLKHF_EXTENDED),
+    );
+}
+
+// Keep the large Win shortcut records off the stack of an ordinary key.
+#[inline(never)]
+fn shortcut(event: &KBDLLHOOKSTRUCT, alt_down: bool) -> bool {
+    let Some(mut state) = STATE.get() else {
+        return false;
+    };
+    let key = VIRTUAL_KEY(event.vkCode as u16);
+    let down = !event.flags.contains(LLKHF_UP);
+    let post = |message| unsafe {
+        PostMessageW(Some(state.window), message, WPARAM(0), LPARAM(0)).is_ok()
+    };
+    if key == VK_ESCAPE
+        && state.press.task_escape(
+            super::TASKS.load(std::sync::atomic::Ordering::Acquire),
+            down,
+            event.time,
+            |k| read(k) < 0,
+            || post(TASKS),
+        )
+    {
+        remember(Some(state));
+        return true;
+    }
+    if state.take.start && crate::desk_menu::key(key, down) {
+        return true;
+    }
+    if down && key == VK_ESCAPE {
+        crate::snap::escape();
+    }
+    state.take.snap = state.take.start && crate::snap::listening();
+    hear(event);
+    if matches!(key, VK_LWIN | VK_RWIN) {
+        LAST.set(Some(Instant::now()));
+    }
+    let alone = state.press.alone().is_some();
+    let act = state
+        .press
+        .key(state.take, key, down, event.time, |k| read(k) < 0);
+    remember(Some(state));
+    if state.take.start && down && matches!(key, VK_LWIN | VK_RWIN) && read(key) >= 0 {
+        Win.ask(state.keeper);
+    }
+    match act {
+        Act::Mask => {
+            MASKED.set(false);
+            post(MASK);
+        }
+        Act::Start => {
+            // A short press on a busy PC ends before the message arrives. This is the last moment.
+            if !MASKED.get() {
+                MASKED.set(mask());
+            }
+            post(START);
+        }
+        Act::Explorer => {
+            post(EXPLORER);
+        }
+        Act::Trellis if post(TRELLIS) => return true,
+        Act::Capture if ask_capture(key) && post(CAPTURE) => return true,
+        Act::Snap
+            if Win.ready()
+                && unsafe {
+                    PostMessageW(
+                        Some(state.window),
+                        SNAP,
+                        WPARAM(key.0.into()),
+                        LPARAM(GetForegroundWindow().0 as isize),
+                    )
+                    .is_ok()
+                } =>
+        {
+            return true;
+        }
+        Act::Notifications if Win.ready() && alt::bar_ready(None) && post(NOTIFICATIONS) => {
+            return true;
+        }
+        Act::QuickSettings if Win.ready() && alt::bar_ready(None) && post(QUICK_SETTINGS) => {
+            return true;
+        }
+        Act::Shortcut(action)
+            if ask_bar(
+                state.window,
+                Shortcut {
+                    action,
+                    key,
+                    time: event.time,
+                },
+            ) =>
+        {
+            return true;
+        }
+        Act::Trellis
+        | Act::Capture
+        | Act::Notifications
+        | Act::QuickSettings
+        | Act::Shortcut(_)
+        | Act::Snap => {
+            state.press.pass(key);
+            remember(Some(state));
+            post(INTERRUPTED);
+        }
+        Act::Cover => {
+            mask();
+        }
+        Act::Eat => return true,
+        Act::Pass if alone && state.press.alone().is_none() => {
+            post(INTERRUPTED);
+        }
+        Act::Pass => {}
+    }
+    state.take.start && alt::key(state.window, state.keeper, key, down, event.time, alt_down)
 }
 
 unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -670,3 +664,6 @@ fn borrow_key(window: HWND, modifiers: HOT_KEY_MODIFIERS, patience: u64) -> bool
     let _ = unsafe { UnregisterHotKey(Some(window), TURN) };
     arrived
 }
+
+#[cfg(test)]
+mod tests;
