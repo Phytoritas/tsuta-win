@@ -588,18 +588,7 @@ impl Stamp {
     /// The check inside an operation of the shell. That lifts the read-only attribute for a moment before it
     /// asks, and nothing but the time of the last change tells.
     pub fn check_in_shell(&self, path: &Path) -> Result<()> {
-        let file = handle(path, FILE_READ_ATTRIBUTES.0, SHARE)?;
-        let (now, info) = Self::read_info(path, &file)?;
-        let readonly = info.dwFileAttributes & FILE_ATTRIBUTE_READONLY.0 != 0;
-        let lifted = Self {
-            changed: self.changed,
-            revision: self.revision,
-            ..now
-        };
-        if self.same_version(path, &now) || (readonly && lifted == *self) {
-            return Ok(());
-        }
-        Err(fail(path, Reason::InUse, 1006))
+        self.verify_version(path, true).map(|_| ())
     }
     pub fn check(&self, path: &Path, contents: bool) -> Result<()> {
         let now = Self::of(path)?;

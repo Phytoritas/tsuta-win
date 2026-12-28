@@ -4,32 +4,67 @@
 use super::*;
 use windows::Win32::System::Ioctl::*;
 
-// No retries or scan back to the beginning of a volume. A missing record,
+// Never scan back to the beginning of a volume. A missing record,
 // unsupported filesystem or a larger gap remains a conflict.
 const LIMIT: usize = 64 * 1024;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tracking {
+    Pending,
+    Closed,
+}
+
 impl Stamp {
     pub(crate) fn for_copy_undo(&self, path: &Path) -> Result<Self> {
-        let now = Self::of(path)?;
-        if self.same_version(path, &now) {
-            return Ok(now);
+        self.verify_version(path, false)
+    }
+
+    pub(super) fn verify_version(&self, path: &Path, in_shell: bool) -> Result<Self> {
+        let mut waits = [1, 4, 12].into_iter();
+        loop {
+            // Drop the handle before any wait. Keeping it open can itself
+            // postpone the last CLOSE record.
+            let (now, info) = Self::read_info(path, &handle(path, FILE_READ_ATTRIBUTES.0, SHARE)?)?;
+            if self == &now
+                || (in_shell
+                    && info.dwFileAttributes & FILE_ATTRIBUTE_READONLY.0 != 0
+                    && Self {
+                        changed: self.changed,
+                        revision: self.revision,
+                        ..now
+                    } == *self)
+            {
+                return Ok(now);
+            }
+            match self.tracking_change(path, &now) {
+                Some(Tracking::Closed) => return Ok(now),
+                Some(Tracking::Pending) => {
+                    // The object ID and its close need not be visible together.
+                    // Recheck from the original receipt, including intervening
+                    // writes. Never accept an open interval on timeout.
+                    let Some(ms) = waits.next() else { break };
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                }
+                None => break,
+            }
         }
         Err(fail(path, Reason::InUse, 1006))
     }
 
-    /// The ID can arrive between queueing a recycle and PreDeleteItem, or
-    /// while the file is in the bin. Check the exact interval at each point.
     pub(crate) fn same_version(&self, path: &Path, now: &Self) -> bool {
-        self == now
-            || (self.same_item(now)
-                && self.same_data(now)
-                && self.revision > 0
-                && now.revision > self.revision
-                && now.revision - self.revision < LIMIT as i64
-                && self.tracking_change(path, now.revision) == Some(true))
+        self == now || self.tracking_change(path, now) == Some(Tracking::Closed)
     }
 
-    fn tracking_change(&self, path: &Path, end: i64) -> Option<bool> {
+    fn tracking_change(&self, path: &Path, now: &Self) -> Option<Tracking> {
+        let end = now.revision;
+        if !self.same_item(now)
+            || !self.same_data(now)
+            || self.revision <= 0
+            || end <= self.revision
+            || end - self.revision >= LIMIT as i64
+        {
+            return None;
+        }
         let parent = path.parent()?;
         let folder = handle(parent, FILE_TRAVERSE.0 | SYNCHRONIZE.0, SHARE).ok()?;
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
@@ -82,16 +117,11 @@ impl Stamp {
         }
         .ok()?;
         let id = (u64::from(self.id.1) << 32) | u64::from(self.id.2);
-        Some(only_object_id(
-            buffer.get(8..count as usize)?,
-            id,
-            self.revision,
-            end,
-        ))
+        only_object_id(buffer.get(8..count as usize)?, id, self.revision, end)
     }
 }
 
-fn only_object_id(mut bytes: &[u8], id: u64, start: i64, end: i64) -> bool {
+fn only_object_id(mut bytes: &[u8], id: u64, start: i64, end: i64) -> Option<Tracking> {
     let mut last = None;
     while bytes.len() >= size_of::<USN_RECORD_V2>() {
         // V2 consists only of integers. The buffer need not be aligned and
@@ -105,7 +135,7 @@ fn only_object_id(mut bytes: &[u8], id: u64, start: i64, end: i64) -> bool {
             || record.Usn > end
             || last.is_some_and(|usn| usn >= record.Usn)
         {
-            return false;
+            return None;
         }
         if last.is_none() {
             // Start from the exact closed record in the undo receipt. A
@@ -114,20 +144,24 @@ fn only_object_id(mut bytes: &[u8], id: u64, start: i64, end: i64) -> bool {
                 || record.FileReferenceNumber != id
                 || record.Reason & USN_REASON_CLOSE == 0
             {
-                return false;
+                return None;
             }
         } else if record.FileReferenceNumber == id {
             if record.Reason & !USN_REASON_CLOSE != USN_REASON_OBJECT_ID_CHANGE {
-                return false;
+                return None;
             }
             if record.Usn == end {
-                return record.Reason & USN_REASON_CLOSE != 0;
+                return Some(if record.Reason & USN_REASON_CLOSE != 0 {
+                    Tracking::Closed
+                } else {
+                    Tracking::Pending
+                });
             }
         }
         last = Some(record.Usn);
         bytes = &bytes[size..];
     }
-    false
+    None
 }
 
 #[cfg(test)]
@@ -190,7 +224,21 @@ mod tests {
         let tracked = record(5, 300, USN_REASON_OBJECT_ID_CHANGE);
         let done = record(5, 400, USN_REASON_CLOSE | USN_REASON_OBJECT_ID_CHANGE);
         let other = record(6, 200, USN_REASON_DATA_OVERWRITE);
-        let check = |rows: &[&[u8]]| only_object_id(&rows.concat(), 5, 100, 400);
+        let status = |rows: &[&[u8]]| only_object_id(&rows.concat(), 5, 100, 400);
+        let check = |rows: &[&[u8]]| status(rows) == Some(Tracking::Closed);
+        assert_eq!(
+            status(&[&first, &record(5, 400, USN_REASON_OBJECT_ID_CHANGE)]),
+            Some(Tracking::Pending)
+        );
+        assert_eq!(
+            status(&[
+                &first,
+                &tracked,
+                &record(5, 350, USN_REASON_DATA_OVERWRITE),
+                &done
+            ]),
+            None
+        );
         assert!(check(&[&first, &other, &tracked, &done]));
         assert!(!check(&[&tracked, &done]));
         assert!(!check(&[&first, &tracked]));
