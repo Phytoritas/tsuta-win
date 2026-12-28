@@ -86,6 +86,17 @@ impl New {
         }
     }
 
+    // Give a newly started cover one timer turn before asking Explorer for
+    // all of its tabs over COM. These calls can otherwise reach Explorer's
+    // UI thread before its first region change. Never wait on the worker or
+    // spend a lookup retry, even if the window cannot be covered.
+    fn first_lookup(&mut self, now: Instant, awaiting_cover: bool) -> bool {
+        if awaiting_cover {
+            self.due = (now + Duration::from_millis(AFTER[0])).min(self.began + LIMIT);
+        }
+        self.due <= now
+    }
+
     fn wait(&mut self, now: Instant) -> bool {
         self.due = now + Duration::from_millis(AFTER[self.attempt]);
         self.attempt = (self.attempt + 1).min(AFTER.len() - 1);
@@ -325,18 +336,24 @@ impl Explorer {
             self.native.remove(0);
             return;
         }
+        let closing = show(early.map(|(_, cover)| cover), began)
+            .or_else(|| cover(id, owner, began).map(|(_, worker)| worker));
+        let waiting = closing.is_some() && !crate::file_window::covered(id.handle());
+        let mut view = New::at(began);
+        let immediate = view.first_lookup(Instant::now(), waiting);
         self.pending.insert(
             id,
             Pending {
                 owner,
                 address: None,
-                view: New::at(began),
+                view,
                 sent: None,
-                closing: show(early.map(|(_, cover)| cover), began)
-                    .or_else(|| cover(id, owner, began).map(|(_, worker)| worker)),
+                closing,
             },
         );
-        self.check(id, trellis);
+        if immediate {
+            self.check(id, trellis);
+        }
         self.wake();
     }
 
@@ -466,6 +483,24 @@ mod tests {
         drop(receive);
         assert!(show(Some(worker), shown).is_none());
         assert!(show(None, shown).is_none());
+    }
+
+    #[test]
+    fn only_an_unfinished_cover_yields_one_turn_without_extending_the_deadline() {
+        let began = Instant::now();
+        let now = began + Duration::from_millis(80);
+        assert!(New::at(began).first_lookup(now, false));
+        let mut view = New::at(began);
+        assert!(!view.first_lookup(now, true));
+        assert_eq!(view.due, now + Duration::from_millis(AFTER[0]));
+        assert_eq!(view.attempt, 0);
+        assert_eq!(view.read(view.due, None), Decision::Wait);
+        assert_eq!(view.attempt, 1);
+
+        let mut late = New::at(began);
+        assert!(!late.first_lookup(began + LIMIT - Duration::from_millis(1), true));
+        assert_eq!(late.due, began + LIMIT);
+        assert_eq!(late.read(late.due, Some(Place::Home)), Decision::Leave);
     }
 
     #[test]
