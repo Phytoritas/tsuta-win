@@ -8,6 +8,7 @@
 - The desktop reuses its folder interface across icons. It can restore positions as soon as the visible items match the saved layout. If items are missing or new, it waits for the usual placement pass.
 - Search saves a large index in file order after files are removed, using less temporary memory and calculating the checksum without a second read. Existing search data and folder bookmarks keep the same format.
 - Ordinary typing skips input language checks for keys that cannot change the language. Plain Tab and grave accent need fewer modifier checks. Shortcuts and language switching remain available.
+- The volume mixer and Sound settings show one row per app on the current output. Changing its volume or mute setting updates all its sessions. Adjusting master volume no longer queries each idle session.
 
 ## 0.3.11
 

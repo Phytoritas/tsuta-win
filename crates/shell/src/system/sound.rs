@@ -3,9 +3,12 @@
 use crate::counts::Woke;
 use crate::courier::{Courier, Reader, Teller};
 use crate::text::{taken, wide};
-use crate::windows::Process;
+use crate::windows::{Process, Program};
 use crate::{Event, Sink, Trouble};
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{PROPERTYKEY, S_OK};
 use windows::Win32::Media::Audio::Endpoints::{
@@ -26,9 +29,9 @@ pub struct Output {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProgramSound {
-    /// Names the source for a wish.
+    /// One app on one output, not the particular stream currently playing.
     pub id: String,
-    /// None for the sounds of Windows itself.
+    /// None for the sounds of Windows itself or an inaccessible process.
     pub path: Option<PathBuf>,
     pub process: u32,
     /// The name the program gave to its sound, often empty.
@@ -102,7 +105,7 @@ impl Mixer {
     fn new(sink: Sink, teller: Teller<News>) -> Result<Mixer> {
         let devices: IMMDeviceEnumerator =
             unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER) }?;
-        let listener: IMMNotificationClient = Ear(teller.clone()).into();
+        let listener: IMMNotificationClient = Ear(teller.clone(), None).into();
         unsafe { devices.RegisterEndpointNotificationCallback(&listener) }?;
         teller.tell(News::Outputs);
         Ok(Mixer {
@@ -136,9 +139,9 @@ impl Mixer {
         Ok(())
     }
 
-    fn state(&self) -> SoundState {
+    fn state(&mut self) -> SoundState {
         let outputs = self.outputs.clone();
-        let Some(channel) = &self.channel else {
+        let Some(channel) = &mut self.channel else {
             return SoundState {
                 outputs,
                 ..Default::default()
@@ -153,11 +156,7 @@ impl Mixer {
                     .GetMasterVolumeLevelScalar()
                     .unwrap_or_default(),
                 muted: channel.volume.GetMute().is_ok_and(|muted| muted.as_bool()),
-                programs: channel
-                    .programs
-                    .iter()
-                    .filter_map(|program| program.state().ok())
-                    .collect(),
+                programs: channel.programs(),
             }
         }
     }
@@ -169,7 +168,6 @@ impl Mixer {
         let Some(channel) = &self.channel else {
             return Ok(());
         };
-        let program = |id: &str| channel.programs.iter().find(|program| program.id == id);
         let nobody = std::ptr::null();
         unsafe {
             match wish {
@@ -177,13 +175,11 @@ impl Mixer {
                     .volume
                     .SetMasterVolumeLevelScalar(volume.clamp(0.0, 1.0), nobody),
                 SoundWish::Mute(muted) => channel.volume.SetMute(muted, nobody),
-                SoundWish::ProgramVolume { id, volume } => program(&id).map_or(Ok(()), |program| {
-                    program
-                        .level
-                        .SetMasterVolume(volume.clamp(0.0, 1.0), nobody)
+                SoundWish::ProgramVolume { id, volume } => channel.adjust(&id, |level| {
+                    level.SetMasterVolume(volume.clamp(0.0, 1.0), nobody)
                 }),
                 SoundWish::ProgramMute { id, muted } => {
-                    program(&id).map_or(Ok(()), |program| program.level.SetMute(muted, nobody))
+                    channel.adjust(&id, |level| level.SetMute(muted, nobody))
                 }
                 SoundWish::Output(_) => Ok(()),
             }
@@ -204,9 +200,24 @@ impl Reader for Mixer {
         {
             let _ = channel.follow_programs(&self.teller);
         }
-        for news in news {
-            if let News::Wish(wish) = news {
-                let _ = self.carry_out(wish);
+        let mut wishes = news
+            .into_iter()
+            .filter_map(|news| match news {
+                News::Wish(wish) => Some(wish),
+                _ => None,
+            })
+            .peekable();
+        while let Some(wish) = wishes.next() {
+            // During a drag, only the newest queued position for this same
+            // slider needs to make a round trip to every audio session.
+            if matches!((&wish, wishes.peek()),
+                (SoundWish::ProgramVolume { id: a, .. }, Some(SoundWish::ProgramVolume { id: b, .. })) if a == b)
+            {
+                continue;
+            }
+            if self.carry_out(wish).is_err() {
+                // Correct the optimistic slider even if the actual level did not change.
+                self.state = None;
             }
         }
         let state = self.state();
@@ -243,7 +254,7 @@ struct Channel {
     sessions: IAudioSessionManager2,
     listener: IAudioEndpointVolumeCallback,
     newcomers: IAudioSessionNotification,
-    programs: Vec<Voice>,
+    voices: Vec<Voice>,
 }
 
 impl Channel {
@@ -251,38 +262,78 @@ impl Channel {
         unsafe {
             let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
             let sessions: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
-            let listener: IAudioEndpointVolumeCallback = Ear(teller.clone()).into();
-            let newcomers: IAudioSessionNotification = Ear(teller.clone()).into();
-            volume.RegisterControlChangeNotify(&listener)?;
-            sessions.RegisterSessionNotification(&newcomers)?;
+            let listener: IAudioEndpointVolumeCallback = Ear(teller.clone(), None).into();
+            let newcomers: IAudioSessionNotification = Ear(teller.clone(), None).into();
             let id = taken(device.GetId()?).unwrap_or_default();
+            volume.RegisterControlChangeNotify(&listener)?;
             let mut channel = Channel {
                 id,
                 volume,
                 sessions,
                 listener,
                 newcomers,
-                programs: Vec::new(),
+                voices: Vec::new(),
             };
+            channel
+                .sessions
+                .RegisterSessionNotification(&channel.newcomers)?;
             channel.follow_programs(teller)?;
             Ok(channel)
         }
     }
 
     fn follow_programs(&mut self, teller: &Teller<News>) -> Result<()> {
-        self.programs.clear();
         unsafe {
             let all = self.sessions.GetSessionEnumerator()?;
-            for index in 0..all.GetCount()? {
-                if let Ok(voice) = all
+            let count = all.GetCount()?;
+            // A new stream should not tear down every existing listener. Only
+            // reuse a session by its instance ID, never by a recycled PID.
+            let mut old: HashMap<_, _> = self
+                .voices
+                .drain(..)
+                .map(|v| (v.instance.clone(), v))
+                .collect();
+            let mut apps = HashMap::new();
+            for index in 0..count {
+                let Ok(control) = all
                     .GetSession(index)
-                    .and_then(|session| Voice::new(session, teller))
+                    .and_then(|s| s.cast::<IAudioSessionControl2>())
+                else {
+                    continue;
+                };
+                let Some(instance) = control
+                    .GetSessionInstanceIdentifier()
+                    .ok()
+                    .and_then(taken)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                if let Some(voice) = old.remove(&instance) {
+                    self.voices.push(voice);
+                } else if let Ok(voice) = Voice::new(control, instance, &self.id, &mut apps, teller)
                 {
-                    self.programs.push(voice);
+                    self.voices.push(voice);
                 }
             }
         }
         Ok(())
+    }
+
+    fn programs(&mut self) -> Vec<ProgramSound> {
+        self.voices.retain_mut(Voice::refresh);
+        by_app(self.voices.iter().filter(|v| v.available).map(|v| &v.sound))
+    }
+
+    fn adjust(&self, id: &str, set: impl Fn(&ISimpleAudioVolume) -> Result<()>) -> Result<()> {
+        adjust_all(
+            self.voices.iter().map(|v| (v.sound.id.as_str(), v)),
+            id,
+            |voice| {
+                voice.dirty.store(true, Ordering::Release);
+                set(&voice.level)
+            },
+        )
     }
 }
 
@@ -295,60 +346,142 @@ impl Drop for Channel {
     }
 }
 
-/// The sound of one program.
+fn program_id(output: &str, app: &Program, system: bool, instance: &str) -> String {
+    if system {
+        format!("{output}:system")
+    } else if app.key.is_empty() {
+        // Neither a missing path nor a friendly name identifies an app.
+        format!("{output}:session:{instance}")
+    } else {
+        format!("{output}:app:{}", app.key)
+    }
+}
+
+/// Preserve the order of first appearance. An active session takes precedence
+/// over idle ones. Among peers prefer the loudest unmuted session. Reading
+/// the mixer never changes any session's individual settings.
+fn by_app<'a>(sessions: impl Iterator<Item = &'a ProgramSound>) -> Vec<ProgramSound> {
+    let mut positions = HashMap::new();
+    let mut chosen: Vec<&ProgramSound> = Vec::new();
+    for session in sessions {
+        let slot = *positions.entry(session.id.as_str()).or_insert_with(|| {
+            chosen.push(session);
+            chosen.len() - 1
+        });
+        let rank = |s: &ProgramSound| (s.sounding, !s.muted, s.volume);
+        if rank(session) > rank(chosen[slot]) {
+            chosen[slot] = session;
+        }
+    }
+    chosen.into_iter().cloned().collect()
+}
+
+/// One session can disappear during a drag. Still update all the others.
+fn adjust_all<'a, T>(
+    sessions: impl Iterator<Item = (&'a str, T)>,
+    id: &str,
+    mut apply: impl FnMut(T) -> Result<()>,
+) -> Result<()> {
+    let mut result = Ok(());
+    for (key, session) in sessions {
+        if key == id {
+            result = result.and(apply(session));
+        }
+    }
+    result
+}
+
+/// One Windows audio session. Its app can own many.
 struct Voice {
-    id: String,
-    process: u32,
-    path: Option<PathBuf>,
+    instance: String,
+    sound: ProgramSound,
+    available: bool,
+    dirty: Arc<AtomicBool>,
     control: IAudioSessionControl2,
     level: ISimpleAudioVolume,
     listener: IAudioSessionEvents,
 }
 
 impl Voice {
-    fn new(session: IAudioSessionControl, teller: &Teller<News>) -> Result<Voice> {
+    fn new(
+        control: IAudioSessionControl2,
+        instance: String,
+        output: &str,
+        apps: &mut HashMap<u32, Program>,
+        teller: &Teller<News>,
+    ) -> Result<Voice> {
         unsafe {
-            let control: IAudioSessionControl2 = session.cast()?;
-            let of_windows = control.IsSystemSoundsSession() == S_OK;
-            let process = if of_windows {
-                0
-            } else {
-                control.GetProcessId()?
+            let system = control.IsSystemSoundsSession() == S_OK;
+            let process = if system { 0 } else { control.GetProcessId()? };
+            let app = apps.entry(process).or_insert_with(|| {
+                let p = Process::open(process);
+                Program::new(
+                    p.as_ref().and_then(Process::path),
+                    p.as_ref().and_then(Process::app_id),
+                )
+            });
+            let sound = ProgramSound {
+                id: program_id(output, app, system, &instance),
+                path: app.path.clone(),
+                process,
+                name: String::new(),
+                volume: 0.0,
+                muted: false,
+                sounding: false,
             };
-            let listener: IAudioSessionEvents = Ear(teller.clone()).into();
+            let level = control.cast()?;
+            let dirty = Arc::new(AtomicBool::new(true));
+            let listener: IAudioSessionEvents = Ear(teller.clone(), Some(dirty.clone())).into();
             control.RegisterAudioSessionNotification(&listener)?;
             Ok(Voice {
-                id: taken(control.GetSessionInstanceIdentifier()?).unwrap_or_default(),
-                process,
-                path: Process::open(process).and_then(|process| process.path()),
-                level: session.cast()?,
+                instance,
+                sound,
+                available: false,
+                dirty,
                 control,
+                level,
                 listener,
             })
         }
     }
 
-    fn state(&self) -> Result<ProgramSound> {
+    /// Clear before reading so a callback during the read triggers another
+    /// refresh. A master-volume event needs no per-session COM queries.
+    fn refresh(&mut self) -> bool {
+        if !self.dirty.swap(false, Ordering::AcqRel) {
+            return true;
+        }
+        match self.read() {
+            Ok(false) => false,
+            Ok(true) => {
+                self.available = true;
+                true
+            }
+            Err(_) => {
+                self.available = false;
+                self.dirty.store(true, Ordering::Release);
+                true
+            }
+        }
+    }
+
+    fn read(&mut self) -> Result<bool> {
         unsafe {
             let state = self.control.GetState()?;
             if state == AudioSessionStateExpired {
-                return Err(AUDCLNT_E_DEVICE_INVALIDATED.into());
+                return Ok(false);
             }
             let name = taken(self.control.GetDisplayName()?).unwrap_or_default();
-            Ok(ProgramSound {
-                id: self.id.clone(),
-                path: self.path.clone(),
-                process: self.process,
-                // A name like @%SystemRoot% is only a reference into a library.
-                name: if name.starts_with('@') {
-                    String::new()
-                } else {
-                    name
-                },
-                volume: self.level.GetMasterVolume()?,
-                muted: self.level.GetMute()?.as_bool(),
-                sounding: state == AudioSessionStateActive,
-            })
+            // A name like @%SystemRoot% is only a reference into a library.
+            self.sound.name = if name.starts_with('@') {
+                String::new()
+            } else {
+                name
+            };
+            self.sound.volume = self.level.GetMasterVolume()?;
+            self.sound.muted = self.level.GetMute()?.as_bool();
+            self.sound.sounding = state == AudioSessionStateActive;
+            Ok(true)
         }
     }
 }
@@ -369,10 +502,13 @@ impl Drop for Voice {
     IAudioSessionNotification,
     IAudioSessionEvents
 )]
-struct Ear(Teller<News>);
+struct Ear(Teller<News>, Option<Arc<AtomicBool>>);
 
 impl Ear_Impl {
     fn note(&self, news: News) -> Result<()> {
+        if let Some(dirty) = &self.1 {
+            dirty.store(true, Ordering::Release);
+        }
         self.0.tell(news);
         Ok(())
     }
@@ -489,8 +625,83 @@ mod tests {
     use std::sync::mpsc::channel;
     use std::time::Duration;
 
+    fn session(path: &str, process: u32, volume: f32) -> ProgramSound {
+        let app = Program::new(Some(path.into()), None);
+        ProgramSound {
+            id: program_id("headphones", &app, false, "instance"),
+            path: app.path,
+            process,
+            name: "Player".into(),
+            volume,
+            muted: false,
+            sounding: false,
+        }
+    }
+
     #[test]
-    fn the_state_of_the_sound_is_told_at_the_start() {
+    fn idle_sessions_share_one_row_and_an_active_session_takes_over_in_place() {
+        let idle = session(r"C:\a\Player.exe", 10, 1.0);
+        let other = session(r"C:\b\Player.exe", 11, 0.4);
+        let mut voices = vec![idle.clone(); 102];
+        assert_eq!(by_app(voices.iter()), [idle.clone()]);
+        voices.push(other.clone());
+        let mut playing = session(r"c:\A\player.exe", 12, 0.2);
+        playing.sounding = true;
+        playing.muted = true;
+        assert_eq!(playing.id, idle.id);
+        voices.push(playing.clone());
+        assert_eq!(by_app(voices.iter()), [playing.clone(), other.clone()]);
+        playing.muted = false;
+        voices.push(playing.clone());
+        assert_eq!(by_app(voices.iter()), [playing.clone(), other.clone()]);
+        playing.volume = 0.6;
+        voices.push(playing.clone());
+        assert_eq!(by_app(voices.iter()), [playing, other]);
+        voices.truncate(102);
+        assert_eq!(by_app(voices.iter()), [idle]);
+    }
+
+    #[test]
+    fn the_output_and_package_identify_an_app_but_an_unknown_name_does_not() {
+        let unknown = Program::new(None, None);
+        let first = program_id("desk", &unknown, false, "1");
+        assert_ne!(first, program_id("desk", &unknown, false, "2"));
+        assert_ne!(first, program_id("desk", &unknown, true, "1"));
+        let packaged = |id: &str| Program::new(Some("host.exe".into()), Some(id.into()));
+        let one = program_id("desk", &packaged("one"), false, "1");
+        assert_ne!(one, program_id("desk", &packaged("two"), false, "2"));
+        assert_ne!(one, program_id("tv", &packaged("one"), false, "1"));
+        assert_eq!(one, program_id("desk", &packaged("one"), false, "2"));
+    }
+
+    #[test]
+    fn app_controls_reach_every_session_even_if_one_disappears() {
+        let mut values = [(1.0, false); 103];
+        fn sessions<T>((i, v): (usize, T)) -> (&'static str, T) {
+            (if i == 10 { "other" } else { "app" }, v)
+        }
+        let mut visits = 0;
+        let changed = adjust_all(values.iter_mut().enumerate().map(sessions), "app", |v| {
+            visits += 1;
+            if visits == 2 {
+                return Err(AUDCLNT_E_DEVICE_INVALIDATED.into());
+            }
+            v.0 = 0.3;
+            Ok(())
+        });
+        assert!(changed.is_err());
+        assert_eq!(visits, 102);
+        adjust_all(values.iter_mut().enumerate().map(sessions), "app", |v| {
+            v.1 = true;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(values[1], (1.0, true));
+        assert_eq!(values[10], (1.0, false));
+        assert_eq!(values.iter().filter(|v| **v == (0.3, true)).count(), 101);
+    }
+
+    fn first_state() -> SoundState {
         let (tell, told) = channel();
         let sink: Sink = Arc::new(move |event| {
             let _ = tell.send(event);
@@ -499,7 +710,30 @@ mod tests {
         let Event::Sound(state) = told.recv_timeout(Duration::from_secs(10)).unwrap() else {
             panic!()
         };
+        state
+    }
+
+    #[test]
+    #[ignore = "set TSUTA_MIXER_PID to an app with several open sessions on the default output"]
+    fn one_row_for_an_app_with_many_live_sessions() {
+        let pid: u32 = std::env::var("TSUTA_MIXER_PID").unwrap().parse().unwrap();
+        let path = Process::open(pid).unwrap().path().unwrap();
+        let state = first_state();
+        let count = state
+            .programs
+            .iter()
+            .filter(|p| p.path.as_ref() == Some(&path))
+            .count();
+        eprintln!("rows for the selected application: {count}");
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn the_state_of_the_sound_is_told_at_the_start() {
+        let state = first_state();
         assert!((0.0..=1.0).contains(&state.volume));
+        let ids: std::collections::HashSet<_> = state.programs.iter().map(|p| &p.id).collect();
+        assert_eq!(ids.len(), state.programs.len());
         assert!(
             state
                 .output
