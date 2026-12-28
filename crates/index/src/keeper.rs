@@ -13,10 +13,13 @@ use std::{
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
     sync::{PoisonError, RwLock, RwLockReadGuard, atomic::AtomicUsize, atomic::Ordering},
+    time::{Duration, Instant},
 };
 
 /// So much changed memory may gather before the file is written again and takes its place.
 const SPARE: usize = 6 << 20;
+/// The first change in a burst sets a deadline. More changes cannot move it.
+const SAVE_DELAY: Duration = Duration::from_secs(10 * 60);
 
 /// The index between those who read and the one who writes.
 pub(crate) struct Shelf {
@@ -122,6 +125,8 @@ pub(crate) struct Keeper<'a> {
     saved: Option<(Place, u64)>,
     /// Whether uses or bookmarks are newer than the file.
     tail_changed: bool,
+    settled: bool,
+    save_due: Option<Instant>,
 }
 
 fn wide(path: &Path) -> Wide {
@@ -160,6 +165,8 @@ impl<'a> Keeper<'a> {
             bookmarks: loaded.bookmarks,
             saved: loaded.place.map(|place| (place, altered)),
             tail_changed: false,
+            settled: false,
+            save_due: None,
         };
         keeper.mark_used();
         keeper
@@ -271,11 +278,8 @@ impl<'a> Keeper<'a> {
                     self.tail_changed = true;
                 }
                 self.finish_pass(source);
-                let count = self.shelf.read(Index::count);
-                if self.tail_changed || self.saved.is_none() || self.unsaved() > count as u64 / 50 {
-                    self.save_if_changed();
-                }
-                self.lean_on_file();
+                self.autosave(true);
+                self.settled |= !self.is_reading();
                 if (self.building.is_some() || self.staged)
                     && !self.is_reading()
                     && (self.staged || self.shelf.read(|index| index.memory().names > 0))
@@ -307,7 +311,7 @@ impl<'a> Keeper<'a> {
             }
             Delivery::Bookmark(bookmark) => {
                 self.keep_bookmark(source as u32, bookmark);
-                self.lean_on_file();
+                self.autosave(false);
                 false
             }
         }
@@ -523,6 +527,52 @@ impl<'a> Keeper<'a> {
         self.staged = true;
     }
 
+    /// Small follow-up walks also end in a bookmark and End. Repacking all
+    /// columns there can cost a gigabyte for one new name. Until we flush,
+    /// keep BOTH the old columns and their old journal position on disk.
+    fn autosave(&mut self, end: bool) {
+        let (count, bytes, private) = self.shelf.read(|index| {
+            let memory = index.memory();
+            (
+                index.count(),
+                saved::footprint(index),
+                memory.names + memory.rest,
+            )
+        });
+        let changes = self.unsaved();
+        let substantial = changes > count as u64 / 50;
+        let publish = end && (self.tail_changed || self.saved.is_none() || substantial);
+        if !publish && private < SPARE {
+            return;
+        }
+        if self.settled
+            && !self.is_reading()
+            && self.saved.is_some()
+            && !self.staged
+            && self.building.is_none()
+            && changes != 0
+            && !substantial
+            && bytes >= 64 << 20
+            && private < (bytes / 16).clamp(SPARE, 48 << 20)
+        {
+            self.save_due
+                .get_or_insert_with(|| Instant::now() + SAVE_DELAY);
+            return;
+        }
+        if publish {
+            self.save_if_changed();
+        }
+        if private >= SPARE {
+            self.lean_on_file();
+        }
+    }
+
+    // An interrupted walk cannot publish. Do not spin on an elapsed timer
+    // while we wait for the last source to complete.
+    pub fn save_deadline(&self) -> Option<Instant> {
+        self.save_due.filter(|_| !self.is_reading())
+    }
+
     /// Has the file take the place of the index in memory when much of it has changed.
     pub fn lean_on_file(&mut self) {
         let private = |index: &Index| index.memory().names + index.memory().rest;
@@ -730,6 +780,7 @@ impl<'a> Keeper<'a> {
         {
             return;
         }
+        self.save_due = None;
         let tail = saved::tail(&self.recent, &self.bookmarks);
         if self.unsaved() == 0
             && let Some((place, _)) = &self.saved

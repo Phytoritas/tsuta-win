@@ -413,7 +413,8 @@ fn keep(
         if shared.signals.closed() {
             end.get_or_insert_with(|| Instant::now() + PATIENCE);
         }
-        let message = match end.or(save_by) {
+        let wake = save_by.into_iter().chain(keeper.save_deadline()).min();
+        let message = match end.or(wake) {
             Some(by) => messages.recv_timeout(by.saturating_duration_since(Instant::now())),
             None => messages.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
@@ -448,7 +449,11 @@ fn keep(
                 (shared.report)(Event::State(state(shared)));
             }
         }
-        if save_by.is_some_and(|by| by <= Instant::now()) {
+        if save_by.is_some_and(|by| by <= Instant::now())
+            || keeper
+                .save_deadline()
+                .is_some_and(|by| by <= Instant::now())
+        {
             save_by = None;
             keeper.save_if_changed();
             keeper.lean_on_file();

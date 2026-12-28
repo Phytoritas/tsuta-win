@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.10
+
+### Fixed
+
+- Small folder updates no longer rewrite a large search index after each scan. Search results update immediately. Tsuta saves the changes together, keeping the last saved index and its journal position in sync.
+
 ## 0.3.9
 
 ### Improved

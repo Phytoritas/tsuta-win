@@ -63,6 +63,58 @@ fn verify(index: &Index, root: &Path, batches: usize) {
 const FILES: usize = 4096;
 
 #[test]
+#[ignore = "Builds a large mapped index to check the background save policy"]
+fn small_walks_never_publish_a_bookmark_ahead_of_its_entries() {
+    let temp = Folder::new("save-burst");
+    let file = temp.path().join("index.bin");
+    let root = Path::new(r"C:\SyntheticCanopy");
+    let leaf = Details {
+        folder: false,
+        size: 4,
+        modified: 2,
+    };
+    let shelf = Shelf::new(Index::new());
+    let mut keeper = Keeper::new(&shelf, file.clone(), 1, saved::Loaded::default());
+    keeper.take(0, Delivery::Roots(vec![Root::new(root, &[], 0)]));
+    keeper.take(0, Delivery::Begin(vec![root.into()]));
+    let mut listing = Listing::default();
+    for i in 0..725_000 {
+        listing.push(
+            &format!("garden-measurement-{i:06}.csv")
+                .encode_utf16()
+                .collect::<Vec<_>>(),
+            leaf,
+        );
+    }
+    keeper.take(0, Delivery::Folder(root.into(), listing));
+    keeper.take(0, Delivery::Scanned);
+    keeper.take(0, Delivery::Bookmark(vec![1, 0]));
+    keeper.take(0, Delivery::End);
+    assert!(file.metadata().unwrap().len() > 64 << 20);
+    let check = |n: u8| {
+        let loaded = saved::load(&file);
+        assert_eq!(loaded.bookmarks, [(0, vec![1, n])]);
+        assert_eq!(loaded.index.unwrap().count(), 725_001 + usize::from(n));
+    };
+    let mut deadline = None;
+    for i in 1..=10 {
+        keeper.take(0, Delivery::Begin(Vec::new()));
+        assert!(keeper.save_deadline().is_none());
+        keeper.take(0, Delivery::Put(root.join(format!("new-{i}.csv")), leaf));
+        keeper.take(0, Delivery::Scanned);
+        keeper.take(0, Delivery::Bookmark(vec![1, i]));
+        keeper.take(0, Delivery::End);
+        assert_eq!(shelf.read(Index::count), 725_001 + usize::from(i));
+        let due = keeper.save_deadline().unwrap();
+        assert_eq!(*deadline.get_or_insert(due), due);
+    }
+    check(0);
+    keeper.save_if_changed();
+    assert!(keeper.save_deadline().is_none());
+    check(10);
+}
+
+#[test]
 #[ignore = "Large warm index update. Measure alone in a release-mode test process"]
 fn loaded_index_under_pressure() {
     let batches: usize = std::env::var("TSUTA_LOAD_BATCHES").map_or(512, |v| v.parse().unwrap());
