@@ -39,7 +39,8 @@ impl Host {
             let window = Window::new(link)?;
             if !cfg!(test) && std::env::var_os("TSUTA_HOME").is_none() {
                 window.relay.link.pins(snapshots::promoted());
-                window.announce();
+                window.relay.announcement.set(Announcement::Start);
+                window.relay.announce(window.handle);
             }
             Ok(window)
         };
@@ -99,16 +100,56 @@ impl Window {
         crate::desktop::tray_opened();
         Ok(Self { handle, relay })
     }
+}
 
-    fn announce(&self) {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Announcement {
+    // A test or an isolated desktop never notifies real clients.
+    #[default]
+    Disabled,
+    Start,
+    Sent,
+    Recover,
+}
+
+impl Announcement {
+    fn behind(self) -> Self {
+        match self {
+            Self::Sent => Self::Recover,
+            other => other,
+        }
+    }
+
+    fn take(pending: &Cell<Self>, first: bool) -> Option<Self> {
+        if first && matches!(pending.get(), Self::Start | Self::Recover) {
+            Some(pending.replace(Self::Sent))
+        } else {
+            None
+        }
+    }
+}
+
+impl Relay {
+    fn announce(&self, host: HWND) {
         let message = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
-        if message == 0 || unsafe { FindWindowW(CLASS, None) }.ok() != Some(self.handle) {
+        if message == 0 {
             return;
         }
+        let first = unsafe { FindWindowW(CLASS, None) }.ok() == Some(host);
+        let Some(pending) = Announcement::take(&self.announcement, first) else {
+            return;
+        };
+        // If Explorer briefly received registrations in desktop mode, ask
+        // only apps that have not already restored their icons. Never poll.
+        let heard = (pending == Announcement::Recover).then(|| self.link.registered_processes());
         // Keep the restart handlers of our strips and keyboard out of this.
-        let explorer = self.relay.explorer();
+        let explorer = self.explorer();
         for window in top_windows() {
-            if process_of(window) != std::process::id() && Some(window) != explorer {
+            let process = process_of(window);
+            if process != std::process::id()
+                && Some(window) != explorer
+                && !heard.as_ref().is_some_and(|known| known.contains(&process))
+            {
                 let _ = unsafe { PostMessageW(Some(window), message, WPARAM(0), LPARAM(0)) };
             }
         }
@@ -169,6 +210,7 @@ fn raise(window: HWND) {
 #[derive(Default)]
 struct Relay {
     link: Link,
+    announcement: Cell<Announcement>,
     explorer: Cell<Option<(HWND, u32)>>,
     late: late::Lates,
 }
@@ -340,12 +382,22 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             }
             RAISE | WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
                 let relay = GetWindowLongPtrW(window, GWLP_USERDATA) as *const Relay;
-                if let Some(relay) = relay.as_ref()
-                    && FindWindowW(CLASS, None).ok() != Some(window)
-                {
-                    relay.link.was_behind();
+                if let Some(relay) = relay.as_ref() {
+                    if FindWindowW(CLASS, None).ok() != Some(window) {
+                        if crate::desktop::active() {
+                            relay.announcement.set(relay.announcement.get().behind());
+                        } else {
+                            relay.link.was_behind();
+                        }
+                    }
+                    raise(window);
+                    if matches!(
+                        relay.announcement.get(),
+                        Announcement::Start | Announcement::Recover
+                    ) {
+                        relay.announce(window);
+                    }
                 }
-                raise(window);
                 return LRESULT(0);
             }
             WM_CLOSE => return LRESULT(0),
@@ -362,6 +414,24 @@ mod tests {
     use crate::Rect;
     use crate::pump::Apartment;
     use windows::Win32::UI::Shell::*;
+
+    #[test]
+    fn one_announcement_after_the_tray_is_first_again() {
+        use Announcement::*;
+        let state = Cell::new(Disabled);
+        state.set(state.get().behind());
+        assert_eq!(Announcement::take(&state, true), None);
+        state.set(Start);
+        assert_eq!(Announcement::take(&state, false), None);
+        state.set(state.get().behind());
+        assert_eq!(Announcement::take(&state, true), Some(Start));
+        assert_eq!(Announcement::take(&state, true), None);
+        state.set(state.get().behind());
+        state.set(state.get().behind());
+        assert_eq!(Announcement::take(&state, false), None);
+        assert_eq!(Announcement::take(&state, true), Some(Recover));
+        assert_eq!(Announcement::take(&state, true), None);
+    }
 
     #[test]
     #[ignore = "briefly places a second Shell_TrayWnd ahead of Explorer, without a broadcast"]

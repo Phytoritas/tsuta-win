@@ -101,6 +101,9 @@ struct Client {
     key: Option<String>,
     application: Option<Arc<str>>,
     recipient: Recipient,
+    // An explicit registration may be display-only. A stray MODIFY with
+    // neither a registration nor a callback is not a new notification icon.
+    registered: bool,
     hidden: bool,
     tip: String,
     picture: Option<Picture>,
@@ -190,6 +193,15 @@ fn events(wish: &TrayWish, version: u32) -> &'static [u32] {
 }
 
 impl Link {
+    pub(super) fn registered_processes(&self) -> HashSet<u32> {
+        lock(&self.0)
+            .clients
+            .iter()
+            .filter(|c| (c.registered || c.recipient.ready()) && c.recipient.exists())
+            .map(|c| c.recipient.process)
+            .collect()
+    }
+
     pub(super) fn listen(&self, window: HWND, sink: Option<Sink>) {
         let mut book = lock(&self.0);
         book.listener = window.into();
@@ -338,7 +350,7 @@ impl Link {
             })
     }
 
-    /// Returns whether the icon can be shown and pressed from now on, whatever Explorer knows of it.
+    /// Registration and the optional click callback are independent.
     pub(super) fn update(&self, update: Update, picture: Option<Picture>) -> bool {
         let address = update.address;
         let mut book = lock(&self.0);
@@ -379,6 +391,7 @@ impl Link {
                     message: 0,
                     version: 0,
                 },
+                registered: false,
                 hidden: false,
                 tip: String::new(),
                 picture: None,
@@ -388,11 +401,19 @@ impl Link {
             book.clients.last_mut().unwrap()
         };
         if update.message == NIM_ADD {
-            client.recipient.address = address;
             let process = process_of(address.window.handle());
+            if process == 0 {
+                return false;
+            }
+            client.registered = true;
+            client.recipient.address = address;
+            client.recipient.message = 0;
             if process != client.recipient.process {
                 (client.key, client.application) = identify(address, process);
                 client.recipient.process = process;
+                client.tip.clear();
+                client.picture = None;
+                client.plain = false;
             }
             client.recipient.version = 0;
             client.hidden = false;
@@ -438,11 +459,11 @@ impl Link {
             client.picture = Some(picture);
             fresh = true;
         }
-        let ready = client.recipient.ready();
+        let accepted = client.registered || client.recipient.ready();
         if fresh || structure {
             book.changed(structure);
         }
-        ready
+        accepted
     }
 
     pub(super) fn rereading(&self) {
@@ -519,7 +540,9 @@ fn merge(icons: &mut Vec<TrayIcon>, clients: Vec<Client>, pins: &snapshots::Pins
         let icon = if let Some(index) = found {
             &mut icons[index]
         } else {
-            if !client.recipient.ready() || client.picture.is_none() && client.tip.is_empty() {
+            if !(client.registered || client.recipient.ready())
+                || client.picture.is_none() && client.tip.trim().is_empty()
+            {
                 continue;
             }
             additional.push(TrayIcon {
@@ -571,6 +594,86 @@ fn merge(icons: &mut Vec<TrayIcon>, clients: Vec<Client>, pins: &snapshots::Pins
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registered_status_icons_do_not_need_a_click_message() {
+        let window = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                None,
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let address = Address {
+            window: window.into(),
+            uid: 0,
+            guid: None,
+        };
+        let link = Link::default();
+        let mut icons = Vec::new();
+        let change = |message, callback, hidden| Update {
+            message,
+            address,
+            callback,
+            hidden,
+            ..Default::default()
+        };
+        let picture = Picture {
+            width: 1,
+            height: 1,
+            pixels: Arc::from([15, 70, 140, 255]),
+        };
+        assert!(!link.update(change(NIM_MODIFY, None, None), Some(picture.clone())));
+        link.merge(&mut icons);
+        assert!(icons.is_empty());
+        assert!(link.registered_processes().is_empty());
+        assert!(link.update(change(NIM_ADD, None, None), Some(picture.clone())));
+        assert!(!link.knows(&address));
+        assert!(link.registered_processes().contains(&std::process::id()));
+        link.merge(&mut icons);
+        assert_eq!(icons.len(), 1);
+        assert_eq!(icons[0].picture, Some(picture));
+        let id = icons[0].id.clone();
+        assert!(link.update(change(NIM_MODIFY, None, Some(true)), None));
+        link.merge(&mut icons);
+        assert!(icons.is_empty());
+        assert!(link.update(change(NIM_MODIFY, Some(WM_APP + 4), Some(false)), None));
+        assert!(link.knows(&address));
+        link.merge(&mut icons);
+        assert_eq!(icons[0].id, id);
+        // A new registration cannot inherit an old click callback.
+        assert!(link.update(change(NIM_ADD, None, None), None));
+        assert!(!link.knows(&address));
+        link.merge(&mut icons);
+        assert_eq!(icons.len(), 1);
+        assert!(link.update(change(NIM_DELETE, None, None), None));
+        link.merge(&mut icons);
+        assert!(icons.is_empty());
+        assert!(link.registered_processes().is_empty());
+        assert!(link.update(change(NIM_ADD, None, None), None));
+        assert!(link.update(
+            Update {
+                tip: Some("Status".into()),
+                ..change(NIM_MODIFY, None, None)
+            },
+            None
+        ));
+        link.merge(&mut icons);
+        assert_eq!(icons[0].name, "Status");
+        unsafe { DestroyWindow(window) }.unwrap();
+        link.merge(&mut icons);
+        assert!(icons.is_empty());
+    }
 
     #[test]
     fn the_snapshot_keeps_its_pin_but_yields_to_a_live_picture_and_new_changes() {
@@ -695,6 +798,7 @@ mod tests {
         };
         let client = |id: &str| Client {
             id: id.into(),
+            registered: true,
             key: Some(id.into()),
             application: None,
             tip: id.into(),
