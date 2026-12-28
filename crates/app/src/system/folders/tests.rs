@@ -146,6 +146,22 @@ fn preserves_the_old_choice_and_any_newer_one_byte_for_byte() -> Result<()> {
 }
 
 #[test]
+fn win_e_only_upgrades_the_exact_legacy_command_and_keeps_its_backup() -> Result<()> {
+    let trial = Trial::new();
+    let here = trial.here();
+    let previous = Value::text("another program");
+    trial.put((SHORTCUT, ""), &previous);
+    here.change(Change::Set(WinE, true))?;
+    trial.put((SHORTCUT, ""), &Value::text(&format!("\"{}\" --new-tab", here.program)));
+    assert!(here.active(WinE)?);
+    here.change(Change::Renew)?;
+    assert_eq!(trial.read((SHORTCUT, "")), Some(Value::text(&format!("\"{}\" --new-window", here.program))));
+    here.change(Change::Forget)?;
+    assert_eq!(trial.read((SHORTCUT, "")), Some(previous));
+    Ok(())
+}
+
+#[test]
 fn only_a_move_renews_owned_commands() -> Result<()> {
     let trial = Trial::new();
     let here = trial.here();

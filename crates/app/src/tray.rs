@@ -23,6 +23,7 @@ const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 pub struct Tray {
     window: HWND,
     icon: Cell<HICON>,
+    registered: Cell<bool>,
 }
 
 /// What was done with the icon.
@@ -41,7 +42,7 @@ pub enum Line {
 
 impl Tray {
     pub fn new(window: HWND) -> Tray {
-        Tray { window, icon: Cell::default() }
+        Tray { window, icon: Cell::default(), registered: Cell::new(false) }
     }
 
     /// Puts the icon there or brings it up to date. Returns false when there is no taskbar.
@@ -53,7 +54,13 @@ impl Tray {
         write(&mut about.szTip, "Tsuta Trellis");
         about.Anonymous.uVersion = NOTIFYICON_VERSION_4;
         let tell = |message| unsafe { Shell_NotifyIconW(message, &about) }.as_bool();
-        let shown = tell(NIM_MODIFY) || tell(NIM_ADD) && tell(NIM_SETVERSION);
+        let modified = tell(NIM_MODIFY);
+        let registered = modified || tell(NIM_ADD);
+        if registered {
+            // Also remove an added icon if negotiating its version failed.
+            self.registered.set(true);
+        }
+        let shown = modified || registered && tell(NIM_SETVERSION);
         if !old.is_invalid() {
             let _ = unsafe { DestroyIcon(old) };
         }
@@ -61,7 +68,11 @@ impl Tray {
     }
 
     pub fn remove(&self) {
-        let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &self.about(NOTIFY_ICON_DATA_FLAGS(0))) };
+        // Sibling windows never registered an icon. Avoid a synchronous round trip to the
+        // taskbar both on their close and when the owner is dropped after its WM_CLOSE.
+        if self.registered.take() {
+            let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &self.about(NOTIFY_ICON_DATA_FLAGS(0))) };
+        }
     }
 
     /// Tells about work that ended while the window was out of sight.

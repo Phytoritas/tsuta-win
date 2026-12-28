@@ -3,10 +3,53 @@ use super::*;
 use crate::companion::{Reports, restore, snapshot};
 use std::sync::mpsc::Sender;
 use trellis_actions::api::ActionId;
-use tsuta_shell::workspace::link::{self, FromTrellis, LinkToWin, ToTrellis, TrellisWindow};
+use tsuta_shell::workspace::link::{self, FromTrellis, LinkToWin, ToTrellis, TrellisTab, TrellisWindow};
 
 pub(super) const MAIL: u32 = WM_APP + 8;
 pub(super) const QUIT_ALL: u32 = WM_APP + 10;
+
+pub(super) enum Open {
+    External(Wish),
+    Copy(TrellisTab),
+}
+
+/// Coalesce only identical targets still waiting to be handed off. Repeated Home requests,
+/// explicit tabs and a second launch after dispatch are separate user actions.
+pub(super) fn queued(pending: &[Open], wish: &Wish) -> bool {
+    wish.has_target() && !wish.new_tab && pending.iter().any(|open| matches!(open, Open::External(other) if other == wish))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Destination {
+    Primary,
+    Tab,
+    Window,
+}
+
+fn unused(app: &App) -> bool {
+    app.hidden && app.fresh && app.looking.is_none() && app.may_go() && !app.is_busy()
+}
+
+/// Reuse the login placeholder, never a hidden session. The first Home request can also
+/// bring the saved session back exactly as it was, without manufacturing another tab.
+pub(super) fn destination(wish: &Wish, primary: &App, front: &App) -> Destination {
+    if unused(primary) || !wish.has_target() && (wish.last_tabs || !wish.new_tab && front.hidden) {
+        Destination::Primary
+    } else if wish.in_tabs(&primary.settings) && front.may_go() {
+        Destination::Tab
+    } else {
+        Destination::Window
+    }
+}
+
+pub(super) fn show(paths: Vec<PathBuf>) -> Wish {
+    if let [one] = paths.as_slice()
+        && let Some(path) = one.to_str()
+    {
+        return Wish { place: Some(path.to_owned()), ..Wish::default() };
+    }
+    Wish { selected: paths, ..Wish::default() }
+}
 
 pub(super) struct Desk {
     pub windows: Vec<Rc<Window>>,
@@ -17,6 +60,8 @@ pub(super) struct Desk {
     again: bool,
     /// Trellis was asked to end, so its open questions end with it. Closing a window leaves them alone.
     ending: bool,
+    /// Keep the primary session and other windows alive until the transfer dialog is resolved.
+    waiting: Option<HWND>,
     front: HWND,
 }
 
@@ -25,7 +70,7 @@ impl Desk {
         let here = if enabled { link::here_message() } else { 0 };
         let front = window.handle;
         let (joined, again, ending) = (false, false, false);
-        Self { windows: vec![window], here, incoming: None, outgoing: None, joined, again, ending, front }
+        Self { windows: vec![window], here, incoming: None, outgoing: None, joined, again, ending, waiting: None, front }
     }
 
     pub fn call(&mut self) {
@@ -102,7 +147,9 @@ impl Desk {
     }
 
     fn answer(&mut self, message: ToTrellis) {
-        let Some(first) = self.windows.first() else { return };
+        if self.windows.is_empty() {
+            return;
+        }
         match message {
             ToTrellis::TellWindows { question } => {
                 let windows = self.windows.iter().filter_map(|window| window.snapshot()).collect();
@@ -147,39 +194,15 @@ impl Desk {
                     let _ = out.send(FromTrellis::Undone { deed, worked: false });
                 }
             }
-            ToTrellis::Show { ref paths } | ToTrellis::Select { ref paths } => {
-                let window = self.windows.iter().find(|window| window.handle == self.front).unwrap_or(first);
-                let available =
-                    window.state.borrow().app.may_go() || (paths.len() == 1 && matches!(message, ToTrellis::Show { .. }));
-                let window = if available {
-                    window.clone()
-                } else if let Some(extra) = self.additional() {
-                    extra
-                } else {
-                    return;
-                };
-                window.with(|state| match message {
-                    ToTrellis::Select { paths } => state.app.select_files(paths),
-                    ToTrellis::Show { paths } if paths.is_empty() => state.app.run(Command::NewTab),
-                    ToTrellis::Show { paths } => state.app.show_files(paths),
-                    _ => unreachable!(),
-                });
-                window.appear();
-            }
+            ToTrellis::Show { paths } => self.external(show(paths)),
+            ToTrellis::Select { paths } => self.external(Wish { selected: paths, ..Wish::default() }),
             ToTrellis::OpenWindows { windows } => {
                 for saved in windows {
                     if !saved.tabs.iter().any(|tab| tab.folder.is_absolute()) {
                         continue;
                     }
-                    let hidden = self
-                        .windows
-                        .iter()
-                        .find(|w| {
-                            let state = w.state.borrow();
-                            state.app.hidden && state.app.may_go() && !state.app.is_busy()
-                        })
-                        .cloned();
-                    if let Some(window) = hidden.or_else(|| self.additional()) {
+                    let hidden = self.windows.iter().find(|w| !w.closing.get() && unused(&w.state.borrow().app)).cloned();
+                    if let Some(window) = hidden.or_else(|| self.additional(None)) {
                         window.reopen(saved);
                     }
                 }
@@ -188,36 +211,124 @@ impl Desk {
         }
     }
 
-    fn additional(&mut self) -> Option<Rc<Window>> {
-        let (mut settings, tags) = {
-            let state = self.windows.first()?.state.borrow();
-            (state.app.settings.clone(), state.app.tags.clone())
+    fn external(&mut self, wish: Wish) {
+        let Some(primary) = self.windows.first().cloned() else { return };
+        if queued(&primary.pending.borrow(), &wish) {
+            return;
+        }
+        let visible = |w: &&Rc<Window>| !w.closing.get() && !w.state.borrow().app.hidden;
+        let front = self
+            .windows
+            .iter()
+            .filter(visible)
+            .find(|w| w.handle == self.front)
+            .or_else(|| self.windows.iter().find(visible))
+            .unwrap_or(&primary)
+            .clone();
+        let target = if primary.closing.get() {
+            Destination::Window
+        } else {
+            destination(&wish, &primary.state.borrow().app, &front.state.borrow().app)
+        };
+        let window = match target {
+            Destination::Primary => primary,
+            Destination::Tab => front,
+            Destination::Window => {
+                let Some(window) = self.additional(None) else { return };
+                window
+            }
+        };
+        window.with(|state| wish.apply(&mut state.app, target == Destination::Tab));
+        window.appear();
+        self.front = window.handle;
+    }
+
+    fn additional(&mut self, beside: Option<HWND>) -> Option<Rc<Window>> {
+        let (mut settings, tags, preferences, warm) = {
+            let first = self.windows.first()?;
+            let state = first.state.borrow();
+            let device = &state.canvas.device;
+            let warm = (first.card.borrow().is_none() && !device.is_lost()).then(|| device.d3d.clone());
+            (state.app.settings.clone(), state.app.tags.clone(), state.app.preferences, warm)
         };
         let beginning = settings.beginning;
         settings.beginning = Beginning::First;
         settings.tabs.clear();
+        settings.tab = 0;
+        settings.window = None;
+        settings.resume_tabs = false;
         let mut app = App::with_tags(Engine::for_a_question(), settings, None, None, Instant::now(), Some(tags));
         app.settings.beginning = beginning;
+        app.preferences = preferences;
+        app.siblings = true;
         let opening = Opening {
             class: EXTRA,
             style: WS_OVERLAPPEDWINDOW,
             owner: None,
-            area: first_area(USUAL, None),
+            area: self.next_area(beside),
             placement: None,
             hidden: true,
         };
-        let window = create(app, opening).ok()?;
-        window.connect(self.outgoing.clone());
+        let Ok(window) = create(app, opening, warm) else {
+            let first = self.windows.first()?;
+            first.with(|state| state.app.say(words().window_failed, None, true));
+            first.appear();
+            return None;
+        };
+        window.first_show.set(Some(SW_SHOWNORMAL));
+        if self.joined {
+            window.connect(self.outgoing.clone());
+        }
+        self.windows[0].state.borrow_mut().app.siblings = true;
         self.windows.push(window.clone());
         Some(window)
     }
 
-    pub fn dispatch(&mut self, message: &MSG) -> bool {
-        if message.message == QUIT_ALL && message.hwnd == HWND::default() {
-            self.ending = true;
-            for window in &self.windows {
+    fn next_area(&self, beside: Option<HWND>) -> RECT {
+        let area = first_area(USUAL, beside);
+        let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let (mut dpi, mut other) = (96, 96);
+        unsafe {
+            let monitor = MonitorFromRect(&area, MONITOR_DEFAULTTONEAREST);
+            if !GetMonitorInfoW(monitor, &mut screen).as_bool() {
+                return area;
+            }
+            let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut other);
+        }
+        let occupied: Vec<_> = self
+            .windows
+            .iter()
+            .filter_map(|window| {
+                let mut other = RECT::default();
+                unsafe {
+                    if window.state.borrow().app.hidden || IsIconic(window.handle).as_bool() {
+                        return None;
+                    }
+                    GetWindowRect(window.handle, &mut other).ok()?;
+                }
+                Some(other)
+            })
+            .collect();
+        cascade(area, screen.rcWork, (28 * dpi / 96).max(1) as i32, &occupied)
+    }
+
+    fn quit_all(&mut self) {
+        self.ending = true;
+        let live = self.windows.iter().rev().filter(|w| !w.closing.get());
+        if let Some(window) = live.clone().find(|w| w.state.borrow().app.is_busy()) {
+            self.waiting = Some(window.handle);
+            window.quit();
+        } else {
+            self.waiting = None;
+            for window in live {
                 window.quit();
             }
+        }
+    }
+
+    pub fn dispatch(&mut self, message: &MSG) -> bool {
+        if message.message == QUIT_ALL && message.hwnd == HWND::default() {
+            self.quit_all();
             return true;
         }
         if message.message == MAIL {
@@ -237,7 +348,41 @@ impl Desk {
     }
 
     pub fn after(&mut self) {
+        if let Some(waiting) = self.waiting {
+            match self.windows.iter().find(|w| w.handle == waiting && !w.closing.get()) {
+                None => self.quit_all(),
+                Some(w) if w.state.borrow().app.leaving == crate::app::Leaving::No => {
+                    self.waiting = None;
+                    self.ending = false;
+                }
+                _ => {}
+            }
+        }
+        // A synchronous handoff may have woken GetMessage just as the user closed the old window.
+        // Create its replacement before retiring the last owner of the settings store.
+        let pending: Vec<_> =
+            self.windows.iter().flat_map(|w| w.pending.take().into_iter().map(|open| (w.handle, open))).collect();
+        for (source, open) in pending {
+            match open {
+                Open::External(wish) => self.external(wish),
+                Open::Copy(tab) => {
+                    if let Some(window) = self.additional(Some(source)) {
+                        window.with(|state| restore(&mut state.app, vec![tab], 0));
+                        window.appear();
+                        self.front = window.handle;
+                    }
+                }
+            }
+        }
         if self.windows.len() > 1 {
+            let preferences = |w: &Rc<Window>| w.state.borrow().app.preferences;
+            let changed = self.windows.iter().max_by_key(|w| preferences(w)).unwrap();
+            let latest = preferences(changed);
+            for window in &self.windows {
+                if !window.closing.get() && preferences(window) != latest {
+                    window.with(|state| state.app.accept_preferences(&changed.state.borrow().app));
+                }
+            }
             // Only one store writes tags. Siblings begin with the same revision and
             // handle one message at a time, so only the writer has a newer copy.
             let revision = |w: &Rc<Window>| w.state.borrow().app.tags.revision;
@@ -256,10 +401,22 @@ impl Desk {
             if first.closing.get()
                 && let Some(next) = self.windows.iter().find(|w| !w.closing.get())
             {
-                std::mem::swap(&mut first.state.borrow_mut().app.engine.store, &mut next.state.borrow_mut().app.engine.store);
+                {
+                    let mut old = first.state.borrow_mut();
+                    let mut new = next.state.borrow_mut();
+                    std::mem::swap(&mut old.app.engine.store, &mut new.app.engine.store);
+                    new.app.resident = old.app.resident;
+                }
+                next.mark_inbox();
+                next.show_tray();
+                next.set_hotkey();
             }
         }
+        let had_siblings = self.windows.len() > 1;
         self.windows.retain(|window| !window.closing.get());
+        if had_siblings && let [only] = self.windows.as_slice() {
+            only.state.borrow_mut().app.siblings = false;
+        }
         if self.ending && self.windows.is_empty() {
             questions::cancel_all();
         }
@@ -272,7 +429,43 @@ impl Desk {
     }
 }
 
+/// Keep the whole window on this monitor and avoid laying it exactly over another one.
+pub(super) fn cascade(area: RECT, work: RECT, step: i32, occupied: &[RECT]) -> RECT {
+    let mut next = area;
+    for _ in 0..occupied.len() {
+        if !occupied.iter().any(|other| (other.left - next.left).abs() < step / 2 && (other.top - next.top).abs() < step / 2) {
+            break;
+        }
+        let dx = if next.right + step > work.right { work.left - next.left } else { step };
+        let dy = if next.bottom + step > work.bottom { work.top - next.top } else { step };
+        next = RECT { left: next.left + dx, right: next.right + dx, top: next.top + dy, bottom: next.bottom + dy };
+    }
+    next
+}
+
 impl Window {
+    pub(super) fn queue(&self, open: Open) -> bool {
+        if let Open::External(wish) = &open
+            && queued(&self.pending.borrow(), wish)
+        {
+            return true;
+        }
+        // A synchronous send can arrive while GetMessage is blocked. Wake it even if
+        // there is no mouse input, paint or outstanding file enumeration.
+        if unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_NULL, WPARAM(0), LPARAM(0)) }.is_err() {
+            return false;
+        }
+        self.pending.borrow_mut().push(open);
+        true
+    }
+
+    pub(super) fn duplicate(&self) {
+        let tab = snapshot(self.state.borrow().app.tab());
+        if !self.queue(Open::Copy(tab)) {
+            self.with(|state| state.app.say(words().window_failed, None, true));
+        }
+    }
+
     fn connect(&self, sender: Option<Sender<FromTrellis>>) {
         self.with(|state| {
             let app = &mut state.app;

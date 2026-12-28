@@ -1,6 +1,8 @@
 //! GPU Engine v2, counter 1 (Running Time). Query raw 100 ns ticks once for
 //! all engines. PDH would format a percentage and a string for each of them.
+use super::sample::MAX_INTERVAL;
 use std::collections::HashMap;
+use tsuta_shell::system::load::CardMeter;
 use windows::Win32::Foundation::{ERROR_NOT_ENOUGH_MEMORY, HANDLE};
 use windows::Win32::System::Performance::*;
 use windows::core::{GUID, PCWSTR};
@@ -11,12 +13,19 @@ struct Request {
     name: [u16; 4],
 }
 
+pub(super) struct Graphics(Provider);
+
+enum Provider {
+    Engines(Engines),
+    Card(CardMeter),
+}
+
 #[derive(Default)]
-pub(super) struct Graphics {
+struct Engines {
     query: HANDLE,
     data: Vec<u64>,
     previous: HashMap<Box<[u16]>, (u64, i64)>,
-    at: Option<i64>,
+    at: Option<(i64, i64)>,
 }
 
 #[derive(Default)]
@@ -26,7 +35,45 @@ pub(super) struct Load {
 }
 
 impl Graphics {
-    pub fn open() -> Option<Self> {
+    pub fn open() -> Self {
+        Self(Engines::open().map(Provider::Engines).unwrap_or_else(|| Provider::Card(CardMeter::start())))
+    }
+
+    pub fn read(&mut self) -> Option<Load> {
+        match &mut self.0 {
+            Provider::Card(card) => card.share().map(|busiest| Load { busiest, ..Default::default() }),
+            Provider::Engines(query) => {
+                let load = query.read();
+                // Some drivers accept registration but return no GPU Engine
+                // counters. Switch providers, never poll both on each tick.
+                if query.at.is_none() {
+                    self.0 = Provider::Card(CardMeter::start());
+                }
+                load
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn provider(&self) -> &'static str {
+        match &self.0 {
+            Provider::Card(_) => "D3DKMT",
+            Provider::Engines(_) => "PerfV2",
+        }
+    }
+}
+
+fn elapsed_ticks(last: Option<(i64, i64)>, now: i64, frequency: i64) -> Option<f64> {
+    let (stamp, previous_frequency) = last?;
+    if frequency <= 0 || previous_frequency != frequency {
+        return None;
+    }
+    let seconds = now.checked_sub(stamp)? as f64 / frequency as f64;
+    (seconds > 0. && seconds < MAX_INTERVAL.as_secs_f64()).then_some(seconds * 1e7)
+}
+
+impl Engines {
+    fn open() -> Option<Self> {
         let mut graphics = Self::default();
         if unsafe { PerfOpenQueryHandle(PCWSTR::null(), &mut graphics.query) } != 0 {
             return None;
@@ -45,7 +92,8 @@ impl Graphics {
         (status == 0 && request.id.Status == 0).then_some(graphics)
     }
 
-    pub fn read(&mut self) -> Option<Load> {
+    fn read(&mut self) -> Option<Load> {
+        let last = self.at.take();
         let mut size = 0;
         loop {
             let capacity = size_of_val(&self.data[..]) as u32;
@@ -73,10 +121,8 @@ impl Graphics {
         }
         let instances = take::<PERF_MULTI_INSTANCES>(&mut data)?.dwInstances;
         let now = header.PerfTimeStamp;
-        let last = self.at;
-        let ticks = last.filter(|&at| at < now && header.PerfFreq > 0).map(|at| (now - at) as f64 * 1e7 / header.PerfFreq as f64);
+        let ticks = elapsed_ticks(last, now, header.PerfFreq);
         let mut load = Load::default();
-        let mut comparable = false;
         let mut totals = HashMap::<&[u16], f32>::new();
         for _ in 0..instances {
             let name_size = take::<PERF_INSTANCE_HEADER>(&mut data)?.Size;
@@ -95,16 +141,17 @@ impl Graphics {
                 continue;
             };
             let (before, at) = std::mem::replace(row, (time, now));
-            if Some(at) == last
+            if Some(at) == last.map(|s| s.0)
                 && time >= before
                 && let Some(ticks) = ticks
             {
-                comparable = true;
+                // A fresh unchanged counter means idle. An absent, new
+                // or reset counter is unknown, not a synthetic zero.
+                let process = load.by_pid.entry(pid).or_default();
                 if time == before {
                     continue;
                 }
                 let share = ((time - before) as f64 / ticks).min(1.) as f32;
-                let process = load.by_pid.entry(pid).or_default();
                 *process = process.max(share);
                 let total = totals.entry(engine).or_default();
                 *total += share;
@@ -112,8 +159,10 @@ impl Graphics {
             }
         }
         self.previous.retain(|_, (_, stamp)| *stamp == now);
-        self.at = Some(now);
-        comparable.then_some(load)
+        if !self.previous.is_empty() && header.PerfFreq > 0 {
+            self.at = Some((now, header.PerfFreq));
+        }
+        (!load.by_pid.is_empty()).then_some(load)
     }
 }
 
@@ -160,10 +209,24 @@ fn identity(name: &[u16]) -> Option<(u32, &[u16])> {
     (split > 0 && split + 1 < rest.len()).then(|| (pid, &rest[split + 1..]))
 }
 
-impl Drop for Graphics {
+impl Drop for Engines {
     fn drop(&mut self) {
         if !self.query.is_invalid() {
             unsafe { PerfCloseQueryHandle(self.query) };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rates_need_matching_clocks_and_a_fresh_interval() {
+        assert_eq!(elapsed_ticks(Some((600, 100)), 700, 100), Some(1e7));
+        for start in [None, Some((600, 10)), Some((700, 100)), Some((701, 100)), Some((400, 100))] {
+            assert_eq!(elapsed_ticks(start, 700, 100), None);
+        }
+        assert_eq!(elapsed_ticks(Some((i64::MIN, 100)), i64::MAX, 100), None);
     }
 }

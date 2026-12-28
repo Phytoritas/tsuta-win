@@ -1,4 +1,8 @@
-//! The programs of the Start menu as a source.
+//! The programs of the Start menu, registered applications and portable apps.
+
+mod catalog;
+mod discovery;
+mod registered;
 
 use crate::{
     folders::known_folder,
@@ -7,29 +11,32 @@ use crate::{
     source::{App, Delivery, Desk, Root, Source},
     watch::{FIRST_KEY, Port, Reach, Wake, Watch},
 };
+use catalog::Found;
+use discovery::{Entry, Place};
 use std::{
-    collections::HashMap,
     ffi::OsString,
     hash::{Hash, Hasher},
     os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    time::{Duration, Instant},
 };
 use windows::{
     Win32::{
         Foundation::PROPERTYKEY,
         Globalization::GetUserDefaultUILanguage,
-        Storage::EnhancedStorage::PKEY_Link_TargetParsingPath,
+        Storage::EnhancedStorage::{
+            PKEY_AppUserModel_ID, PKEY_Link_Arguments, PKEY_Link_TargetParsingPath,
+        },
         System::Com::{
             CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
             CoTaskMemFree, CoUninitialize, IPersistFile, STGM_READ,
+            StructuredStorage::PropVariantToStringAlloc,
         },
-        UI::Shell::*,
+        UI::Shell::{PropertiesSystem::IPropertyStore, *},
     },
     core::{HSTRING, Interface, PWSTR},
 };
 
-/// Every packaged and ordinary app of the Start menu lies in this folder of the shell.
 const APPS: &str = "shell:AppsFolder";
 /// An installer is given time to finish.
 const SETTLE: Duration = Duration::from_secs(3);
@@ -40,6 +47,7 @@ pub struct Apps;
 
 impl Source for Apps {
     fn run(self: Box<Self>, desk: Desk) {
+        crate::scan::background();
         let Ok(port) = Port::new() else { return };
         let bell = port.clone();
         desk.on_ring(move || bell.ring());
@@ -51,53 +59,76 @@ impl Source for Apps {
         if !desk.deliver(Delivery::Roots(vec![root])) {
             return;
         }
-        let mut places: Vec<(PathBuf, Reach)> = menus()
-            .into_iter()
-            .map(|menu| (menu, Reach::Below))
-            .collect();
-        places.extend(packages().map(|packages| (packages, Reach::Here)));
+        let places = discovery::places();
         let mut watches = Vec::new();
-        for (index, (place, reach)) in places.iter().enumerate() {
-            let path: Wide = place.as_os_str().encode_wide().collect();
-            watches.push(Watch::new(&port, FIRST_KEY + index, &path, *reach).ok());
+        for (index, (path, place)) in places.iter().enumerate() {
+            let path: Wide = path.as_os_str().encode_wide().collect();
+            watches.push(Watch::new(&port, FIRST_KEY + index, &path, place.reach()).ok());
         }
+        let mut _registrations = registered::Changes::listen(&port);
         let mut known = desk.bookmark().map(<[u8]>::to_vec);
-        let mut stale = known.is_none() || known != Some(fingerprint());
+        let mut due = Some(if desk.is_fresh() && known.is_none() {
+            Instant::now()
+        } else {
+            Instant::now() + SETTLE
+        });
         let mut again = false;
-        if !stale {
-            // Reading every shortcut takes seconds of processor time, and nothing would be new.
+        if known.is_some() {
+            // The saved entries answer immediately. Defer even the fingerprint
+            // until the startup burst settles, then read details only on change.
             complete(&desk);
         }
-        loop {
-            let wait = match (stale, desk.is_fresh() && known.is_none()) {
-                (true, true) => Some(Duration::ZERO),
-                (true, false) => Some(SETTLE),
-                (false, _) => again.then_some(LATER),
+        while !desk.closed() {
+            // Unrelated writes on the desktop must not keep restarting the
+            // timer, or a newly installed app might never appear.
+            let wait = due.map(|at| at.saturating_duration_since(Instant::now()));
+            let wake = if wait == Some(Duration::ZERO) {
+                Wake::Nothing
+            } else {
+                port.wait(wait)
             };
-            match port.wait(wait) {
+            match wake {
                 Wake::Folder(key, bytes, fine) => {
-                    let watch = &mut watches[key - FIRST_KEY];
+                    let index = key - FIRST_KEY;
+                    let watch = &mut watches[index];
                     if let Some(open) = watch {
-                        let _ = open.take(bytes);
+                        let changes = open.take(bytes);
                         if !fine || open.listen().is_err() {
                             *watch = None;
+                        } else if changes.is_some_and(|changes| {
+                            !changes
+                                .iter()
+                                .any(|c| places[index].1.notices(&c.path[open.path.len()..]))
+                        }) {
+                            continue;
                         }
                     }
-                    (stale, again) = (true, true);
+                    due = Some(Instant::now() + SETTLE);
+                    again = true;
                 }
-                Wake::Nothing if stale || again => {
-                    again &= stale;
-                    stale = false;
-                    // Taken first, so that a change while reading is seen as one.
-                    let print = fingerprint();
-                    if known.as_ref() != Some(&print) {
-                        known = None;
-                        if let Some((apps, whole)) = read(&desk) {
+                Wake::Done => {
+                    _registrations = registered::Changes::listen(&port);
+                    due = Some(Instant::now() + SETTLE);
+                    again = true;
+                }
+                Wake::Bell => due = Some(Instant::now() + SETTLE),
+                Wake::Nothing if due.is_some() => {
+                    due = again.then(|| Instant::now() + LATER);
+                    again = false;
+                    // Taken first, so that a change during the scan stays pending.
+                    let Some(entries) = discovery::snapshot(&places, &desk) else {
+                        return;
+                    };
+                    let print = fingerprint(&places, &entries);
+                    if known.as_ref() != Some(&print)
+                        && let Some((apps, whole)) = read(&desk, entries)
+                    {
+                        if whole || known.is_none() {
                             desk.deliver(Delivery::Apps(PathBuf::from(APPS), apps));
-                            if whole {
-                                desk.deliver(Delivery::Bookmark(print.clone()));
-                                known = Some(print);
-                            }
+                        }
+                        if whole {
+                            desk.deliver(Delivery::Bookmark(print.clone()));
+                            known = Some(print);
                         }
                     }
                     if desk.closed() {
@@ -106,9 +137,6 @@ impl Source for Apps {
                     complete(&desk);
                 }
                 _ => {}
-            }
-            if desk.closed() {
-                return;
             }
         }
     }
@@ -120,28 +148,22 @@ fn complete(desk: &Desk) {
     desk.deliver(Delivery::End);
 }
 
-/// Raised when names or nicknames are made in another way, so that everything is read again.
-const MAKING: u32 = 2;
+/// Raised when names or nicknames are made in another way.
+const MAKING: u32 = 3;
 
-/// Stands for all shortcuts with their times, the apps by their identifiers, the packages and the
-/// language of Windows. While it stays the same, so do the apps.
-fn fingerprint() -> Vec<u8> {
-    let mut links = Vec::new();
-    for menu in menus() {
-        find_links(&menu, 0, &mut links);
-    }
-    let packages = packages().and_then(|folder| std::fs::read_dir(folder).ok());
-    let mut packages: Vec<OsString> = packages
-        .into_iter()
+fn fingerprint(places: &[(PathBuf, Place)], entries: &[Entry]) -> Vec<u8> {
+    let mut packages: Vec<OsString> = places
+        .iter()
+        .filter(|(_, place)| *place == Place::Packages)
+        .filter_map(|(path, _)| std::fs::read_dir(path).ok())
         .flatten()
         .flatten()
         .map(|entry| entry.file_name())
         .collect();
-    links.sort();
     packages.sort();
     let language = unsafe { GetUserDefaultUILanguage() };
     let mut hasher = std::hash::DefaultHasher::new();
-    (MAKING, links, packages, language, identifiers()).hash(&mut hasher);
+    (MAKING, entries, packages, language, identifiers()).hash(&mut hasher);
     hasher.finish().to_le_bytes().to_vec()
 }
 
@@ -164,18 +186,6 @@ fn identifiers() -> Vec<OsString> {
     all
 }
 
-/// Every packaged app has a folder of its own in here.
-fn packages() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|local| Path::new(&local).join("Packages"))
-}
-
-fn menus() -> Vec<PathBuf> {
-    [&FOLDERID_Programs, &FOLDERID_CommonPrograms]
-        .into_iter()
-        .filter_map(known_folder)
-        .collect()
-}
-
 struct Apartment;
 
 impl Drop for Apartment {
@@ -184,97 +194,38 @@ impl Drop for Apartment {
     }
 }
 
-/// All apps, and whether none of them can be missing.
-fn read(desk: &Desk) -> Option<(Vec<App>, bool)> {
+fn read(desk: &Desk, entries: Vec<Entry>) -> Option<(Vec<App>, bool)> {
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
         .ok()
         .ok()?;
     let _apartment = Apartment;
     let mut apps = Found::default();
-    // The folder of apps has the names in the language of Windows.
     let complete = shell_apps(&mut apps, desk).is_ok();
-    if desk.closed() {
-        return None;
-    }
-    let mut links = Vec::new();
-    for menu in menus() {
-        find_links(&menu, 0, &mut links);
-    }
-    for (link, _) in links {
+    let korean = trellis_words::Language::windows() == trellis_words::Language::Korean;
+    for entry in entries {
         if !desk.can_scan() {
             return None;
         }
-        apps.add_link(&link);
+        apps.include(entry, korean);
     }
     (complete || !apps.list.is_empty()).then_some((apps.list, complete))
-}
-
-#[derive(Default)]
-struct Found {
-    list: Vec<App>,
-    by_name: HashMap<Vec<u8>, usize>,
-}
-
-impl Found {
-    fn add(&mut self, name: String, opens: OsString, target: Option<&Path>) {
-        if is_uninstaller(&name) {
-            return;
-        }
-        let index = *self.by_name.entry(keys::keys_of(&name)).or_insert_with(|| {
-            self.list.push(App {
-                names: vec![name],
-                opens,
-            });
-            self.list.len() - 1
-        });
-        let app = &mut self.list[index];
-        let program = target
-            .and_then(Path::file_stem)
-            .map(|stem| stem.to_string_lossy().into_owned());
-        let nickname = nickname(&app.names[0], program.as_deref());
-        for other in program.into_iter().chain(nickname.map(str::to_owned)) {
-            if !app
-                .names
-                .iter()
-                .any(|name| keys::keys_of(name) == keys::keys_of(&other))
-            {
-                app.names.push(other);
-            }
-        }
-    }
-
-    fn add_link(&mut self, link: &Path) {
-        let Some(name) = shown_name(link) else { return };
-        let target = link_target(link);
-        self.add(name.clone(), link.as_os_str().to_owned(), target.as_deref());
-        // The tools of Windows are shown in its language, while their files keep the English name.
-        if let Some(own) = link.file_stem().map(|own| own.to_string_lossy()) {
-            self.also(&name, &own);
-        }
-    }
-
-    fn also(&mut self, name: &str, other: &str) {
-        let keys = keys::keys_of(other);
-        if let Some(&index) = self.by_name.get(&keys::keys_of(name))
-            && !self.by_name.contains_key(&keys)
-        {
-            let names = &mut self.list[index].names;
-            if !names.iter().any(|known| keys::keys_of(known) == keys) {
-                names.push(other.to_owned());
-            }
-        }
-    }
 }
 
 fn is_uninstaller(name: &str) -> bool {
     let name = name.trim().to_lowercase();
     name == "readme"
-        || ["uninstall", "제거"]
+        || name == "uninst"
+        || name.starts_with("unins0")
+        || name.starts_with("uninst.")
+        || ["uninstall", "uninstaller", "제거"]
             .iter()
             .any(|word| name.starts_with(word) || name.ends_with(word))
 }
 
 fn taken(text: PWSTR) -> OsString {
+    if text.as_ptr().is_null() {
+        return OsString::new();
+    }
     unsafe {
         let copy = OsString::from_wide(text.as_wide());
         CoTaskMemFree(Some(text.as_ptr().cast()));
@@ -308,43 +259,29 @@ fn shell_apps(apps: &mut Found, desk: &Desk) -> windows::core::Result<()> {
         {
             let mut opens = OsString::from(APPS);
             opens.push("\\");
-            opens.push(id);
-            let target = target_of(item, &PKEY_Link_TargetParsingPath);
-            let name = name.to_string_lossy().into_owned();
-            apps.add(name, opens, target.as_deref());
+            opens.push(&id);
+            let details = item.cast::<IShellItem2>().ok();
+            let get = |key| details.as_ref().and_then(|i| property(i, key));
+            let target = get(&PKEY_Link_TargetParsingPath).map(PathBuf::from);
+            let args = get(&PKEY_Link_Arguments).unwrap_or_default();
+            if let Some(index) = apps.add(
+                name.to_string_lossy().into_owned(),
+                opens,
+                target.as_deref(),
+                args,
+                Some(&id),
+            ) && let Some(item) = details.as_ref()
+            {
+                catalog::metadata(&mut apps.list[index], item);
+            }
         }
         desk.can_scan()
     })
 }
 
-fn target_of(item: &IShellItem, key: &PROPERTYKEY) -> Option<PathBuf> {
-    let item: IShellItem2 = item.cast().ok()?;
-    let path = unsafe { item.GetString(key) }.ok()?;
-    Some(PathBuf::from(taken(path)))
-}
-
-/// Shortcuts with the times of their last change.
-fn find_links(folder: &Path, depth: usize, links: &mut Vec<(PathBuf, Option<SystemTime>)>) {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        let path = entry.path();
-        if kind.is_dir() && depth < 8 {
-            find_links(&path, depth + 1, links);
-        } else if path
-            .extension()
-            .is_some_and(|end| end.eq_ignore_ascii_case("lnk"))
-        {
-            links.push((
-                path,
-                entry.metadata().and_then(|about| about.modified()).ok(),
-            ));
-        }
-    }
+fn property(item: &IShellItem2, key: &PROPERTYKEY) -> Option<OsString> {
+    let value = taken(unsafe { item.GetString(key) }.ok()?);
+    (!value.is_empty()).then_some(value)
 }
 
 /// The name Explorer shows, which can differ from the file name in other languages.
@@ -370,18 +307,44 @@ fn shown_name(link: &Path) -> Option<String> {
     Some(String::from_utf16_lossy(&info.szDisplayName[..length]))
 }
 
-/// Where a shortcut leads, as it is written in it. Nothing is searched for or repaired.
-fn link_target(link: &Path) -> Option<PathBuf> {
+struct Linked {
+    path: Option<PathBuf>,
+    arguments: OsString,
+    app_id: Option<OsString>,
+}
+
+/// Read the system shortcut class in place. Never resolve, repair, launch
+/// or reconstruct its command line. Use the link itself to open the app.
+fn link_target(link: &Path) -> Option<Linked> {
     unsafe {
         let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
         let file: IPersistFile = shell.cast().ok()?;
         file.Load(&HSTRING::from(link), STGM_READ).ok()?;
-        let mut path = [0; 1024];
-        shell
-            .GetPath(&mut path, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)
-            .ok()?;
-        let length = path.iter().position(|&unit| unit == 0).unwrap_or(0);
-        (length > 0).then(|| PathBuf::from(OsString::from_wide(&path[..length])))
+        let store: IPropertyStore = shell.cast().ok()?;
+        let property = |key: &PROPERTYKEY| {
+            let value = store.GetValue(key).ok()?;
+            let text = taken(PropVariantToStringAlloc(&value).ok()?);
+            (!text.is_empty()).then_some(text)
+        };
+        let app_id = property(&PKEY_AppUserModel_ID);
+        let arguments = property(&PKEY_Link_Arguments).unwrap_or_default();
+        let mut buffer = vec![0u16; 32768];
+        let path = shell
+            .GetPath(&mut buffer, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)
+            .ok()
+            .and_then(|()| {
+                let used = buffer.iter().position(|&unit| unit == 0)?;
+                if buffer[..used].contains(&u16::from(b'%')) {
+                    DoEnvironmentSubstW(&mut buffer);
+                }
+                let end = buffer.iter().position(|&unit| unit == 0)?;
+                (end > 0).then(|| PathBuf::from(OsString::from_wide(&buffer[..end])))
+            });
+        (path.is_some() || app_id.is_some()).then_some(Linked {
+            path,
+            app_id,
+            arguments,
+        })
     }
 }
 
@@ -483,35 +446,4 @@ fn nickname(name: &str, program: Option<&str>) -> Option<&'static str> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_same_app_is_listed_once_with_all_its_names() {
-        let mut apps = Found::default();
-        let target = Path::new("C:\\Office\\WINWORD.EXE");
-        apps.add("Word".into(), "shell:AppsFolder\\Word".into(), Some(target));
-        apps.add("Word".into(), "C:\\Menu\\Word.lnk".into(), Some(target));
-        apps.add("Uninstall Word".into(), "x".into(), None);
-        apps.add(
-            "계산기".into(),
-            "shell:AppsFolder\\Calculator!App".into(),
-            None,
-        );
-        assert_eq!(apps.list.len(), 2);
-        assert_eq!(apps.list[0].names, ["Word", "WINWORD", "워드"]);
-        assert_eq!(apps.list[0].opens, "shell:AppsFolder\\Word");
-        assert_eq!(apps.list[1].names, ["계산기", "calculator"]);
-        // Words about removing something can belong to the work of an app.
-        apps.add("배경 제거: Photos".into(), "x".into(), None);
-        for name in ["카카오톡 제거", "Uninstall", "ReadMe"] {
-            apps.add(name.into(), "x".into(), None);
-        }
-        assert_eq!(apps.list.len(), 3);
-        apps.add("이벤트 뷰어".into(), "x".into(), None);
-        apps.also("이벤트 뷰어", "Event Viewer");
-        apps.also("이벤트 뷰어", "이벤트 뷰어");
-        apps.also("이벤트 뷰어", "Word");
-        assert_eq!(apps.list[3].names, ["이벤트 뷰어", "Event Viewer"]);
-    }
-}
+mod tests;

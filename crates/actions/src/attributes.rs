@@ -73,7 +73,8 @@ impl Saved {
         if current == self.after
             && let Ok(after) = Stamp::read(path, &file)
         {
-            versions.insert(path.to_owned(), (self.before, after));
+            drop(file);
+            versions.insert(path.to_owned(), (self.before, after.closed(path)));
         }
         Ok(())
     }
@@ -105,6 +106,8 @@ fn change(
     }
     write(&file, path, next)?;
     let after = Stamp::read(path, &file).unwrap_or(before);
+    drop(file);
+    let after = after.closed(path);
     Ok(Some(Saved {
         before,
         after,

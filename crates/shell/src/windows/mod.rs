@@ -49,6 +49,7 @@ pub struct Windows {
     list: Arc<Mutex<List>>,
     sink: Sink,
     acts: Errands,
+    starts: Errands,
     files: Errands,
     looks: Errands,
     tracker: Pump<Tracker>,
@@ -68,6 +69,7 @@ impl Windows {
             list,
             sink,
             acts,
+            starts: Errands::new("program starts"),
             files: Errands::new("open files"),
             looks,
             tracker,
@@ -132,7 +134,9 @@ impl Windows {
     /// Starts a program or opens a file or a folder with the program that belongs to it.
     pub fn start_program(&self, start: Start) {
         let sink = self.sink.clone();
-        self.acts.run(move || {
+        // COM activation and shell launch handlers can block. Never queue
+        // focus, minimize or close for an existing window behind a launch.
+        self.starts.run(move || {
             if start_now(&start).is_err() {
                 sink(Event::Windows(WindowChange::Refused {
                     window: None,

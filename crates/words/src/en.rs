@@ -297,6 +297,8 @@ pub static WORDS: Words = Words {
     start_windows: "Start with Windows",
     open_folders: "Open folders in Trellis",
     win_e: "Open Trellis with Win+E",
+    external_tabs: "Open external requests in tabs",
+    window_failed: "Could not open a new window.",
     in_explorer: [
         "This PC, Recycle Bin, Network and the",
         "desktop still open in Explorer.",

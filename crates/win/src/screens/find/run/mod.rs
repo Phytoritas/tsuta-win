@@ -52,14 +52,43 @@ enum What {
     Opened(u64, Option<Action>, Option<io::Result<History>>),
 }
 
-// Only familiar "control" names from the same table as Start. A path, URI,
-// .cpl, /name, other arguments or elevation still go straight to Windows.
+// Never discard arguments, an explicit path or a request for elevation.
+// A catalog match is an action, not text to be executed as a command.
 fn control_panel(line: &str, admin: bool) -> Option<Action> {
-    let program = line.split_ascii_whitespace().next()?;
-    if admin || !(program.eq_ignore_ascii_case("control") || program.eq_ignore_ascii_case("control.exe")) {
+    if admin {
         return None;
     }
-    let name = line.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+    let line = line.trim();
+    if let Some(uri) = tsuta_takeover::settings::page(line) {
+        return crate::screens::settings::action_for_uri(uri);
+    }
+    let program = line.split_ascii_whitespace().next()?;
+    if line.eq_ignore_ascii_case("uac")
+        || line.eq_ignore_ascii_case("UserAccountControlSettings")
+        || line.eq_ignore_ascii_case("UserAccountControlSettings.exe")
+    {
+        return Some(Action::Tool("UserAccountControlSettings.exe"));
+    }
+    let control = program.eq_ignore_ascii_case("control") || program.eq_ignore_ascii_case("control.exe");
+    let words = line.split_ascii_whitespace().collect::<Vec<_>>();
+    let applet = match words.as_slice() {
+        [item] | [_, item] if (control || words.len() == 1) && item.to_ascii_lowercase().ends_with(".cpl") => Some(*item),
+        [_, flag, item] if control && flag.eq_ignore_ascii_case("/name") => Some(*item),
+        _ => None,
+    };
+    if let Some(item) = applet {
+        return deeds::windows::ENTRIES.iter().find_map(|entry| {
+            let Action::Applet(id) = entry.action else { return None };
+            (id.eq_ignore_ascii_case(item)
+                || item.to_ascii_lowercase().ends_with(".cpl")
+                    && entry.names.iter().any(|alias| alias.eq_ignore_ascii_case(item)))
+            .then_some(entry.action)
+        });
+    }
+    if !control {
+        return None;
+    }
+    let name = words.join(" ");
     deeds::windows::ENTRIES.iter().find_map(|entry| {
         (matches!(entry.action, Action::Page(_) | Action::Tool("control.exe"))
             && entry.names.iter().any(|alias| alias.eq_ignore_ascii_case(&name)))
@@ -323,6 +352,10 @@ fn history_error() -> &'static str {
 #[test]
 fn control_names_use_the_hub_but_explicit_windows_targets_keep_their_arguments() {
     use crate::screens::settings::{Page, destination};
+    for name in ["UAC", "useraccountcontrolsettings", "UserAccountControlSettings.exe"] {
+        assert_eq!(control_panel(name, false), Some(Action::Tool("UserAccountControlSettings.exe")));
+        assert_eq!(control_panel(name, true), None);
+    }
     for (name, page) in [
         ("control", Page::Control),
         ("Control.EXE", Page::Control),
@@ -332,19 +365,26 @@ fn control_names_use_the_hub_but_explicit_windows_targets_keep_their_arguments()
         ("control.exe power", Page::Power),
         ("control power options", Page::Power),
         ("control display", Page::Display),
+        ("ms-settings:", Page::Home),
+        ("MS-SETTINGS:DisPlay", Page::Display),
+        ("control main.cpl", Page::Mouse),
+        ("control.exe /name Microsoft.Mouse", Page::Mouse),
+        ("powercfg.cpl", Page::Power),
+        ("MMSYS.CPL", Page::Sound),
     ] {
         let action = control_panel(name, false).unwrap();
         assert_eq!(destination(&Command::System(action)), Some(page));
         assert_eq!(control_panel(name, true), None);
     }
     for address in [
-        "control main.cpl",
-        "control.exe /name Microsoft.Mouse",
+        "control.exe /name Microsoft.Mouse /page 1",
+        "control unknown.cpl",
+        "control.exe /name not.registered",
         r"C:\Windows\System32\control.exe",
-        "ms-settings:",
+        "ms-settings:display?unrecognized=1",
         "control mouse extra",
         "control mmsys.cpl,,1",
-        "powercfg.cpl",
+        r"C:\other\powercfg.cpl",
         "control.exe /?",
         "mouse",
     ] {

@@ -14,34 +14,67 @@ fn native_exits_cannot_route_back_to_the_hub() {
         (Command::System(Action::Page("display")), Page::Display),
         (Command::System(Action::Page("sound")), Page::Sound),
         (Command::Link(Wish::Settings(tsuta_shell::system::links::Page::Energy)), Page::Power),
+        (Command::Link(Wish::Settings(tsuta_shell::system::links::Page::Night)), Page::Detail("nightlight")),
+        (Command::AlertSettings, Page::Detail("notifications")),
+        (Command::Programs(crate::screens::load::Wish::Settings), Page::Detail("startupapps")),
+        (Command::LocationSettings, Page::Detail("privacy-location")),
+        (Command::BluetoothSettings, Page::Detail("bluetooth")),
+        (Command::NetworkSettings, Page::Network),
+        (Command::Drives(crate::drives::Wish::Settings), Page::Devices),
+        (Command::SoundSettings, Page::Sound),
     ] {
         assert_eq!(destination(&command), Some(page));
     }
     for entry in ENTRIES {
         if let Action::Page(page) = entry.action {
+            let request = format!("MS-Settings:{}", page.to_ascii_uppercase());
+            assert_eq!(action_for_uri(&request), Some(entry.action));
+            assert!(destination(&Command::System(entry.action)).is_some());
             if page.is_empty() {
                 continue;
             }
             assert!(catalog::group(entry.action).is_some());
             assert!(destination(&Command::System(Action::NativePage(page))).is_none());
+        } else if let Action::Applet(id) = entry.action {
+            assert!(destination(&Command::System(entry.action)).is_some());
+            assert!(destination(&Command::System(Action::NativeApplet(id))).is_none());
         }
     }
+    for invalid in [
+        "",
+        "ms-settings",
+        "ms-settings:DISPLAY?x",
+        "ms-settings:unknown",
+        "ms-settings:display#fragment",
+        "file:display",
+        "ms-settings:display\0",
+    ] {
+        assert_eq!(action_for_uri(invalid), None, "{invalid:?}");
+    }
+    assert!(destination(&Command::System(Action::Page("privacy-bogus"))).is_none());
+    assert!(destination(&Command::System(Action::Applet("unknown.cpl"))).is_none());
     assert!(destination(&Command::System(Action::Applet(""))).is_none());
     assert!(destination(&Command::System(Action::NativePage(""))).is_none());
 }
 
 #[test]
 fn search_finds_native_controls_and_system_pages_in_either_language() {
-    for query in ["밝기", "refresh rate", "display settings", "화면 해상도"] {
+    for query in ["밝기", "display settings", "화면 해상도"] {
         assert!(matches!(catalog::search(query)[0].act, Act::Go(Page::Display)), "{query}");
+    }
+    assert!(matches!(catalog::search("refresh rate")[0].act, Act::Go(Page::Detail("display-advanced"))));
+    for query in ["UAC", "UserAccountControlSettings.exe", "useraccountcontrolsettings", "USERACCOUNTCONTROLSETTINGS.EXE"] {
+        assert!(
+            matches!(&catalog::search(query)[0].act, Act::Send(c) if matches!(**c, Command::System(Action::Tool("UserAccountControlSettings.exe")))),
+            "{query}"
+        );
     }
     for query in ["마이크 권한", "microphone privacy", "Windows Defender Firewall", "제어판", "ncpa.cpl"] {
         assert!(!catalog::search(query).is_empty(), "{query}");
     }
     assert!(catalog::search("모르는설정abcxyz").is_empty());
-    assert!(
-        matches!(&catalog::search("ms-settings:DISPLAY")[0].act,Act::Send(command) if matches!(**command,Command::System(Action::NativePage("display"))))
-    );
+    assert!(matches!(catalog::search("ms-settings:DISPLAY")[0].act, Act::Go(Page::Display)));
+    assert!(matches!(catalog::search("ms-settings:")[0].act, Act::Go(Page::Home)));
     assert!(catalog::search("ms-settings:display?not-allowlisted").is_empty());
 }
 
@@ -67,9 +100,16 @@ fn names_in_start_and_settings_agree_and_original_applets_stay_available() {
         ("Sound control panel", Page::Sound),
         ("전원 옵션", Page::Power),
         ("Power Options", Page::Power),
-        ("기본 출력 장치", Page::Sound),
-        ("Text cursor", Page::Access),
-        ("시각 효과", Page::Access),
+        ("기본 출력 장치", Page::Detail("sound-defaultoutputproperties")),
+        ("기본 입력 장치", Page::Detail("sound-defaultinputproperties")),
+        ("Text cursor", Page::Detail("easeofaccess-cursor")),
+        ("시각 효과", Page::Detail("easeofaccess-visualeffects")),
+        ("텍스트 크기", Page::Detail("easeofaccess-display")),
+        ("main.cpl", Page::Mouse),
+        ("Windows 키보드 속성 열기", Page::Keyboard),
+        ("mmsys.cpl", Page::Sound),
+        ("powercfg.cpl", Page::Power),
+        ("ncpa.cpl", Page::Panel("ncpa.cpl")),
         ("설치된 앱", Page::Software),
         ("Installed desktop apps", Page::Software),
     ] {
@@ -79,25 +119,14 @@ fn names_in_start_and_settings_agree_and_original_applets_stay_available() {
     }
     for (query, start_action) in [
         ("Windows 설정 열기", Action::NativePage("")),
-        ("Windows 제어판", Action::Applet("")),
-        ("main.cpl", Action::Applet("Microsoft.Mouse")),
-        ("Windows 키보드 속성 열기", Action::Applet("Microsoft.Keyboard")),
-        ("mmsys.cpl", Action::Applet("Microsoft.Sound")),
-        ("powercfg.cpl", Action::Applet("Microsoft.PowerOptions")),
-        ("기본 입력 장치", Action::Page("sound-defaultinputproperties")),
-        ("텍스트 크기", Action::Page("easeofaccess-display")),
+        ("Windows 제어판", Action::NativeApplet("")),
+        ("UAC", Action::Tool("UserAccountControlSettings.exe")),
     ] {
         let command = start(query);
         assert!(matches!(command, Some(Command::System(action)) if action==start_action), "{query}: {command:?}");
         assert!(destination(command.as_ref().unwrap()).is_none());
-        // Start routes a settings URI normally. A link inside the panel must
-        // explicitly bypass routing, even if a native control is added later.
-        let original = match start_action {
-            Action::Page(name) => Action::NativePage(name),
-            other => other,
-        };
         assert!(
-            matches!(&catalog::search(query)[0].act, Act::Send(c) if matches!(**c, Command::System(action) if action==original)),
+            matches!(&catalog::search(query)[0].act, Act::Send(c) if matches!(**c, Command::System(action) if action==start_action)),
             "{query}"
         );
     }
@@ -176,8 +205,41 @@ fn typed_results_reach_native_pages_or_explicit_windows_destinations() {
     walk.key(Key::Escape);
     assert!(!walk.shown.orders.close);
     walk.search("microphone privacy");
+    assert!(walk.shown.orders.commands.is_empty() && !walk.shown.orders.close);
+    assert!(walk.named().iter().any(|n| n.name.starts_with("기본 입력 장치")));
+    let original = walk.named().into_iter().find(|n| n.name.contains("Windows 설정에서 열기")).unwrap();
+    walk.click(&original.name);
     assert!(matches!(walk.shown.orders.commands.pop(), Some(Command::System(Action::NativePage("privacy-microphone")))));
     assert!(walk.shown.orders.close);
+}
+
+#[test]
+fn deep_link_parent_back_and_forward_do_not_bounce_between_the_same_pages() {
+    let _turn = words::speak(Language::English);
+    let mut walk = Walk::new(Page::Detail("nightlight"), 1100., 800.);
+    let display = |walk: &Walk| walk.named().iter().any(|n| n.name.contains("2560 × 1440"));
+    let night = |walk: &Walk| walk.named().iter().any(|n| n.name == "Night light · Open in Windows Settings");
+    assert!(night(&walk));
+    walk.click("Parent settings");
+    assert!(display(&walk));
+    walk.key(Key::Escape);
+    assert!(!night(&walk) && !display(&walk));
+    walk.click("Forward");
+    assert!(display(&walk));
+    walk.click("Forward");
+    assert!(night(&walk));
+    assert!(walk.shown.orders.commands.is_empty() && !walk.shown.orders.close);
+}
+
+#[test]
+fn accounts_offer_one_explicit_uac_command_without_invoking_it_in_the_offscreen_test() {
+    let _turn = words::speak(Language::English);
+    let mut walk = Walk::new(Page::Accounts, 1100., 800.);
+    let label = "User Account Control settings";
+    assert_eq!(walk.named().iter().filter(|n| n.name.starts_with(label)).count(), 1);
+    walk.click(label);
+    assert!(matches!(walk.shown.orders.commands.as_slice(), [Command::System(Action::Tool("UserAccountControlSettings.exe"))]));
+    assert!(walk.shown.orders.close && walk.shown.orders.jobs.is_empty());
 }
 
 #[test]
@@ -310,18 +372,33 @@ fn every_registered_system_destination_is_explicitly_available_in_the_hub() {
     let _turn = words::speak(Language::English);
     let state = crate::demo::state(false);
     for entry in ENTRIES {
-        let Some(page) = catalog::group(entry.action) else { continue };
-        let pane = Pane { page, ..Pane::default() };
+        let Some(group) = catalog::group(entry.action) else { continue };
+        let page = catalog::target(entry.action).unwrap_or(group);
+        let pane =
+            Pane { page, snapshot: pc::Snapshot::sample(false), preferences: preferences::Values::sample(), ..Pane::default() };
+        if group != page {
+            let parent = Pane { page: group, ..Pane::default() };
+            let rows = parent.contents(&state);
+            assert_eq!(rows.iter().filter(|r| matches!(r.act, Act::Go(p) if p == page)).count(), 1, "{page:?}");
+            assert_eq!(page.parent(), group);
+        }
+        let rows = pane.contents(&state);
+        assert!(!rows.iter().any(|r| matches!(r.act, Act::Go(p) if p == page)), "{page:?}");
+        if matches!(page, Page::Detail(_) | Page::Panel(_)) {
+            assert!(rows.iter().any(|r| r.enabled() && !r.external()), "{page:?}");
+            assert_ne!(page.category(), Page::Home, "{page:?}");
+        }
         let action = match entry.action {
             Action::Page(id) => Action::NativePage(id),
+            Action::Applet(id) => Action::NativeApplet(id),
             other => other,
         };
-        assert!(
-            pane.contents(&state)
-                .iter()
-                .any(|r| matches!(&r.act,Act::Send(c) if matches!(**c,Command::System(target) if target==action))),
-            "{action:?}"
-        );
+        let mut exits =
+            rows.iter().filter(|r| matches!(&r.act,Act::Send(c) if matches!(**c,Command::System(target) if target==action)));
+        let exit = exits.next().unwrap_or_else(|| panic!("Missing {action:?} on {page:?}"));
+        assert!(exits.next().is_none(), "{action:?}");
+        assert!(exit.external() && !exit.note.is_empty(), "{action:?}");
+        assert!(destination(&Command::System(action)).is_none(), "{action:?}");
     }
     assert!(!open_applet("../unknown.cpl"));
     assert!(!open_applet("Microsoft.Invalid"));

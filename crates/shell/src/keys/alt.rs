@@ -1,20 +1,19 @@
 //! The hook owns the deadline and the mouse watch. Neither survives the press.
+use super::front::Modifier::Alt;
 use super::hook::{emit, mask, read};
 use super::press::{Shortcut, WinKey};
 use super::switch::{Modifiers, Press, Switch, SwitchAction as Action};
 use crate::pump::WM_OWN;
 use crate::{Event, Mailbox, Sink, WindowId};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering::Relaxed};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-pub(super) const CHECK: u32 = WM_OWN + 7;
 pub(super) const ARM: u32 = WM_OWN + 8;
 pub(super) const CANCEL: u32 = WM_OWN + 9;
 pub(super) const DISARM: u32 = WM_OWN + 10;
@@ -134,7 +133,6 @@ impl SwitchKeys {
 thread_local! {
     static LINK: RefCell<Option<SwitchKeys>> = const { RefCell::new(None) };
     static ALT: RefCell<Press> = RefCell::default();
-    static CHECKED: Cell<Option<HWND>> = const { Cell::new(None) };
 }
 
 pub(super) fn bar_ready(action: Option<WinKey>) -> bool {
@@ -159,25 +157,6 @@ pub(super) fn send_shortcut(shortcut: Shortcut) -> bool {
     })
 }
 
-/// Ask the shell between Alt down and Tab, outside the keyboard callback.
-pub(super) fn check() {
-    let front = unsafe { GetForegroundWindow() };
-    let allowed = unsafe { SHQueryUserNotificationState() }.map_or_else(
-        |_| crate::desktop::active(),
-        |state| state != QUNS_RUNNING_D3D_FULL_SCREEN,
-    );
-    CHECKED.set(allowed.then_some(front));
-}
-
-/// A window that came to the front after Alt went down is asked about at once.
-fn allowed() -> bool {
-    let same = || CHECKED.get() == Some(unsafe { GetForegroundWindow() });
-    same() || {
-        check();
-        same()
-    }
-}
-
 pub(super) fn install(window: HWND, keys: Option<SwitchKeys>) {
     if let Some(before) = LINK.replace(keys.clone()) {
         before.0.hook.store(0, Relaxed);
@@ -186,10 +165,21 @@ pub(super) fn install(window: HWND, keys: Option<SwitchKeys>) {
         link.0.hook.store(window.0 as isize, Relaxed);
     }
     ALT.replace(Press::default());
-    CHECKED.set(None);
+    Alt.reset();
 }
 
-pub(super) fn key(window: HWND, key: VIRTUAL_KEY, down: bool, event: &KBDLLHOOKSTRUCT) -> bool {
+pub(super) fn watches(key: VIRTUAL_KEY) -> bool {
+    matches!(key, VK_MENU | VK_LMENU | VK_RMENU | VK_TAB | VK_OEM_3)
+        || ALT.with_borrow(|press| press.watches(key))
+}
+
+pub(super) fn key(
+    window: HWND,
+    keeper: WindowId,
+    key: VIRTUAL_KEY,
+    down: bool,
+    event: &KBDLLHOOKSTRUCT,
+) -> bool {
     LINK.with_borrow(|link| {
         let Some(link) = link else { return false };
         let send = |what, id: u32| unsafe {
@@ -202,28 +192,29 @@ pub(super) fn key(window: HWND, key: VIRTUAL_KEY, down: bool, event: &KBDLLHOOKS
             .is_ok()
         };
         let ready = link.0.ready.load(Relaxed);
-        if ready && down && matches!(key, VK_MENU | VK_LMENU | VK_RMENU) {
-            CHECKED.set(None);
-            send(CHECK, 0);
+        if ready && down && matches!(key, VK_MENU | VK_LMENU | VK_RMENU) && read(key) >= 0 {
+            Alt.ask(keeper);
         }
+        let active = ALT.with_borrow(|press| link.current(press.active));
+        let held = if down && (active || matches!(key, VK_TAB | VK_OEM_3)) {
+            Modifiers {
+                alt: event.flags.contains(LLKHF_ALTDOWN) || read(VK_MENU) < 0,
+                shift: read(VK_SHIFT) < 0,
+                ctrl: read(VK_CONTROL) < 0,
+                win: read(VK_LWIN) < 0 || read(VK_RWIN) < 0,
+            }
+        } else {
+            Modifiers::default()
+        };
+        // A late shell query may let another input event through. Never hold the
+        // mutable press state across it, and only ask for a real starting chord.
+        let allowed = !active && ready && held.starts_switch(key) && Alt.ready();
         let mut opened = false;
         let taken = ALT.with_borrow_mut(|press| {
             if !link.current(press.active) {
                 press.active = 0;
             }
-            let held = if down && (press.active != 0 || matches!(key, VK_TAB | VK_OEM_3)) {
-                Modifiers {
-                    alt: event.flags.contains(LLKHF_ALTDOWN) || read(VK_MENU) < 0,
-                    shift: read(VK_SHIFT) < 0,
-                    ctrl: read(VK_CONTROL) < 0,
-                    win: read(VK_LWIN) < 0 || read(VK_RWIN) < 0,
-                }
-            } else {
-                Modifiers::default()
-            };
-            let begin = || {
-                if ready && allowed() { link.begin() } else { 0 }
-            };
+            let begin = || if allowed { link.begin() } else { 0 };
             press.key(key, down, held, begin, |notice| {
                 let id = notice.session;
                 opened = notice.action.begins();
@@ -308,7 +299,7 @@ impl Watch {
             && (read(VK_CONTROL) < 0) == stay
             && read(VK_LWIN) >= 0
             && read(VK_RWIN) >= 0
-            && CHECKED.get() == Some(unsafe { GetForegroundWindow() })
+            && Alt.same_front()
         {
             emit(if windows { VK_OEM_3 } else { VK_TAB });
         }

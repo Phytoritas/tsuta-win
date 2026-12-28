@@ -33,6 +33,7 @@ fn actions_on_a_private_child() {
     let mut helper = Helper::start();
     let sample = meter.read().unwrap();
     let id = sample.rows.iter().find(|p| p.id.pid == helper.0.id()).unwrap().id;
+    super::icons::check_child(id);
     let mut reused = id;
     reused.started += 1;
     assert!(actions::apply(reused, Action::End).is_err());

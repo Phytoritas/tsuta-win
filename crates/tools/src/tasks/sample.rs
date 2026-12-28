@@ -2,13 +2,17 @@
 use super::gpu::Graphics;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tsuta_shell::system::programs::Id;
 use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation};
 use windows::Win32::Foundation::STATUS_INFO_LENGTH_MISMATCH;
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{GetActiveProcessorCount, GetSystemTimes};
 use windows::Win32::System::WindowsProgramming::{SYSTEM_PROCESS_INFORMATION as ProcessInfo, SYSTEM_THREAD_INFORMATION};
+
+// Longer gaps (sleep, a paused monitor, or a driver stall) break the
+// one-second timeline. Never join them with a long-running average.
+pub(super) const MAX_INTERVAL: Duration = Duration::from_millis(2500);
 
 pub(super) struct Process {
     pub id: Id,
@@ -44,6 +48,7 @@ pub(super) struct Meter {
     previous: HashMap<Id, Previous>,
     graphics: Option<Graphics>,
     system: Option<(u64, u64)>,
+    pub at: Option<Instant>,
 }
 
 struct Previous {
@@ -96,7 +101,7 @@ fn count(data: &[u8; 48], offset: usize) -> u64 {
 }
 
 fn difference(value: u64, previous: u64, seconds: f64) -> Option<f64> {
-    if seconds <= 0. {
+    if seconds <= 0. || seconds >= MAX_INTERVAL.as_secs_f64() {
         return None;
     }
     Some(value.checked_sub(previous)? as f64 / seconds)
@@ -128,7 +133,8 @@ fn process_list(storage: &mut Vec<u64>) -> Option<&[u8]> {
 fn memory() -> Option<(u64, u64)> {
     let mut status = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
     unsafe { GlobalMemoryStatusEx(&mut status) }.ok()?;
-    Some((status.ullTotalPhys.checked_sub(status.ullAvailPhys)?, status.ullTotalPhys))
+    let used = status.ullTotalPhys.checked_sub(status.ullAvailPhys)?;
+    (status.ullTotalPhys != 0).then_some((used, status.ullTotalPhys))
 }
 
 fn system_cpu() -> Option<(u64, u64)> {
@@ -137,33 +143,34 @@ fn system_cpu() -> Option<(u64, u64)> {
     Some((filetime(idle), filetime(kernel).checked_add(filetime(user))?))
 }
 
+fn processor_share((idle, total): (u64, u64), (before_idle, before_total): (u64, u64)) -> Option<f32> {
+    let interval = total.checked_sub(before_total)?;
+    let busy = interval.checked_sub(idle.checked_sub(before_idle)?)?;
+    (interval != 0).then(|| (busy as f64 / interval as f64) as f32)
+}
+
 pub(super) fn filetime(value: windows::Win32::Foundation::FILETIME) -> u64 {
     (u64::from(value.dwHighDateTime) << 32) | u64::from(value.dwLowDateTime)
 }
 
 impl Meter {
     pub fn enable_graphics(&mut self) {
-        self.graphics = Graphics::open();
-        if let Some(gpu) = self.graphics.as_mut() {
-            gpu.read();
-        }
+        self.graphics = Some(Graphics::open());
     }
 
     pub fn read(&mut self) -> Option<Snapshot> {
         let mut data = process_list(&mut self.buffer)?;
         let now = Instant::now();
+        let fresh = self.at.replace(now).is_some_and(|last| now > last && now - last < MAX_INTERVAL);
         let cores = unsafe { GetActiveProcessorCount(u16::MAX) }.max(1);
         let mut snapshot =
             Snapshot { rows: Vec::with_capacity(self.previous.len()), memory: memory(), cores, ..Default::default() };
         let system = system_cpu();
-        if let (Some((idle, total)), Some((idle0, total0))) = (system, self.system)
-            && total > total0
-            && idle >= idle0
-        {
-            snapshot.cpu = Some((1. - (idle - idle0) as f64 / (total - total0) as f64).clamp(0., 1.) as f32);
+        if fresh && let (Some(current), Some(before)) = (system, self.system) {
+            snapshot.cpu = processor_share(current, before);
         }
         self.system = system;
-        let gpu = self.graphics.as_mut().and_then(Graphics::read);
+        let gpu = self.graphics.as_mut().and_then(Graphics::read).filter(|_| fresh);
         snapshot.gpu = gpu.as_ref().map(|g| g.busiest);
         let mut idle_cpu = None;
         loop {
@@ -196,7 +203,7 @@ impl Meter {
                 if let Some(rate) = net {
                     *snapshot.net.get_or_insert(0.) += rate;
                 }
-                let gpu = gpu.as_ref().filter(|_| seconds > 0.).map(|g| g.by_pid.get(&pid).copied().unwrap_or_default());
+                let gpu = gpu.as_ref().filter(|_| seconds > 0.).and_then(|g| g.by_pid.get(&pid).copied());
                 snapshot.rows.push(Process {
                     id,
                     name: previous.name.clone(),
@@ -242,6 +249,60 @@ pub(super) mod tests {
         assert_eq!(difference(1, 1, 0.), None);
         assert_eq!(difference(1, 2, 1.), None);
         assert_eq!(difference(7, 1, 0.5), Some(12.));
+        assert_eq!(difference(7, 1, 2.5), None);
+        assert_eq!(processor_share((15, 40), (10, 20)), Some(0.75));
+        assert_eq!(processor_share((10, 20), (10, 20)), None);
+        assert_eq!(processor_share((10, 19), (10, 20)), None);
+        assert_eq!(processor_share((31, 40), (10, 20)), None);
+    }
+
+    #[test]
+    #[ignore = "Compare aggregate task manager samples with Windows for five seconds, no application names or windows"]
+    fn synchronized_system_metrics() {
+        use tsuta_shell::system::load::CardMeter;
+        fn pct(value: Option<f32>) -> String {
+            value.map_or_else(|| "n/a".to_owned(), |n| format!("{:.2}", n * 100.))
+        }
+        let mut meter = Meter::default();
+        meter.enable_graphics();
+        let mut last_cpu = system_cpu().unwrap();
+        meter.read().unwrap();
+        let mut reference = (meter.graphics.as_ref().unwrap().provider() == "PerfV2").then(CardMeter::start);
+        let begin = Instant::now();
+        let mut last = meter.at.unwrap();
+        let mut usable = 0;
+        for tick in 1..=5 {
+            std::thread::sleep(Duration::from_secs(tick).saturating_sub(begin.elapsed()));
+            let before = Instant::now();
+            let current = system_cpu().unwrap();
+            let windows_cpu = processor_share(current, last_cpu);
+            last_cpu = current;
+            let sample = meter.read().unwrap();
+            let at = meter.at.unwrap();
+            let (used, total) = sample.memory.unwrap();
+            let (windows_used, windows_total) = memory().unwrap();
+            let windows_gpu = reference.as_mut().and_then(CardMeter::share);
+            let span_ms = before.elapsed().as_secs_f64() * 1000.;
+            let elapsed = (at - last).as_secs_f64();
+            last = at;
+            assert!(used <= total && total == windows_total);
+            assert!([sample.cpu, sample.gpu].into_iter().flatten().all(|v| (0.0..=1.).contains(&v)));
+            if sample.cpu.is_some() && windows_cpu.is_some() {
+                usable += 1;
+            }
+            println!(
+                "tick={tick} interval_s={elapsed:.3} comparison_span_ms={span_ms:.2} cpu_pct={} win_cpu_pct={} used_mib={} win_used_mib={} total_mib={} gpu_source={} gpu_pct={} d3dkmt_pct={}",
+                pct(sample.cpu),
+                pct(windows_cpu),
+                used >> 20,
+                windows_used >> 20,
+                total >> 20,
+                meter.graphics.as_ref().unwrap().provider(),
+                pct(sample.gpu),
+                pct(windows_gpu)
+            );
+        }
+        assert!(usable > 0, "no comparable CPU readings in five seconds");
     }
 
     #[test]

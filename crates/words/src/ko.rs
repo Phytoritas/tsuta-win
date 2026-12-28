@@ -263,6 +263,8 @@ pub static WORDS: Words = Words {
     start_windows: "Windows를 켤 때 함께 켜기",
     open_folders: "폴더를 Trellis로 열기",
     win_e: "Win+E로 Trellis 열기",
+    external_tabs: "외부에서 열 때 새 탭 사용",
+    window_failed: "새 창을 열지 못했습니다.",
     in_explorer: [
         "내 PC, 휴지통, 네트워크, 바탕화면은",
         "Windows 탐색기로 열립니다.",

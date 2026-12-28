@@ -1,5 +1,6 @@
-//! This thread has no other work. In particular it never waits for Explorer or Trellis.
+//! This thread handles input only. Opening programs and pre-checking modifiers belong to the keeper.
 use super::alt;
+use super::front::{Modifier::Win, capture_allowed};
 use super::press::{Act, Press, Shortcut, Take, clicked_since_down};
 use crate::pump::{Ear, Listener, Pump, WM_OWN, WM_SEEN, Watch};
 use crate::{Event, Sink, WindowId};
@@ -12,7 +13,6 @@ use windows::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::Result;
 
@@ -23,12 +23,12 @@ const EXPLORER: u32 = WM_OWN + 3;
 const INTERRUPTED: u32 = WM_OWN + 4;
 const NOTIFICATIONS: u32 = WM_OWN + 5;
 const QUICK_SETTINGS: u32 = WM_OWN + 6;
-// Alt+Tab uses 7 through 10.
-const CHECK_BAR: u32 = WM_OWN + 11;
+// Alt+Tab uses 8 through 10.
 const BAR: u32 = WM_OWN + 12;
 pub(super) const RETURN_KEY: u32 = WM_OWN + 13;
 const SNAP: u32 = WM_OWN + 14;
 const TASKS: u32 = WM_OWN + 15;
+const CAPTURE: u32 = WM_OWN + 16;
 const UNUSED: VIRTUAL_KEY = VIRTUAL_KEY(0xe8);
 /// Marks our own input. Keyboard tools, remote sessions and the screen keyboard send keys as well, and those count.
 pub(crate) const OWN: usize = 0x7473_7574;
@@ -40,44 +40,93 @@ const HEARD: Duration = Duration::from_millis(1500);
 #[derive(Clone, Copy)]
 struct State {
     window: HWND,
+    keeper: WindowId,
     take: Take,
     press: Press,
 }
 thread_local! {
     static STATE: Cell<Option<State>> = const { Cell::new(None) };
+    static IDLE: Cell<bool> = const { Cell::new(false) };
     /// Windows already saw a chord during this press, so its own Start stays closed.
     static MASKED: Cell<bool> = const { Cell::new(false) };
-    static CHECKED: Cell<Option<HWND>> = const { Cell::new(None) };
     /// When the Win key was heard for the last time.
     static LAST: Cell<Option<Instant>> = const { Cell::new(None) };
-    static TASK_KEY: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Ask Windows between Win down and the letter, outside the low-level callback.
-fn check_front() {
-    let front = unsafe { GetForegroundWindow() };
-    let allowed = unsafe { SHQueryUserNotificationState() }.map_or_else(
-        |_| crate::desktop::active(),
-        |state| state != QUNS_RUNNING_D3D_FULL_SCREEN,
-    ) && !crate::tidy::is_held(front.into());
-    CHECKED.set(allowed.then_some(front));
+fn remember(state: Option<State>) {
+    IDLE.set(state.as_ref().is_some_and(|state| state.press.idle()));
+    STATE.set(state);
 }
 
-fn same_front() -> bool {
-    CHECKED.get() == Some(unsafe { GetForegroundWindow() })
+/// Most typing needs neither a copy of every shortcut record nor a scan for repeats.
+/// Keep the IME informed and leave ordinary keys with the foreground application.
+fn typing(key: VIRTUAL_KEY) -> bool {
+    IDLE.get()
+        && !matches!(
+            key,
+            VK_LWIN | VK_RWIN | VK_SNAPSHOT | VK_ESCAPE | VK_APPS | VK_F10
+        )
+        && !alt::watches(key)
 }
 
-/// Another window can come to the front between Win and the letter, for one when a panel opens or closes. The chord
-/// would go to Windows then, so it is asked once more. The answer takes less than a millisecond.
-fn ready_front() -> bool {
-    same_front() || {
-        check_front();
-        same_front()
+#[test]
+fn typing_skips_only_idle_keys_and_resumes_after_the_last_release() {
+    let mut state = State {
+        window: HWND::default(),
+        keeper: WindowId::default(),
+        take: Take {
+            start: true,
+            ..Take::default()
+        },
+        press: Press::default(),
+    };
+    remember(Some(state));
+    for key in [VK_A, VK_S, VK_1, VK_SHIFT, VK_HANGUL, VK_SPACE] {
+        assert!(typing(key));
+    }
+    for key in [
+        VK_LWIN,
+        VK_RWIN,
+        VK_SNAPSHOT,
+        VK_ESCAPE,
+        VK_APPS,
+        VK_F10,
+        VK_MENU,
+        VK_LMENU,
+        VK_RMENU,
+        VK_TAB,
+        VK_OEM_3,
+    ] {
+        assert!(!typing(key));
+    }
+    state.press.key(state.take, VK_LWIN, true, 0, |_| false);
+    remember(Some(state));
+    assert!(!typing(VK_SHIFT));
+    let chord = |k| k == VK_LWIN || k == VK_SHIFT;
+    assert_eq!(
+        state.press.key(state.take, VK_S, true, 1, chord),
+        Act::Capture
+    );
+    state.press.key(state.take, VK_LWIN, false, 2, chord);
+    remember(Some(state));
+    assert!(!typing(VK_S));
+    state.press.key(state.take, VK_S, false, 3, |_| false);
+    remember(Some(state));
+    assert!(typing(VK_S));
+    remember(None);
+    assert!(!typing(VK_S));
+}
+
+fn ask_capture(key: VIRTUAL_KEY) -> bool {
+    if key == VK_SNAPSHOT {
+        capture_allowed()
+    } else {
+        Win.ready()
     }
 }
 
 fn ask_bar(window: HWND, shortcut: Shortcut) -> bool {
-    ready_front()
+    Win.ready()
         && alt::bar_ready(Some(shortcut.action))
         && unsafe {
             PostMessageW(
@@ -92,7 +141,7 @@ fn ask_bar(window: HWND, shortcut: Shortcut) -> bool {
 
 fn return_key(key: VIRTUAL_KEY, time: u32) {
     if let Some(state) = STATE.get()
-        && same_front()
+        && Win.same_front()
         && state.press.still_held(key, time, |k| read(k) < 0)
     {
         emit(key);
@@ -106,38 +155,35 @@ pub(super) fn read(key: VIRTUAL_KEY) -> i16 {
 fn interrupt(mut state: State) {
     if state.press.alone().is_some() {
         state.press.interrupt();
-        STATE.set(Some(state));
+        remember(Some(state));
         let _ = unsafe { PostMessageW(Some(state.window), INTERRUPTED, WPARAM(0), LPARAM(0)) };
     }
 }
 
 unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
-    if code == HC_ACTION as i32
-        && let Some(mut state) = STATE.get()
-    {
+    if code == HC_ACTION as i32 {
         let event = unsafe { &*(l.0 as *const KBDLLHOOKSTRUCT) };
         let key = VIRTUAL_KEY(event.vkCode as u16);
+        let down = !event.flags.contains(LLKHF_UP);
         // Other tools use the same unused key to keep Start closed.
-        if event.dwExtraInfo != OWN && key != UNUSED {
-            let down = !event.flags.contains(LLKHF_UP);
-            if key == VK_ESCAPE {
-                if TASK_KEY.get() {
-                    TASK_KEY.set(down);
-                    return LRESULT(1);
-                }
-                if down
-                    && super::TASKS.load(std::sync::atomic::Ordering::Acquire)
-                    && read(VK_CONTROL) < 0
-                    && read(VK_SHIFT) < 0
-                    && [VK_MENU, VK_LWIN, VK_RWIN]
-                        .into_iter()
-                        .all(|key| read(key) >= 0)
-                    && unsafe { PostMessageW(Some(state.window), TASKS, WPARAM(0), LPARAM(0)) }
-                        .is_ok()
-                {
-                    TASK_KEY.set(true);
-                    return LRESULT(1);
-                }
+        let external = event.dwExtraInfo != OWN && key != UNUSED;
+        if external && typing(key) {
+            crate::system::input::hear(key, down, event.flags.contains(LLKHF_EXTENDED));
+        } else if external && let Some(mut state) = STATE.get() {
+            let post = |message| unsafe {
+                PostMessageW(Some(state.window), message, WPARAM(0), LPARAM(0)).is_ok()
+            };
+            if key == VK_ESCAPE
+                && state.press.task_escape(
+                    super::TASKS.load(std::sync::atomic::Ordering::Acquire),
+                    down,
+                    event.time,
+                    |k| read(k) < 0,
+                    || post(TASKS),
+                )
+            {
+                remember(Some(state));
+                return LRESULT(1);
             }
             if state.take.start && crate::desk_menu::key(key, down) {
                 return LRESULT(1);
@@ -154,13 +200,9 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             let act = state
                 .press
                 .key(state.take, key, down, event.time, |k| read(k) < 0);
-            STATE.set(Some(state));
-            let post = |message| unsafe {
-                PostMessageW(Some(state.window), message, WPARAM(0), LPARAM(0)).is_ok()
-            };
-            if state.take.panels && down && matches!(key, VK_LWIN | VK_RWIN) && read(key) >= 0 {
-                CHECKED.set(None);
-                post(CHECK_BAR);
+            remember(Some(state));
+            if state.take.start && down && matches!(key, VK_LWIN | VK_RWIN) && read(key) >= 0 {
+                Win.ask(state.keeper);
             }
             match act {
                 Act::Mask => {
@@ -178,8 +220,9 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     post(EXPLORER);
                 }
                 Act::Trellis if post(TRELLIS) => return LRESULT(1),
+                Act::Capture if ask_capture(key) && post(CAPTURE) => return LRESULT(1),
                 Act::Snap
-                    if ready_front()
+                    if Win.ready()
                         && unsafe {
                             PostMessageW(
                                 Some(state.window),
@@ -193,12 +236,12 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     return LRESULT(1);
                 }
                 Act::Notifications
-                    if ready_front() && alt::bar_ready(None) && post(NOTIFICATIONS) =>
+                    if Win.ready() && alt::bar_ready(None) && post(NOTIFICATIONS) =>
                 {
                     return LRESULT(1);
                 }
                 Act::QuickSettings
-                    if ready_front() && alt::bar_ready(None) && post(QUICK_SETTINGS) =>
+                    if Win.ready() && alt::bar_ready(None) && post(QUICK_SETTINGS) =>
                 {
                     return LRESULT(1);
                 }
@@ -215,12 +258,13 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     return LRESULT(1);
                 }
                 Act::Trellis
+                | Act::Capture
                 | Act::Notifications
                 | Act::QuickSettings
                 | Act::Shortcut(_)
                 | Act::Snap => {
                     state.press.pass(key);
-                    STATE.set(Some(state));
+                    remember(Some(state));
                     post(INTERRUPTED);
                 }
                 Act::Cover => {
@@ -232,7 +276,7 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 }
                 Act::Pass => {}
             }
-            if state.take.start && alt::key(state.window, key, down, event) {
+            if state.take.start && alt::key(state.window, state.keeper, key, down, event) {
                 return LRESULT(1);
             }
         }
@@ -341,9 +385,8 @@ impl Hook {
 
     fn stop(&mut self) {
         self.alt.reset(self.window, &self.sink);
-        STATE.set(None);
-        TASK_KEY.set(false);
-        CHECKED.set(None);
+        remember(None);
+        Win.reset();
         MASKED.set(false);
         self.cancel();
         self.stop_mouse();
@@ -390,7 +433,7 @@ impl Hook {
         MASKED.set(false);
         if let Some(mut state) = STATE.get() {
             state.press.interrupt();
-            STATE.set(Some(state));
+            remember(Some(state));
         }
     }
 
@@ -400,8 +443,9 @@ impl Hook {
             let own = Some(GetModuleHandleW(None)?.into());
             self.keyboard = Some(SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), own, 0)?);
         }
-        STATE.set(Some(State {
+        remember(Some(State {
             window: self.window,
+            keeper: self.target,
             take: self.take,
             press: Press::default(),
         }));
@@ -450,7 +494,7 @@ impl Hook {
     fn activate(&mut self, action: u32, shortcut: Option<Shortcut>) {
         self.deliver();
         self.shortcut = shortcut;
-        let modifiers = modifiers(action == alt::ARM || action == BAR);
+        let modifiers = modifiers(matches!(action, alt::ARM | BAR | CAPTURE | TASKS));
         self.waiting = Some(action);
         let registered =
             unsafe { RegisterHotKey(Some(self.window), ACTIVATE, modifiers, UNUSED.0.into()) }
@@ -484,25 +528,22 @@ impl Hook {
             Some(START) => (self.sink)(Event::Start),
             Some(NOTIFICATIONS) => (self.sink)(Event::Notifications),
             Some(QUICK_SETTINGS) => (self.sink)(Event::QuickSettings),
-            Some(TRELLIS) => {
-                let _ = unsafe {
-                    PostMessageW(
-                        Some(self.target.handle()),
-                        super::OPEN,
-                        WPARAM(0),
-                        LPARAM(0),
-                    )
-                };
-            }
+            Some(TRELLIS) => self.tell_keeper(super::OPEN),
+            Some(CAPTURE) => self.tell_keeper(super::CAPTURE),
+            Some(TASKS) => self.tell_keeper(super::SHOW_TASKS),
             _ => {}
         }
+    }
+
+    fn tell_keeper(&self, message: u32) {
+        let _ = unsafe { PostMessageW(Some(self.target.handle()), message, WPARAM(0), LPARAM(0)) };
     }
 }
 
 impl Listener for Hook {
     fn message(&mut self, _: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         match message {
-            TASKS => crate::desktop::open_tool("taskmgr.exe"),
+            TASKS => self.activate(TASKS, None),
             SNAP => {
                 self.stop_mouse();
                 self.deliver();
@@ -510,14 +551,12 @@ impl Listener for Hook {
                 self.activate(SNAP, None);
                 MASKED.set(false);
             }
-            CHECK_BAR if self.take.panels => check_front(),
             BAR => {
                 self.stop_mouse();
                 self.activate(BAR, Shortcut::from_code(w.0, l.0 as u32));
                 MASKED.set(false);
             }
             RETURN_KEY => return_key(VIRTUAL_KEY(w.0 as u16), l.0 as u32),
-            alt::CHECK => alt::check(),
             alt::ARM => {
                 self.alt
                     .arm(self.window, &self.sink, w.0 as u32, l.0 as u32);
@@ -536,18 +575,14 @@ impl Listener for Hook {
             INTERRUPTED => self.stop_mouse(),
             EXPLORER => {
                 self.stop_mouse();
-                let _ = unsafe {
-                    PostMessageW(
-                        Some(self.target.handle()),
-                        super::LEAVE,
-                        WPARAM(0),
-                        LPARAM(0),
-                    )
-                };
+                self.tell_keeper(super::LEAVE);
             }
-            TRELLIS | NOTIFICATIONS | QUICK_SETTINGS
-                if (message == TRELLIS && self.take.trellis)
-                    || (message != TRELLIS && self.take.panels) =>
+            TRELLIS | NOTIFICATIONS | QUICK_SETTINGS | CAPTURE
+                if match message {
+                    TRELLIS => self.take.trellis,
+                    CAPTURE => self.take.start,
+                    _ => self.take.panels,
+                } =>
             {
                 self.stop_mouse();
                 self.activate(message, None);

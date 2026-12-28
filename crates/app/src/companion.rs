@@ -120,20 +120,14 @@ pub fn restore(app: &mut App, tabs: Vec<TrellisTab>, active: usize) {
 }
 
 impl App {
-    pub(crate) fn show_files(&mut self, paths: Vec<PathBuf>) {
-        if let [only] = paths.as_slice()
-            && let Some(place) = only.to_str()
-        {
-            self.open_outside(place);
-            return;
-        }
-        self.select_files(paths);
-    }
-
     pub(crate) fn select_files(&mut self, paths: Vec<PathBuf>) {
         let mut folders: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for path in paths {
             let Some(parent) = path.parent().filter(|p| p.is_absolute()) else { continue };
+            if !seen.insert(path.clone()) {
+                continue;
+            }
             if let Some((_, list)) = folders.iter_mut().find(|(folder, _)| folder == parent) {
                 list.push(path);
             } else {
@@ -142,7 +136,11 @@ impl App {
         }
         for (folder, items) in folders.into_iter().rev() {
             let root = self.root_for(&folder, self.tab().active);
-            self.add_tab(&root, &folder);
+            if self.fresh {
+                self.go_to(0, &root, &folder, false);
+            } else {
+                self.add_tab(&root, &folder);
+            }
             self.reveal_in(0, &items, false);
         }
     }

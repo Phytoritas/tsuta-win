@@ -208,11 +208,10 @@ impl Tasks {
                     return;
                 };
                 if item == DETAILS {
-                    if let Some(p) = self.sample.rows.iter().find(|p| p.id.pid == service.pid) {
-                        self.details(cx, p.id);
-                    } else {
-                        cx.notice(self.page.title(), &actions::unavailable());
-                    }
+                    // The Services view has no background process scan.
+                    // Resolve the selection on the fresh Details snapshot.
+                    self.change(cx, Page::Details);
+                    self.pending_service = Some(service);
                     return;
                 }
                 let question = if item == RESTART {

@@ -14,6 +14,7 @@ use tsuta_win::settings;
 /// tsuta-win.exe [--trial [--edge top|bottom] | --appbar | --replace-bar] [--monitor number] [--no-keys]
 /// tsuta-win.exe --quit | --forget
 /// tsuta-win.exe --shell | --shell-live | --leave-shell
+/// tsuta-win.exe --open-settings ms-settings:display
 ///
 /// A trial bar lies above the other windows and changes nothing of Windows. It is the usual way as long as
 /// TaskbarGlass runs or TSUTA_HOME is set. Monitors count from 1. The program ends with 2 when another one runs
@@ -46,10 +47,13 @@ fn main() -> ExitCode {
     trellis_files::keep_shell_apart();
     let value = |name: &str| given.iter().position(|word| word == name).and_then(|place| given.get(place + 1));
     let ended = |well: bool| if well { ExitCode::SUCCESS } else { ExitCode::from(1) };
-    if let [command, uri] = given.as_slice()
-        && command == "--windows-settings"
-    {
-        return ended(tsuta_win::settings_visit::open(uri));
+    if matches!(given.first().map(String::as_str), Some("--open-settings" | "--windows-settings")) {
+        let [command, uri] = given.as_slice() else { return ExitCode::FAILURE };
+        return ended(if command == "--open-settings" {
+            tsuta_win::settings_visit::route(uri)
+        } else {
+            tsuta_win::settings_visit::open(uri)
+        });
     }
     if let [command, pid] = given.as_slice()
         && command == "--watch-shell"
@@ -104,12 +108,26 @@ fn main() -> ExitCode {
         });
     }
     let at_logon = given == ["--shell"];
-    let sign_in = at_logon && desktop::unclaimed();
     let recovery = match given.as_slice() {
         [command, pid] if command == "--shell-recover" => pid.parse::<u32>().ok(),
         _ => None,
     };
     let desktop_mode = at_logon || recovery.is_some() || given == ["--shell-live"];
+    let starting = if desktop_mode {
+        match Only::starting_desktop() {
+            Ok(Some(guard)) => Some(guard),
+            Ok(None) => return ExitCode::SUCCESS,
+            Err(_) => {
+                if at_logon && desktop::unclaimed() {
+                    let _ = desktop::restore();
+                }
+                return ExitCode::from(3);
+            }
+        }
+    } else {
+        None
+    };
+    let sign_in = at_logon && desktop::unclaimed();
     if desktop_mode {
         if desktop::running() {
             return ExitCode::SUCCESS;
@@ -155,6 +173,8 @@ fn main() -> ExitCode {
         None
     };
 
+    // GetShellWindow now identifies this process without the transient gate.
+    drop(starting);
     let real = desktop_mode || has("--appbar") || has("--replace-bar");
     let trial = has("--trial") || !real && (is_running("TaskbarGlass") || std::env::var_os("TSUTA_HOME").is_some());
     if trial {
@@ -177,12 +197,13 @@ fn main() -> ExitCode {
     });
     match started {
         Ok(mut host) => {
-            if let Some(session) = &mut session
-                && session.ready(sign_in).is_err()
-            {
-                return ExitCode::from(3);
+            if let Some(session) = &mut session {
+                if host.run_desktop(only.quit, session, sign_in).is_err() {
+                    return ExitCode::from(3);
+                }
+            } else {
+                host.run(Some(only.quit));
             }
-            host.run(Some(only.quit));
             drop(host);
             ended(session.is_none_or(|session| session.leave().is_ok()))
         }

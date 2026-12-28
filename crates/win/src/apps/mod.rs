@@ -57,7 +57,7 @@ pub(crate) fn capture_menu() -> Menu {
         items: vec![
             entry(either("영역 캡처", "Capture an area"), Icon::Capture, Capture::Area),
             entry(either("창 캡처", "Capture a window"), Icon::App, Capture::Window),
-            entry(either("캡처 도구에서 전체 화면 선택", "Choose full screen in Snipping Tool"), Icon::Monitor, Capture::Screen),
+            entry(either("모니터 캡처", "Capture a monitor"), Icon::Monitor, Capture::Screen),
             entry(either("화면 녹화", "Record the screen"), Icon::Movie, Capture::Video),
             Item::new(words::read_screen(), Some(Icon::ReadText), Command::ReadScreen).apart(),
         ],

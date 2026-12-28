@@ -1,6 +1,6 @@
-use super::{Engines, Reply, State, personal, w, words::either};
+use super::{Command, Engines, Reply, State, personal, words::either};
 use crate::screens::Screen;
-use tsuta_shell::system::links::{Links, Page, Problem, Target, Wish};
+use tsuta_shell::system::links::{Links, Problem, Target, Wish};
 
 impl Engines {
     pub(super) fn link(&self, state: &State, wish: Wish, reply: &mut Reply) {
@@ -16,11 +16,11 @@ impl Engines {
                 self.shell.link(Wish::Open(false));
                 self.shell.link(Wish::Open(true));
             }
-            Wish::Settings(page) => self.open_address(match page {
-                Page::Night => w!("ms-settings:nightlight"),
-                Page::Display => w!("ms-settings:display"),
-                Page::Energy => w!("ms-settings:powersleep"),
-            }),
+            Wish::Settings(_) => {
+                if let Some(page) = crate::screens::settings::destination(&Command::Link(wish)) {
+                    reply.commands.push(Command::Open(Screen::Settings, crate::state::Part::Settings(page)));
+                }
+            }
             _ => self.shell.link(wish),
         }
     }
@@ -31,7 +31,7 @@ impl Engines {
         }
         match next.problem {
             Some((_, Problem::VpnSignIn)) if state.starts.is_some() && personal::allowed(self.keeps_room) => {
-                self.open_address(w!("ms-settings:network-vpn"));
+                reply.commands.push(Command::System(crate::session::Action::Page("network-vpn")));
             }
             Some((Target::Brightness, _)) => reply.say(either("화면 밝기를 바꿀 수 없어요", "Couldn’t change brightness")),
             Some((Target::Airplane, _)) => reply.say(either("무선 장치 상태를 바꿀 수 없어요", "Couldn’t switch the radios")),

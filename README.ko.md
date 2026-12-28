@@ -289,6 +289,8 @@ gh attestation verify .\Tsuta-Win-Setup.exe --repo Phytoritas/tsuta-win
 - **츠타 설정.** 츠타 윈이 바탕화면이나 Windows 단축키를 맡고 있으면 <kbd>Win</kbd>+<kbd>I</kbd>로 엽니다. 디스플레이, 소리, 전원, 저장소, 제어판 항목을 찾으세요. **Windows 설정 열기** 등 Windows 창이 필요한 항목은 원래 창에서 열립니다. 츠타 윈 바탕화면에서는 먼저 탐색기로 전환할지 물어봅니다.
 - **테마.** 같은 메뉴의 **Windows 창에도 테마 적용**을 켜면 탐색기와 설정, 제목 표시줄이 Tsuta Win의 색을 씁니다. 제목 표시줄을 직접 그리는 앱은 원래 모습 그대로입니다. 끄거나 Tsuta Win을 끝내면 이전 색으로 돌아갑니다.
 - **폴더 아이콘.** 색을 고르면 Windows가 관리자 허용을 한 번 묻고, 바탕화면의 폴더에는 숨김 파일 `desktop.ini`를 만듭니다. 직접 정한 폴더 그림은 그대로 둡니다. 배경 바꾸는 창에서 마지막 칸을 고르면 원래 아이콘으로 돌아갑니다. Tsuta Win을 끝내도 고른 색은 남습니다.
+- **새 창과 탭.** Win+E와 다른 프로그램에서 연 폴더는 기본적으로 새 창에 표시됩니다. 기본 창의 탭은 그대로 유지됩니다. 한 창에 모으려면 Trellis 설정의 **켜기와 닫기**에서 **외부에서 열 때 새 탭 사용**을 켜세요.
+- **화면 캡처.** Tsuta 셸에서 Win+Shift+S 또는 PrtSc를 누르고 영역, 창, 모니터를 고르면 클립보드에 복사됩니다. Esc로 취소할 수 있습니다.
 - **폴더 열기.** Trellis에서 <kbd>Ctrl</kbd>+<kbd>,</kbd>를 누르고 **켜기와 닫기**로 가세요. **폴더를 Trellis로 열기**와 **Win+E로 Trellis 열기**를 따로 끌 수 있습니다. 그동안 다른 프로그램에서 바꾸지 않은 연결은 이전 설정으로 돌아갑니다.
 - **적용 범위.** 폴더나 드라이브 하나를 열 때 적용합니다. 내 PC, 휴지통, 네트워크, 바탕화면 폴더와 압축 폴더에는 이 설정이 적용되지 않습니다. 일부 Windows 11에서는 폴더와 <kbd>Win</kbd>+<kbd>E</kbd>가 탐색기로 열립니다. Tsuta Win이 켜져 있으면 Trellis로 넘겨주므로 탐색기 창이 잠깐 보일 수 있습니다. Tsuta Win 없이 쓸 때는 Trellis 실행 중에 <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>E</kbd>를 쓰세요. 해당 단축키를 켜고 다른 프로그램이 쓰지 않을 때 작동합니다.
 - **무설치판을 지울 때.** 무설치판 폴더를 지우기 전에 먼저 스위치를 끄세요. 벌써 지웠다면 <kbd>Win</kbd>+<kbd>R</kbd>에서 `explorer.exe`를 실행해 탐색기를 직접 여세요. 원래 경로에 ZIP을 다시 풀고 설정을 끄세요. 파일 작업이 끝나면 Tsuta Win과 Trellis, 열어 둔 도구를 모두 종료하세요. 자동 시작과 실행 파일 경로 등록까지 지우려면 그 폴더에서 아래 명령을 실행하세요. 저장해 둔 자료는 남습니다.
@@ -304,7 +306,7 @@ gh attestation verify .\Tsuta-Win-Setup.exe --repo Phytoritas/tsuta-win
 폴더를 Windows 탐색기로 다시 열려면 <kbd>Win</kbd>+<kbd>R</kbd>에서 `regedit`를 실행하세요. 먼저 바꾸려는 키를 내보내 백업하세요. 아래 조건과 일치하는 값만 지우고 키 전체나 다른 값은 그대로 두세요.
 
 1. `HKEY_CURRENT_USER\Software\Classes\Directory\shell`과 `HKEY_CURRENT_USER\Software\Classes\Drive\shell`을 각각 확인하세요. `shell`의 기본값이 `Tsuta.Trellis`이고 아래에 있는 `Tsuta.Trellis\command`의 기본값이 지운 Trellis를 가리킬 때만 `shell`의 기본값을 지우세요.
-2. Win+E는 `HKEY_CURRENT_USER\Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command`를 확인하세요. 기본값이 지운 Trellis의 경로와 `--new-tab`이고 `DelegateExecute`가 비어 있을 때만 두 값을 지우세요.
+2. Win+E는 `HKEY_CURRENT_USER\Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command`를 확인하세요. 기본값이 지운 Trellis의 경로와 `--new-window` 또는 이전 버전의 `--new-tab`이고 `DelegateExecute`가 비어 있을 때만 두 값을 지우세요.
 3. 로그아웃했다가 다시 로그인하세요. 전에 다른 앱으로 폴더를 열었다면 그 앱의 설정에서 폴더 연결을 다시 켜세요. 수동으로 연결을 풀면 Trellis의 메뉴 항목이나 복구 기록이 남을 수 있습니다.
 
 </details>

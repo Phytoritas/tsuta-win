@@ -77,18 +77,22 @@ fn answer(chosen: windows::core::Result<Option<PathBuf>>) -> ExitCode {
     }
 }
 
-/// tsuta-trellis.exe [--tray] [--last-tabs] [--line N] [folder or file]
+/// tsuta-trellis.exe [--tray] [--last-tabs] [--new-window | --new-tab] [--line N] [folder or file | --select paths...]
 /// tsuta-trellis.exe --choose-folder [--owner window] [--start folder] [--recent folder]... [--title text] [--button text]
 /// tsuta-trellis.exe --quit
 fn asked() -> Asked {
+    parse(std::env::args_os().skip(1))
+}
+
+fn parse(mut given: impl Iterator<Item = std::ffi::OsString>) -> Asked {
     let mut wish = Wish::default();
     let mut question = Question::default();
     let mut chooses = false;
-    let mut given = std::env::args_os().skip(1);
     while let Some(part) = given.next() {
         let mut folder = || given.next().and_then(|folder| place(&folder)).map(PathBuf::from);
         match part.to_str() {
             Some("--new-tab") => wish.new_tab = true,
+            Some("--new-window") => wish.new_tab = false,
             Some("--select") => {
                 wish.selected = given.map(PathBuf::from).filter(|path| path.is_absolute()).collect();
                 break;
@@ -108,6 +112,20 @@ fn asked() -> Asked {
         }
     }
     if chooses { Asked::Folder(question) } else { Asked::Window(wish) }
+}
+
+#[test]
+fn win_e_and_ordinary_launches_have_the_same_destination_but_explicit_tabs_survive() {
+    let ask = |args: &[&str]| {
+        let Asked::Window(wish) = parse(args.iter().copied().map(std::ffi::OsString::from)) else { panic!() };
+        wish
+    };
+    assert_eq!(ask(&["--new-window"]), ask(&[]));
+    assert_eq!(ask(&["--new-window", r"C:\한 곳"]), ask(&[r"C:\한 곳"]));
+    assert_eq!(
+        ask(&["--new-tab", "--select", r"C:\Downloads\a.pdf"]),
+        Wish { new_tab: true, selected: vec![r"C:\Downloads\a.pdf".into()], ..Wish::default() }
+    );
 }
 
 /// As a whole path, because an open window works somewhere else.

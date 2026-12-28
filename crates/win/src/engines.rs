@@ -33,7 +33,7 @@ use tsuta_index::{Apps, Ask, Date, Finder, Folders, local_now};
 use tsuta_shell::bars::{BarChange, Mode};
 use tsuta_shell::startup::Startup;
 use tsuta_shell::system::clipboard::{self, Content};
-use tsuta_shell::system::load::{CardMeter, LoadState, LoadWatch};
+use tsuta_shell::system::load::LoadWatch;
 use tsuta_shell::system::media::{MediaChange, Progress, Track};
 use tsuta_shell::system::sound::{SoundState, SoundWish};
 use tsuta_shell::system::tray::{self, TrayWish};
@@ -44,9 +44,7 @@ use tsuta_shell::workspace::desks::{DeskChange, Outcome};
 use tsuta_shell::{Event, Mailbox, Options, Rect as Pixels, Service, Shell, WindowId};
 use tsuta_ui::icons::Icon;
 pub use wallpaper::{forget_wallpaper, former_wallpaper, prepare_desktop};
-use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, WPARAM};
-use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-use windows::Win32::System::Threading::GetSystemTimes;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_SHOWNORMAL};
 use windows::core::{HSTRING, PCWSTR, w};
@@ -54,14 +52,8 @@ use windows::core::{HSTRING, PCWSTR, w};
 /// The name in the list of the programs that start with Windows.
 pub const PROGRAM: &str = "Tsuta Win";
 
-/// How often processor and memory are looked at while nobody points at the rings. It costs a few microseconds.
-const LOAD_EVERY: Duration = Duration::from_secs(20);
-/// Smaller changes at rest are not worth a new picture.
-const NOTABLE: f32 = 0.03;
-/// The graphics card takes longer to tell how busy it was, so it is asked rarely and on a worker.
-const CARD_EVERY: Duration = Duration::from_secs(60);
-/// Between the beginning and the first answer.
-const FIRST_CARD: Duration = Duration::from_secs(3);
+/// Tray reconciliation is independent of the visible meters.
+const TRAY_EVERY: Duration = Duration::from_secs(20);
 /// After a question without an answer the weather waits so long.
 const WEATHER_AGAIN: Duration = Duration::from_secs(10 * 60);
 /// Letters of a clip that a screen gets at most.
@@ -93,6 +85,7 @@ enum News {
     },
     Desktops(tsuta_shell::desktops::Desktops),
     SleepChoices(bool, bool),
+    SettingsPage(crate::session::Action),
     SystemFailed,
     BinEmptied,
     Ejected(String, Result<(), tsuta_shell::system::drives::Busy>),
@@ -118,11 +111,6 @@ enum News {
         date: Date,
         view: DayView,
         days: Vec<Date>,
-    },
-    /// A driver can be present before it has two samples to compare.
-    Card {
-        present: bool,
-        share: Option<f32>,
     },
     /// From the taskbar of Windows, for the first start.
     Pins(Vec<Pin>),
@@ -150,6 +138,15 @@ struct Post {
 impl Post {
     fn put(&self, news: News) {
         let mut waiting = self.news.lock().unwrap_or_else(PoisonError::into_inner);
+        // Multiple launchers may request the same page while a frame is
+        // being composed. The newest destination wins, without queuing up
+        // history entries or a series of window activations.
+        if let News::SettingsPage(action) = news
+            && let Some(News::SettingsPage(last)) = waiting.last_mut()
+        {
+            *last = action;
+            return;
+        }
         waiting.push(news);
         if waiting.len() == 1 {
             let _ = unsafe { PostMessageW(Some(self.window.handle()), self.message, WPARAM(0), LPARAM(0)) };
@@ -162,8 +159,10 @@ impl Post {
 }
 
 type Errand = Box<dyn FnOnce() + Send>;
+type SettingsRoute = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 pub struct Engines {
+    _settings_route: Option<SettingsRoute>,
     _desktops: Option<tsuta_shell::desktops::Watch>,
     home: PathBuf,
     mail: Mailbox,
@@ -222,14 +221,7 @@ pub struct Engines {
     weather_asked: Option<Instant>,
     /// The user has just chosen a city and wants to know when that fails.
     weather_wanted: bool,
-    counters: Option<Counters>,
-    load_at: Instant,
-    card_at: Instant,
-    /// Used on the worker for errands.
-    card: Arc<Mutex<Option<CardMeter>>>,
-    card_begun: bool,
-    /// The graphics worker usually answers before the second CPU sample.
-    first_card: Option<f32>,
+    tray_at: Instant,
     watch: Option<LoadWatch>,
     program_watch: programs::Watch,
     /// Somebody points at the rings.
@@ -284,7 +276,16 @@ impl Engines {
         let real = personal::allowed(keeps_room && state.starts.is_some());
         state.session.real = real;
         let report = post.clone();
+        let settings_route = (keeps_room || tsuta_shell::desktop::active()).then(|| {
+            let post = post.clone();
+            tsuta_shell::desktop::on_settings(move |uri| {
+                let Some(action) = crate::screens::settings::action_for_uri(uri) else { return false };
+                post.put(News::SettingsPage(action));
+                true
+            })
+        });
         let mut engines = Engines {
+            _settings_route: settings_route,
             _desktops: (real && !tsuta_shell::desktop::active())
                 .then(|| tsuta_shell::desktops::Watch::start(move |desks| report.put(News::Desktops(desks))))
                 .flatten(),
@@ -335,12 +336,7 @@ impl Engines {
             forecast: weather::kept(home),
             weather_asked: None,
             weather_wanted: false,
-            counters: None,
-            load_at: Instant::now() + Duration::from_secs(2),
-            card_at: Instant::now() + Duration::from_secs(4),
-            card: Arc::default(),
-            card_begun: false,
-            first_card: None,
+            tray_at: Instant::now() + Duration::from_secs(2),
             watch: None,
             program_watch: Default::default(),
             watched: false,
@@ -694,37 +690,6 @@ impl Engines {
         }
     }
 
-    fn measure(&mut self, state: &mut State) -> bool {
-        let now = Counters::now();
-        let Some(before) = self.counters.replace(now) else { return false };
-        let known = state.load.unwrap_or_else(|| LoadState { graphics: self.first_card.take(), ..LoadState::default() });
-        let load = LoadState { processor: now.busy_since(&before), memory_used: now.used, memory: now.whole, ..known };
-        let used = |load: &LoadState| load.memory_used as f32 / load.memory.max(1) as f32;
-        if state.load.is_some()
-            && (load.processor - known.processor).abs() < NOTABLE
-            && (used(&load) - used(&known)).abs() < NOTABLE
-        {
-            return false;
-        }
-        // Only the graphics worker can tell whether there is a hardware GPU.
-        state.load = Some(load);
-        true
-    }
-
-    /// The first time it only begins to measure.
-    fn ask_card(&mut self, now: Instant) {
-        let (card, post) = (self.card.clone(), self.post.clone());
-        self.run(move || match &mut *card.lock().unwrap_or_else(PoisonError::into_inner) {
-            Some(card) => {
-                let share = card.share();
-                post.put(News::Card { present: card.has_card(), share });
-            }
-            none => *none = Some(CardMeter::start()),
-        });
-        self.card_at = now + if self.card_begun { CARD_EVERY } else { FIRST_CARD };
-        self.card_begun = true;
-    }
-
     fn read_day(&self, date: Date) {
         let (home, post) = (self.home.clone(), self.post.clone());
         self.run(move || {
@@ -821,6 +786,7 @@ impl Engines {
             }
             Event::Power(power) => {
                 self.screen_on = power.screen_on;
+                self.watch_rings(state);
                 state.power = Some(power);
                 reply.change(What::Power);
             }
@@ -840,10 +806,8 @@ impl Engines {
                 if self.program_watch.running.is_some() {
                     state.programs.remember(load);
                 }
-                self.first_card = None;
-                state.graphics_available |= load.graphics.is_some();
+                state.graphics_available = load.graphics_present || load.graphics.is_some();
                 state.load = Some(load);
-                self.counters = None;
                 reply.change(What::Load);
             }
             Event::Clipboard(clips) => {
@@ -1073,6 +1037,7 @@ impl Engines {
                 state.session.hibernate = hibernate;
                 reply.change(What::Power);
             }
+            News::SettingsPage(action) => reply.commands.push(Command::System(action)),
             News::SystemFailed => reply.say(crate::words::either("Windows에서 실행하지 못했어요", "Windows could not do that")),
             News::BinEmptied => reply.say(crate::words::either("휴지통을 비웠어요", "Recycle Bin emptied")),
             News::Ejected(name, result) => reply.say(&crate::drives::answer(&name, result)),
@@ -1224,25 +1189,6 @@ impl Engines {
                 (state.day.date, state.day.view, state.day.days) = (Some(date), Arc::new(view), days);
                 reply.change(What::Day);
             }
-            News::Card { present, share: graphics } if self.watch.is_none() => {
-                if state.graphics_available != present {
-                    state.graphics_available = present;
-                    reply.change(What::Load);
-                }
-                let Some(known) = state.load else {
-                    self.first_card = graphics;
-                    return;
-                };
-                let differs = match (graphics, known.graphics) {
-                    (Some(new), Some(old)) => (new - old).abs() >= NOTABLE,
-                    (new, old) => new.is_some() != old.is_some(),
-                };
-                if differs {
-                    state.load = Some(LoadState { graphics, ..known });
-                    reply.change(What::Load);
-                }
-            }
-            News::Card { .. } => {}
             News::Pins(mut pins) => {
                 // What was pinned here in the first second stays.
                 pins.extend(
@@ -1408,6 +1354,7 @@ impl Engines {
 
 impl Engine for Engines {
     fn begin(&mut self, state: &State) {
+        self.watch_rings(state);
         if personal::allowed(self.keeps_room) {
             self.windows_choices(None);
         }
@@ -1525,8 +1472,13 @@ impl Engine for Engines {
                         Target::App(id) if id.eq_ignore_ascii_case("Microsoft.Windows.ControlPanel") => {
                             reply.commands.push(Command::System(crate::session::Action::Tool("control.exe")));
                         }
+                        Target::App(id) if id.eq_ignore_ascii_case("Microsoft.Windows.Explorer") && state.trellis.is_some() => {
+                            reply.commands.push(Command::OpenTrellis);
+                        }
                         _ => self.launch(Start::from(target)),
                     }
+                } else if let Some(tool) = crate::session::known_tool(&path) {
+                    reply.commands.push(Command::System(tool));
                 } else {
                     self.open_file(path);
                 }
@@ -1728,8 +1680,7 @@ impl Engine for Engines {
                 }
                 self.look_at_tray(wish);
             }
-            Command::Capture => self.open_address(w!("ms-screenclip:")),
-            Command::AlertSettings => self.open_address(w!("ms-settings:notifications")),
+            Command::Capture => self.capture(crate::apps::Capture::Area),
             Command::AlertAccess => self.request_alert_access(state, &mut reply),
             Command::VisitAlerts(open) => self.visit_alerts(state, open, &mut reply),
             Command::Alert(wish) => self.ask_alerts(state, wish, &mut reply),
@@ -1739,12 +1690,7 @@ impl Engine for Engines {
                 self.forget_alerts(state);
                 reply.change(What::Alerts);
             }
-            Command::BluetoothSettings => self.open_address(w!("ms-settings:bluetooth")),
-            Command::LocationSettings => self.open_address(w!("ms-settings:privacy-location")),
-            Command::WindowsSettings => self.open_address(w!("ms-settings:")),
             Command::Link(wish) => self.link(state, wish, &mut reply),
-            Command::NetworkSettings => self.open_address(w!("ms-settings:network")),
-            Command::Drives(crate::drives::Wish::Settings) => self.open_address(w!("ms-settings:connecteddevices")),
             Command::Drives(crate::drives::Wish::Eject { id, name }) => {
                 let post = self.post.clone();
                 // Programs may take seconds to let go, and other errands must not wait for them.
@@ -1753,11 +1699,10 @@ impl Engine for Engines {
                     post.put(News::Ejected(name, result));
                 });
             }
-            Command::SoundSettings => self.open_address(w!("ms-settings:sound")),
             Command::Programs(wish) => self.program_wish(wish, state, &mut reply),
             Command::WatchLoad(on) => {
                 self.watched = on;
-                self.watch_rings();
+                self.watch_rings(state);
             }
             Command::StartWithWindows(on) => self.own_entry(state, Some(on)),
             Command::Takeover(wishes) => {
@@ -1887,6 +1832,9 @@ impl Engine for Engines {
             state.settings.scenery = Some(state.scenery.clone());
             self.kept.keep_settings(&state.settings);
         }
+        if reply.changed.contains(&What::Settings) {
+            self.watch_rings(state);
+        }
         if reply.changed.contains(&What::Notes) {
             self.kept.keep_notes(&state.notes);
         }
@@ -1942,29 +1890,16 @@ impl Engine for Engines {
     }
 
     fn next_wake(&self) -> Option<Instant> {
-        self.screen_on.then(|| self.load_at.min(self.card_at))
+        self.screen_on.then_some(self.tray_at)
     }
 
     fn wake(&mut self, state: &mut State) -> Reply {
-        let mut reply = Reply::default();
-        let now = Instant::now();
-        let shown = state.settings.gauges;
-        if self.load_at <= now {
-            self.load_at = now + LOAD_EVERY;
-            if shown && self.watch.is_none() && self.measure(state) {
-                reply.change(What::Load);
-            }
-            if !self.away {
-                self.look_at_tray(if self.programs_moved { TrayWish::Look } else { TrayWish::Check });
-            }
+        self.tray_at = Instant::now() + TRAY_EVERY;
+        self.watch_rings(state);
+        if !self.away {
+            self.look_at_tray(if self.programs_moved { TrayWish::Look } else { TrayWish::Check });
         }
-        if self.card_at <= now {
-            self.card_at = now + CARD_EVERY;
-            if shown && self.watch.is_none() {
-                self.ask_card(now);
-            }
-        }
-        reply
+        Reply::default()
     }
 
     fn screens(&mut self, state: &State) {
@@ -1998,7 +1933,7 @@ impl Engine for Engines {
             self.shell.stop(Service::Input);
         } else if !self.shell.is_running(Service::Input) {
             // The numbers are old, too.
-            self.load_at = Instant::now();
+            self.tray_at = Instant::now();
             self.shell.start(Service::Input);
         }
     }
@@ -2078,8 +2013,11 @@ impl Engines {
                 Action::ReadPower => return post.put(News::SleepChoices(Power::Sleep.available(), Power::Hibernate.available())),
                 Action::Power(power) => power.request().is_ok(),
                 Action::Desktop(change) => tsuta_shell::desktops::change(change).is_ok(),
-                Action::Page(name) | Action::NativePage(name) => shell_open(&HSTRING::from(format!("ms-settings:{name}"))),
-                Action::Applet(item) => crate::screens::settings::open_applet(item),
+                // Internal navigation is fully handled by Program::run. A
+                // miss must not silently hand the desktop to Explorer.
+                Action::Page(_) | Action::Applet(_) => false,
+                Action::NativePage(name) => crate::settings_visit::explicit(name),
+                Action::NativeApplet(item) => crate::screens::settings::open_applet(item),
                 Action::Tool(tool) => {
                     crate::session::tool_path(tool).is_some_and(|path| shell_open(&HSTRING::from(path.as_os_str())))
                 }
@@ -2162,37 +2100,6 @@ pub(crate) fn shared(picture: &tsuta_shell::Picture) -> Arc<Picture> {
     Arc::new(Picture { width: picture.width, height: picture.height, pixels: picture.pixels.to_vec() })
 }
 
-/// What Windows counts about the processor and the memory.
-#[derive(Clone, Copy)]
-struct Counters {
-    idle: u64,
-    all: u64,
-    used: u64,
-    whole: u64,
-}
-
-impl Counters {
-    fn now() -> Counters {
-        let mut times = [FILETIME::default(); 3];
-        let [idle, kernel, user] = &mut times;
-        let mut memory = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
-        unsafe {
-            let _ = GetSystemTimes(Some(idle), Some(kernel), Some(user));
-            let _ = GlobalMemoryStatusEx(&mut memory);
-        }
-        let [idle, kernel, user] = times.map(|time| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime));
-        let used = memory.ullTotalPhys - memory.ullAvailPhys;
-        // The time of the kernel includes the idle one.
-        Counters { idle, all: kernel + user, used, whole: memory.ullTotalPhys }
-    }
-
-    fn busy_since(&self, before: &Counters) -> f32 {
-        let all = self.all.saturating_sub(before.all).max(1);
-        let idle = self.idle.saturating_sub(before.idle);
-        (all.saturating_sub(idle) as f64 / all as f64) as f32
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2214,6 +2121,20 @@ mod tests {
             assert!(Instant::now() < until, "{error}");
             std::thread::sleep(Duration::from_millis(15));
         }
+    }
+
+    #[test]
+    fn system_app_hits_keep_their_commands_without_hijacking_namesakes() {
+        use crate::session::{Action, known_tool, tool_location};
+        let (mut engines, mut state, home) = quiet();
+        for name in ["control.exe", "Taskmgr.exe", "UserAccountControlSettings.exe"] {
+            let path = tool_location(name).unwrap();
+            assert_eq!(known_tool(&home.join(name)), None);
+            let reply = engines.carry_out(&mut state, Command::OpenHit(path));
+            assert!(matches!(reply.commands.as_slice(), [Command::System(Action::Tool(file))] if *file == name));
+        }
+        drop(engines);
+        away(&home);
     }
 
     #[test]
@@ -2685,36 +2606,37 @@ mod tests {
     }
 
     #[test]
-    fn a_card_answer_before_the_cpu_is_used_once_and_does_not_manufacture_a_cpu_reading() {
+    fn each_meter_update_uses_one_snapshot_and_keeps_a_missing_card_value_distinct_from_zero() {
+        use tsuta_shell::system::load::LoadState;
         let (mut engines, mut state, home) = quiet();
         let mut reply = Reply::default();
-        assert!(!engines.measure(&mut state));
-        engines.other_news(&mut state, News::Card { present: true, share: Some(0.42) }, &mut reply);
-        assert!(state.load.is_none());
-        assert!(engines.measure(&mut state));
-        assert_eq!(state.load.unwrap().graphics, Some(0.42));
-        assert!(engines.first_card.is_none());
-        engines.other_news(&mut state, News::Card { present: true, share: None }, &mut reply);
-        assert!(state.graphics_available);
-        assert_eq!(state.load.unwrap().graphics, None);
-        engines.other_news(&mut state, News::Card { present: false, share: None }, &mut reply);
-        assert!(!state.graphics_available);
-        engines.other_news(&mut state, News::Card { present: true, share: Some(0.0) }, &mut reply);
-        assert!(state.graphics_available);
-        assert_eq!(state.load.unwrap().graphics, Some(0.0));
+        let next_tray = engines.tray_at;
+        for (processor, graphics, graphics_present) in
+            [(0.1, Some(0.42), true), (0.7, None, true), (0.0, None, false), (0.6, Some(0.0), true)]
+        {
+            let load = LoadState { processor, graphics, graphics_present, memory_used: 5, memory: 8, ..LoadState::default() };
+            engines.shell_news(&mut state, Event::Load(load), &mut reply);
+            assert_eq!(state.load, Some(load));
+            assert_eq!(state.graphics_available, graphics_present);
+            assert_eq!(engines.tray_at, next_tray);
+        }
         drop(engines);
         away(&home);
     }
 
     #[test]
-    fn the_load_is_measured_without_a_thread() {
+    fn one_sampler_for_visible_rings_stops_when_the_display_sleeps() {
         let (mut engines, mut state, home) = quiet();
-        assert!(!engines.measure(&mut state));
-        std::thread::sleep(Duration::from_millis(60));
-        assert!(engines.measure(&mut state));
-        let load = state.load.unwrap();
-        assert!((0.0..=1.0).contains(&load.processor) && load.memory_used < load.memory && load.memory > 0);
-        assert!(load.graphics.is_none());
+        state.settings.gauges = true;
+        engines.watch_rings(&state);
+        assert!(engines.watch.is_some());
+        engines.screen_on = false;
+        engines.watch_rings(&state);
+        assert!(engines.watch.is_none());
+        engines.screen_on = true;
+        state.settings.gauges = false;
+        engines.watch_rings(&state);
+        assert!(engines.watch.is_none());
         drop(engines);
         away(&home);
     }

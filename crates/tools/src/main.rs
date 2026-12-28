@@ -64,7 +64,9 @@ fn launch(start: Start<'_>) -> Result<(), String> {
     }
     let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(start.tool.app_id())) };
     // Printing, importing or exporting may finish without a window.
-    let startup = frame::prepare(start.args.is_empty());
+    let Some(startup) = frame::prepare(start.tool, start.args) else {
+        return Ok(());
+    };
     unsafe { OleInitialize(None) }.map_err(|e| e.to_string())?;
     let result = open(start.tool, start.args).and_then(|tool| match tool {
         Some(tool) => frame::run(tool, startup, start.tool).map_err(|e| e.to_string()),

@@ -3,6 +3,7 @@
 use super::*;
 use crate::deeds::windows::{ENTRIES, Entry};
 use crate::session::Action;
+use std::sync::LazyLock;
 use tsuta_shell::system::links;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Hash)]
@@ -30,6 +31,9 @@ pub enum Page {
     About,
     Mouse,
     Keyboard,
+    /// The canonical key from the shared bilingual catalog, never unchecked input.
+    Detail(&'static str),
+    Panel(&'static str),
     Choose(Preference),
     Modes(usize),
 }
@@ -57,6 +61,8 @@ impl Page {
             Self::Modes(_) => Self::Display,
             Self::Software => Self::Apps,
             Self::Mouse | Self::Keyboard => Self::Devices,
+            Self::Detail(key) => group(Action::Page(key)).unwrap_or(Self::Home),
+            Self::Panel(_) => Self::Control,
             Self::Choose(item) => item.details().0,
             page if Self::SYSTEM.contains(&page) => Self::System,
             _ => Self::Home,
@@ -90,6 +96,8 @@ impl Page {
             About => (Icon::Info, "이 PC 정보", "About this PC"),
             Mouse => (Icon::Mouse, "마우스", "Mouse"),
             Keyboard => (Icon::Keyboard, "키보드", "Keyboard"),
+            Detail(key) => entry_info(Action::Page(key)).unwrap_or_else(|| Home.info()),
+            Panel(key) => entry_info(Action::Applet(key)).unwrap_or_else(|| Control.info()),
             Choose(setting) => {
                 let (page, ko, en) = setting.details();
                 (page.info().0, ko, en)
@@ -103,51 +111,87 @@ impl Page {
     }
 }
 
+fn entry_info(action: Action) -> Option<(Icon, &'static str, &'static str)> {
+    let entry = ENTRIES.iter().find(|entry| entry.action == action)?;
+    Some((entry.icon, entry.names[0], entry.names[1]))
+}
+
+/// Reuse a static catalog key for Run, the shell and the field in the hub.
+/// Unknown keys, fragments, arguments and arbitrary protocol text cannot
+/// become Windows commands through a search result.
+pub(crate) fn action_for_uri(uri: &str) -> Option<Action> {
+    let (scheme, key) = uri.split_once(':')?;
+    if !scheme.eq_ignore_ascii_case("ms-settings") {
+        return None;
+    }
+    ENTRIES.iter().find_map(|entry| match entry.action {
+        Action::Page(name) if name.eq_ignore_ascii_case(key) => Some(entry.action),
+        _ => None,
+    })
+}
+
 pub(crate) fn destination(command: &Command) -> Option<Page> {
     use links::Page as Quick;
     match command {
         Command::WindowsSettings => Some(Page::Home),
         Command::System(action) => target(*action),
+        Command::AlertSettings => target(Action::Page("notifications")),
+        Command::LocationSettings => target(Action::Page("privacy-location")),
+        Command::Programs(crate::screens::load::Wish::Settings) => target(Action::Page("startupapps")),
         Command::NetworkSettings => Some(Page::Network),
-        Command::BluetoothSettings | Command::Drives(crate::drives::Wish::Settings) => Some(Page::Devices),
+        Command::BluetoothSettings => target(Action::Page("bluetooth")),
+        Command::Drives(crate::drives::Wish::Settings) => Some(Page::Devices),
         Command::SoundSettings => Some(Page::Sound),
         Command::Link(links::Wish::Settings(page)) => match page {
             Quick::Display => Some(Page::Display),
             Quick::Energy => Some(Page::Power),
-            Quick::Night => None,
+            Quick::Night => target(Action::Page("nightlight")),
         },
         _ => None,
     }
 }
 
 pub(super) fn target(action: Action) -> Option<Page> {
+    if !matches!(action, Action::Page(_) | Action::Applet(_) | Action::Tool("control.exe")) {
+        return None;
+    }
+    let entry = ENTRIES.iter().find(|entry| entry.action == action)?;
+    local(entry)
+}
+
+fn local(entry: &Entry) -> Option<Page> {
     use Page::*;
-    Some(match action {
+    Some(match entry.action {
         Action::Tool("control.exe") => Control,
+        Action::Applet("") => return None,
+        Action::Applet("Microsoft.Mouse") => Mouse,
+        Action::Applet("Microsoft.Keyboard") => Keyboard,
+        Action::Applet("Microsoft.Sound") => Sound,
+        Action::Applet("Microsoft.PowerOptions") => Power,
+        Action::Applet(item) => Panel(item),
         Action::Page(name) => match name {
             "" => Home,
-            "display" | "display-advanced" => Display,
-            "sound" | "sound-devices" | "apps-volume" | "sound-defaultoutputproperties" => Sound,
+            "display" => Display,
+            "sound" => Sound,
             "powersleep" => Power,
-            "storagesense" | "disksandvolumes" => Storage,
+            "storagesense" => Storage,
             "about" => About,
             "mousetouchpad" => Mouse,
             "keyboard" => Keyboard,
-            "easeofaccess-cursor" | "easeofaccess-visualeffects" => Access,
-            "connecteddevices" | "bluetooth" => Devices,
-            "network-status" | "network-wifi" | "network-airplanemode" | "network-mobilehotspot" | "network-vpn" => Network,
-            "personalization" | "personalization-background" | "personalization-colors" | "themes" => Appearance,
-            "taskbar" | "multitasking" => Tsuta,
+            "connecteddevices" => Devices,
+            "network-status" => Network,
+            "personalization" => Appearance,
+            "privacy" => Privacy,
+            "windowsupdate" => Update,
             "appsfeatures" => Software,
-            "startupapps" | "defaultapps" => Apps,
-            _ => return None,
+            _ => Detail(name),
         },
         _ => return None,
     })
 }
 
-/// Each entry belongs to exactly one group of Windows links. Entries with
-/// corresponding controls stay available there under their original names.
+/// Each tagged destination belongs to exactly one native parent. The
+/// corresponding Windows command is available only inside that destination.
 pub(super) fn group(action: Action) -> Option<Page> {
     use Page::*;
     match action {
@@ -224,20 +268,33 @@ fn clean(text: &str) -> String {
     text.chars().filter(|ch| ch.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
+// Both languages stay searchable after a language change. Normalize these
+// names once on the first search, not on startup or on every key repeat.
+static NAMES: LazyLock<Vec<Vec<String>>> = LazyLock::new(|| {
+    ENTRIES
+        .iter()
+        .map(|entry| {
+            let mut names: Vec<_> = entry.names.iter().map(|name| clean(name)).collect();
+            if let Action::Tool(file) = entry.action {
+                names.push(clean(file));
+                if let Some((stem, _)) = file.rsplit_once('.') {
+                    names.push(clean(stem));
+                }
+            }
+            names
+        })
+        .collect()
+});
+
+fn score(term: &str, i: usize, name: &str) -> Option<(bool, bool, bool, usize)> {
+    Some((name != term, name.find(term)? != 0, i >= 2, name.len()))
+}
+
 pub(super) fn search(query: &str) -> Vec<Row> {
-    // An explicit URI means Windows. The input is never forwarded, only
-    // mapped to a known entry, just like the links under each category.
-    if let Some((scheme, id)) = query.trim().split_once(':')
+    if let Some((scheme, _)) = query.trim().split_once(':')
         && scheme.eq_ignore_ascii_case("ms-settings")
     {
-        if id.is_empty() {
-            return vec![native_settings()];
-        }
-        return ENTRIES
-            .iter()
-            .filter(|entry| matches!(entry.action,Action::Page(known) if known.eq_ignore_ascii_case(id)))
-            .map(link)
-            .collect();
+        return action_for_uri(query.trim()).and_then(target).map(|page| Row::page(page, words::hub())).into_iter().collect();
     }
     let term = clean(query);
     if term.is_empty() {
@@ -245,16 +302,7 @@ pub(super) fn search(query: &str) -> Vec<Row> {
     }
     let mut ranked = Vec::new();
     let mut add = |row: Row, names: &[&str]| {
-        let score = names
-            .iter()
-            .enumerate()
-            .filter_map(|(i, name)| {
-                let name = clean(name);
-                let at = name.find(&term)?;
-                Some((name != term, at != 0, i >= 2, name.len()))
-            })
-            .min();
-        if let Some(rank) = score {
+        if let Some(rank) = names.iter().enumerate().filter_map(|(i, name)| score(&term, i, &clean(name))).min() {
             ranked.push((rank, row));
         }
     };
@@ -265,47 +313,38 @@ pub(super) fn search(query: &str) -> Vec<Row> {
     for (page, names) in preferences::search_names() {
         add(Row::page(page, either(names[0], names[1])), &names);
     }
-    for entry in ENTRIES {
-        if let Some(page) = target(entry.action) {
-            let note = if label(entry) == page.name() { words::hub() } else { label(entry) };
-            add(Row::page(page, note), entry.names);
-        } else if matches!(entry.action, Action::NativePage("") | Action::Applet("")) {
-            add(link(entry), entry.names);
-        } else if let Some(section) = group(entry.action) {
-            let mut row = link(entry);
-            row.note = section.name().to_string();
-            add(row, entry.names);
-        }
-    }
     for (page, aliases) in [
-        (
-            Page::Tsuta,
-            &[
-                "츠타 설정",
-                "Tsuta settings",
-                "작업표시줄",
-                "bar",
-                "단축키",
-                "shortcuts",
-                "Alt+Tab",
-                "분할",
-                "snap",
-                "Windows 대신",
-                "shell",
-                "바탕 화면 메뉴",
-            ][..],
-        ),
-        (Page::Apps, &["메모장 기본 앱", "Notepad defaults", "txt", "md", "markdown", "log"]),
-        (Page::Sound, &["음소거", "mute", "앱별 볼륨", "mixer"]),
+        (Page::Tsuta, &["bar", "단축키", "shortcuts", "Alt+Tab", "분할", "snap", "Windows 대신", "shell", "바탕 화면 메뉴"][..]),
+        (Page::Detail("defaultapps"), &["메모장 기본 앱", "Notepad defaults", "txt", "md", "markdown", "log"]),
+        (Page::Sound, &["음소거", "mute"]),
+        (Page::Detail("apps-volume"), &["앱별 볼륨", "mixer"]),
         (
             Page::Appearance,
             &["어두운 테마", "dark mode", "밝은 테마", "light mode", "다크 모드", "테마", "색상", "아이콘", "icons"],
         ),
-        (Page::Display, &["화면 밝기", "monitor brightness", "화면 주사율", "해상도", "refresh rate"]),
+        (Page::Display, &["화면 밝기", "monitor brightness", "화면 주사율", "해상도"]),
         (Page::Power, &["전원 관리 옵션", "power plan"]),
         (Page::Storage, &["드라이브", "drives", "남은 공간", "free space"]),
     ] {
         add(Row::page(page, words::hub()), aliases);
+    }
+    for (entry, names) in ENTRIES.iter().zip(NAMES.iter()) {
+        let Some(rank) = names.iter().enumerate().filter_map(|(i, name)| score(&term, i, name)).min() else {
+            continue;
+        };
+        let row = if let Some(page) = local(entry) {
+            if matches!(page, Page::Detail(_) | Page::Panel(_)) {
+                Row::new(entry.icon, label(entry), Act::Go(page)).note(page.parent().name())
+            } else {
+                let note = if label(entry) != page.name() { label(entry) } else { words::hub() };
+                Row::page(page, note)
+            }
+        } else if matches!(entry.action, Action::NativePage("") | Action::NativeApplet("") | Action::Tool(_)) {
+            external(entry)
+        } else {
+            continue;
+        };
+        ranked.push((rank, row));
     }
     ranked.sort_by_key(|(score, _)| *score);
     let mut shown = std::collections::HashSet::new();
@@ -323,45 +362,56 @@ pub(super) fn label(entry: &Entry) -> &'static str {
     either(entry.names[0], entry.names[1])
 }
 
-pub(super) fn link(entry: &Entry) -> Row {
-    let action = match entry.action {
-        Action::Page(page) => Action::NativePage(page),
-        other => other,
+fn external(entry: &Entry) -> Row {
+    let (action, note) = match entry.action {
+        Action::Page(page) => (Action::NativePage(page), either("Windows 설정에서 열기", "Open in Windows Settings")),
+        Action::Applet(item) => (Action::NativeApplet(item), either("Windows 제어판에서 열기", "Open in Windows Control Panel")),
+        Action::Tool(tool) => (Action::Tool(tool), either("시스템 도구", "System tool")),
+        action => (action, "Windows"),
     };
-    Row::send(entry.icon, label(entry), Command::System(action))
+    Row::send(entry.icon, label(entry), Command::System(action)).note(note)
 }
 
 pub(super) fn native_settings() -> Row {
     Row::send(Icon::Windows, either("Windows 설정 열기", "Open Windows Settings"), Command::System(Action::NativePage("")))
 }
 
-fn native_control() -> Row {
-    Row::send(
-        Icon::Windows,
-        either("기존 Windows 제어판 열기", "Open the Windows Control Panel"),
-        Command::System(Action::Applet("")),
-    )
-}
-
 pub(super) fn links(rows: &mut Vec<Row>, page: Page) {
-    if page == Page::Control {
-        rows.push(native_control());
-        rows.push(Row::caption(either("Windows 제어판에서 열기", "Open in Windows Control Panel")));
-        rows.extend(
-            ENTRIES
-                .iter()
-                .filter(|entry| matches!(entry.action, Action::Applet(_)) && group(entry.action) == Some(page))
-                .map(link),
-        );
-        rows.push(Row::caption(either("시스템 도구", "System tools")));
-        rows.extend(
-            ENTRIES.iter().filter(|entry| matches!(entry.action, Action::Tool(_)) && group(entry.action) == Some(page)).map(link),
-        );
-    } else {
-        let mut list = ENTRIES.iter().filter(|entry| group(entry.action) == Some(page)).peekable();
-        if list.peek().is_some() {
-            rows.push(Row::caption(either("Windows에서 열기", "Open in Windows")));
-            rows.extend(list.map(link));
+    if let Page::Detail(key) | Page::Panel(key) = page {
+        let action = if matches!(page, Page::Detail(_)) { Action::Page(key) } else { Action::Applet(key) };
+        if let Some(entry) = ENTRIES.iter().find(|entry| entry.action == action) {
+            rows.push(external(entry));
         }
+        return;
+    }
+    let mut advanced = Vec::new();
+    let mut heading = false;
+    for entry in ENTRIES {
+        if entry.action == Action::NativeApplet("") && page == Page::Control {
+            advanced.insert(0, external(entry));
+            continue;
+        }
+        if group(entry.action) != Some(page) {
+            continue;
+        }
+        match local(entry) {
+            Some(child) if child != page => {
+                if rows.iter().any(|row| matches!(row.act, Act::Go(p) if p == child)) {
+                    continue;
+                }
+                if !heading {
+                    rows.push(Row::caption(either("관련 설정", "Related settings")));
+                    heading = true;
+                }
+                rows.push(Row::new(entry.icon, label(entry), Act::Go(child)));
+            }
+            _ => advanced.push(external(entry)),
+        }
+    }
+    if !advanced.is_empty() {
+        if page != Page::Control {
+            rows.push(Row::caption(either("Windows에서 열기", "Open in Windows")));
+        }
+        rows.extend(advanced);
     }
 }

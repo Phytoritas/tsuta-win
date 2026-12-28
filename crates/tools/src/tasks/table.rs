@@ -1,4 +1,5 @@
 //! Sort the numbers themselves, format only the visible cells.
+use super::icons::Source;
 use super::sample::Process;
 use super::{Page, Tasks};
 use crate::frame::tr;
@@ -92,11 +93,21 @@ pub(super) struct Row {
     pub key: Key,
     pub cells: Vec<Cell>,
     pub nested: bool,
+    pub icon: Option<Source>,
 }
 
 impl Row {
     fn new(key: Key, cells: Vec<Cell>) -> Self {
-        Self { key, cells, nested: false }
+        let icon = match key {
+            Key::Process(id) => Some(Source::Process(id)),
+            _ => None,
+        };
+        Self { key, cells, nested: false, icon }
+    }
+
+    fn with_icon(mut self, source: Source) -> Self {
+        self.icon = Some(source);
+        self
     }
 
     fn matches(&self, query: &str) -> bool {
@@ -114,6 +125,7 @@ pub(super) struct Table {
     pub sort: usize,
     pub reverse: bool,
     pub search: String,
+    pub flat: bool,
     pub session: Option<u32>,
     pub rows: Vec<Row>,
     pub expanded: HashSet<Key>,
@@ -237,14 +249,17 @@ impl Totals {
 impl Tasks {
     fn groups(&self, query: &str) -> Vec<Row> {
         use Cell::*;
+        let matches = |p: &&Process| process_matches(p, query);
+        if self.table.flat {
+            let mut rows = self.sample.rows.iter().filter(matches).map(process).collect::<Vec<_>>();
+            self.table.order(&mut rows);
+            return rows;
+        }
         // Group by image name *and* session. A group is a navigation target,
         // never a process-control target.
         let mut by_name: HashMap<(u32, &str), usize> = HashMap::new();
         let mut members: Vec<Vec<&Process>> = Vec::new();
-        for p in &self.sample.rows {
-            if !query.is_empty() && !p.name.to_lowercase().contains(query) && !p.id.pid.to_string().contains(query) {
-                continue;
-            }
+        for p in self.sample.rows.iter().filter(matches) {
             let index = by_name.entry((p.session, &p.name)).or_insert_with(|| {
                 members.push(vec![]);
                 members.len() - 1
@@ -276,18 +291,21 @@ impl Tasks {
                 self.table.order(&mut children);
                 nested.insert(key.clone(), children);
             }
-            result.push(Row::new(
-                key,
-                vec![
-                    Text(format!("{} ({})", p.name, total.count)),
-                    Missing,
-                    Percent(total.cpu),
-                    Memory(total.memory),
-                    Rate(total.disk),
-                    Rate(total.net),
-                    Percent(total.peak),
-                ],
-            ));
+            result.push(
+                Row::new(
+                    key,
+                    vec![
+                        Text(format!("{} ({})", p.name, total.count)),
+                        Missing,
+                        Percent(total.cpu),
+                        Memory(total.memory),
+                        Rate(total.disk),
+                        Rate(total.net),
+                        Percent(total.peak),
+                    ],
+                )
+                .with_icon(Source::Process(p.id)),
+            );
         }
         self.table.order(&mut result);
         if nested.is_empty() {
@@ -372,6 +390,7 @@ impl Tasks {
                         Key::Startup(s.key.clone()),
                         vec![Text(s.label.clone()), Text(state.into()), Text(source.into()), Text(scope.into()), Text(path)],
                     )
+                    .with_icon(Source::Startup(s.program.clone()))
                 })
                 .collect(),
         };
@@ -386,6 +405,24 @@ impl Tasks {
             self.table.selected = None;
         }
     }
+}
+
+fn process_matches(process: &Process, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let name = process.name.to_lowercase();
+    query.split_whitespace().all(|term| {
+        if let Some(pid) = term.strip_prefix("pid:").or_else(|| term.strip_prefix('#')) {
+            pid.parse() == Ok(process.id.pid)
+        } else if let Some(session) = term.strip_prefix("session:") {
+            session.parse() == Ok(process.session)
+        } else if let Some(parent) = term.strip_prefix("ppid:") {
+            parent.parse() == Ok(process.parent)
+        } else {
+            name.contains(term) || process.id.pid.to_string().contains(term)
+        }
+    })
 }
 
 #[cfg(test)]

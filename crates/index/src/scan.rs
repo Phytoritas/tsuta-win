@@ -64,6 +64,19 @@ pub(crate) fn below_normal() {
     set_priority(THREAD_PRIORITY_BELOW_NORMAL);
 }
 
+/// On a dedicated worker only. Also yield disk bandwidth to foreground apps.
+pub(crate) fn background() {
+    if unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) }.is_err() {
+        below_normal();
+    }
+}
+
+/// The drive reader and the ordinary fallback share the same concurrency cap.
+pub(crate) fn readers() -> usize {
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    (cores / 4).clamp(1, 2)
+}
+
 impl Job {
     pub fn is_empty(&self) -> bool {
         self.whole.is_empty() && self.since.is_empty() && self.gone.is_empty()
@@ -71,14 +84,15 @@ impl Job {
 
     pub fn run(self, plan: &Plan, desk: &Desk) -> Vec<Failure> {
         let mut retry = Vec::new();
-        set_priority(THREAD_PRIORITY_BELOW_NORMAL);
+        background();
         let mut whole = self.whole;
         let mut touched = Vec::new();
         for mark in &self.since {
             let wanted = |path: &[u16]| {
                 plan.holds(path) || plan.roots.iter().any(|root| starts_with_path(root, path))
             };
-            let Some(changes) = journal::since(mark, &|| !desk.can_scan(), &wanted) else {
+            let Some(changes) = journal::since(mark, &|| !desk.signals.yield_to_input(), &wanted)
+            else {
                 let drive =
                     |root: &&Wide| journal::drive_of(root).is_some_and(|drive| drive == mark.drive);
                 for root in plan.roots.iter().filter(drive) {
@@ -129,7 +143,7 @@ impl Job {
         }
         let mut buffer = Buffer::new();
         for folder in touched.iter().filter(|folder| plan.holds(folder)) {
-            if !desk.can_scan() {
+            if !desk.signals.yield_to_input() {
                 return retry;
             }
             if whole.iter().any(|known| {
@@ -189,9 +203,7 @@ fn read_whole(
     first: &[Mark],
     retry: &mut Vec<Failure>,
 ) {
-    let cores = std::thread::available_parallelism().map_or(1, usize::from);
-    // Search answers from the live shelf. It never needs a directory read to finish.
-    let threads = (cores / 4).clamp(1, 2);
+    let threads = readers();
     let mut complete = 0u64;
     if !first.is_empty() && plan.roots.len() <= 64 {
         for (number, root) in plan.roots.iter().enumerate() {
@@ -221,11 +233,10 @@ fn read_whole(
             let thread = std::thread::Builder::new().stack_size(1 << 18);
             let (queue, more, missed) = (&queue, &more, &missed);
             let _ = thread.spawn_scoped(scope, move || {
-                set_priority(THREAD_MODE_BACKGROUND_BEGIN);
+                background();
                 read_queue(plan, desk, queue, more, missed, until);
             });
         }
-        set_priority(THREAD_MODE_BACKGROUND_BEGIN);
         read_queue(plan, desk, &queue, &more, &missed, None);
     });
     let (unread, busy) = queue.into_inner().unwrap_or_else(PoisonError::into_inner);
@@ -284,7 +295,7 @@ fn read_queue(
         };
         // A waiter may have been asleep when a panel opened. Keep the path in
         // the unfinished queue if shutdown arrives while it is paused.
-        if !desk.can_scan() {
+        if !desk.signals.yield_to_input() {
             let mut waiting = queue.lock().unwrap_or_else(PoisonError::into_inner);
             waiting.0.push(folder);
             waiting.1 -= 1;

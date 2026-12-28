@@ -48,6 +48,8 @@ use windows::core::{BOOL, Error, HSTRING, PCWSTR, Result, w};
 
 const EXTRA: PCWSTR = w!("TsutaTrellisExtra");
 const CLASS: PCWSTR = w!("TsutaTrellisWindow");
+/// Marks the single window that accepts IPC for this settings home.
+const INBOX: PCWSTR = w!("TsutaTrellis.Inbox");
 /// Another class, so nobody who looks for the usual window finds one that only waits for an answer.
 const CHOOSER: PCWSTR = w!("TsutaTrellisChooser");
 const BROWSER_PICKER: PCWSTR = w!("TsutaTrellisBrowserPicker");
@@ -83,7 +85,7 @@ pub struct Wish {
     pub hidden: bool,
     /// The tabs from before are there again, whatever a start opens otherwise. An update asks for this.
     pub last_tabs: bool,
-    /// Win+E asks the existing window for another tab.
+    /// An explicit tab, independent of the preference for external requests.
     pub new_tab: bool,
 }
 
@@ -95,13 +97,15 @@ struct Window {
     drops: RefCell<Option<shell::DropRegistration>>,
     /// When the timer fires.
     timer: Cell<Option<Instant>>,
-    card: Receiver<ID3D11Device>,
+    card: RefCell<Option<Receiver<ID3D11Device>>>,
     taskbar: OnceCell<Option<ITaskbarList3>>,
     tray: Tray,
     /// Windows sends this when its taskbar begins anew, without any icons.
     taskbar_began: u32,
     /// How the window appears for the first time.
     first_show: Cell<Option<SHOW_WINDOW_CMD>>,
+    /// Transferred to the desktop after DispatchMessage. Never build a window inside WM_COPYDATA.
+    pending: RefCell<Vec<win::Open>>,
     /// The end has begun, so another start cannot hand its folder over any more.
     closing: Cell<bool>,
     /// Windows asked about logoff. The writer already has the state from that moment.
@@ -150,10 +154,11 @@ pub fn run(wish: Wish) -> Result<()> {
     let placement = settings.window;
     let resident = is_first && !alone;
     let hidden = wish.hidden && resident;
-    let app = wish.start(engine, settings, resident);
+    let (app, separate) = wish.start(engine, settings, resident);
+    let hidden = hidden || (separate.is_some() && resident && app.settings.tray);
     let area = first_area(USUAL, None);
     let opening = Opening { class: CLASS, style: WS_OVERLAPPEDWINDOW, owner: None, area, placement, hidden };
-    live(app, opening, only, None).map(|_| ())
+    live(app, opening, only, None, separate).map(|_| ())
 }
 
 /// Asks for a folder on behalf of another program. Returns None when the user calls it off. The window lives beside
@@ -169,7 +174,7 @@ pub fn choose(question: Question) -> Result<Option<PathBuf>> {
     let style = WS_OVERLAPPEDWINDOW & !(WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
     let area = first_area(CHOOSING, owner);
     let opening = Opening { class: CHOOSER, style, owner: owner.map(Owner::Folder), area, placement: None, hidden: false };
-    Ok(live(app, opening, None, Some(waiting))?.and_then(|choice| choice.answer))
+    Ok(live(app, opening, None, Some(waiting), None)?.and_then(|choice| choice.answer))
 }
 
 #[derive(Clone, Copy)]
@@ -215,7 +220,7 @@ pub fn browser_picker(request: BrowserRequest) -> Result<Option<BrowserReply>> {
         unsafe { OleUninitialize() };
         return Ok(None);
     }
-    let answer = live(app, opening, None, Some(waiting))?;
+    let answer = live(app, opening, None, Some(waiting), None)?;
     Ok(answer.filter(|_| dialog.present()).and_then(Choosing::browser_reply))
 }
 
@@ -237,7 +242,7 @@ pub fn properties(paths: Vec<PathBuf>) -> Result<()> {
     let app = App::for_properties(engine, settings, paths, Instant::now());
     let area = first_area((514.0, height), None);
     let opening = Opening { class: PROPERTIES, style: WS_POPUP | WS_SYSMENU, owner: None, area, placement: None, hidden: false };
-    live(app, opening, None, None).map(|_| ())
+    live(app, opening, None, None, None).map(|_| ())
 }
 
 fn begin() -> Result<()> {
@@ -260,12 +265,18 @@ struct Opening {
     hidden: bool,
 }
 
-/// Shows the window until it is closed. Returns the folder that was chosen, if one was asked for.
-fn create(mut app: App, opening: Opening) -> Result<Rc<Window>> {
+/// Sibling windows reuse an initialized D3D device but draw through their own Direct2D contexts.
+fn create(mut app: App, opening: Opening, warm: Option<ID3D11Device>) -> Result<Rc<Window>> {
     let Opening { class, style, owner, area, placement, hidden } = opening;
     let choosing = app.choosing.is_some();
     let browser = matches!(owner, Some(Owner::Browser(_)));
     let detached = app.detached.is_some();
+    let device = warm.and_then(|card| Device::on(card).ok());
+    let ready = device.is_some();
+    let canvas = Canvas::new(match device {
+        Some(device) => device,
+        None => Device::quick()?,
+    })?;
     unsafe {
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
         RegisterClassExW(&WNDCLASSEXW {
@@ -304,7 +315,6 @@ fn create(mut app: App, opening: Opening) -> Result<Rc<Window>> {
         set_look(handle, DWMWA_BORDER_COLOR, &none);
 
         app.scale = GetDpiForWindow(handle) as f32 / 96.0;
-        let canvas = Canvas::new(Device::quick()?)?;
         (app.system_dark, app.see_through) = system_look(&canvas.device);
         app.apply_look();
         app.requests.push(Request::LookChanged);
@@ -323,16 +333,22 @@ fn create(mut app: App, opening: Opening) -> Result<Rc<Window>> {
             drops: RefCell::new(None),
             bin_watch: if detached || browser || system::trial() { 0 } else { watch_bin(handle) },
             timer: Cell::new(None),
-            card: load_card(handle.0 as isize),
+            card: RefCell::new((!ready).then(|| load_card(handle.0 as isize))),
             taskbar: OnceCell::new(),
             tray: Tray::new(handle),
             taskbar_began: RegisterWindowMessageW(w!("TaskbarCreated")),
             first_show: Cell::new(None),
+            pending: RefCell::default(),
             closing: Cell::new(false),
             session_noted: Cell::new(false),
         });
         SetWindowLongPtrW(handle, GWLP_USERDATA, Rc::as_ptr(&window) as isize);
-        SetWindowPos(handle, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)?;
+        let frame = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED;
+        if let Err(error) = SetWindowPos(handle, None, 0, 0, 0, 0, frame) {
+            let _ = DestroyWindow(handle);
+            return Err(error);
+        }
+        window.mark_inbox();
         if !choosing && !detached {
             *window.drops.borrow_mut() = shell::accept_drops(handle.0 as isize, Rc::new(Drops(handle))).ok();
         }
@@ -342,7 +358,10 @@ fn create(mut app: App, opening: Opening) -> Result<Rc<Window>> {
             let events = state.app.engine.results.take();
             state.app.events(events);
             if hidden {
+                let fresh = state.app.fresh;
                 state.app.hide();
+                // This is the initial wait, not a user leaving an open tab.
+                state.app.fresh = fresh;
             } else {
                 state.paint(handle);
             }
@@ -390,11 +409,20 @@ fn watch_bin(handle: HWND) -> u32 {
     }
 }
 
-fn live(app: App, opening: Opening, only: Option<Only>, waiting: Option<questions::Waiting>) -> Result<Option<Choosing>> {
+fn live(
+    app: App,
+    opening: Opening,
+    only: Option<Only>,
+    waiting: Option<questions::Waiting>,
+    separate: Option<Wish>,
+) -> Result<Option<Choosing>> {
     let detached = app.detached.is_some();
     let browser = app.browser_mode().is_some();
     let enabled = !detached && app.choosing.is_none() && (app.resident || settings::own_home().is_some());
-    let window = create(app, opening)?;
+    let window = create(app, opening, None)?;
+    if let Some(wish) = separate {
+        window.pending.borrow_mut().push(win::Open::External(wish));
+    }
     let card = detached.then(|| window.clone());
     let question = window.state.borrow().app.choosing.is_some().then(|| window.clone());
     let mut desk = win::Desk::new(window, enabled);
@@ -536,10 +564,37 @@ pub fn end_the_other() -> Result<bool> {
 const WISH: usize = 1;
 const END: usize = 2;
 
+fn inbox() -> HANDLE {
+    let mut hasher = DefaultHasher::new();
+    instance_name().hash(&mut hasher);
+    HANDLE(((hasher.finish() as usize & 0x7fff_ffff) | 1) as _)
+}
+
+/// The original window may have closed. Never send a folder or --quit to another trial.
+fn receiver() -> Option<HWND> {
+    let wanted = inbox();
+    let mut legacy = None;
+    for class in [CLASS, EXTRA] {
+        let mut after = None;
+        while let Ok(window) = unsafe { FindWindowExW(None, after, class, None) } {
+            let owner = unsafe { GetPropW(window, INBOX) };
+            if owner == wanted {
+                return Some(window);
+            }
+            if owner.0.is_null() && legacy.is_none() {
+                legacy = Some(window);
+            }
+            after = Some(window);
+        }
+    }
+    // An installed version from before the marker still has to accept an installer's --quit.
+    legacy.filter(|_| settings::own_home().is_none())
+}
+
 /// Gives the text to the window that is there already. Returns false when it does not answer.
 fn send_over(what: usize, text: &str) -> bool {
     unsafe {
-        let Ok(open) = FindWindowW(CLASS, None).or_else(|_| FindWindowW(EXTRA, None)) else {
+        let Some(open) = receiver() else {
             return false;
         };
         let mut process = 0;
@@ -554,7 +609,15 @@ fn send_over(what: usize, text: &str) -> bool {
 }
 
 impl Wish {
-    fn start(self, engine: Engine, mut settings: Settings, resident: bool) -> App {
+    fn has_target(&self) -> bool {
+        self.place.is_some() || !self.selected.is_empty()
+    }
+
+    fn in_tabs(&self, settings: &Settings) -> bool {
+        self.new_tab || settings.external_tabs
+    }
+
+    fn start(self, engine: Engine, mut settings: Settings, resident: bool) -> (App, Option<Wish>) {
         // A folder or Win+E can reach us before the login shortcut. Resume the same
         // session in either order, without changing what an ordinary start opens.
         let usual = settings.beginning;
@@ -568,41 +631,62 @@ impl Wish {
         if !app.fresh && !interrupted && app.settings.tray {
             app.tabs_changed();
         }
+        if !app.fresh && self.has_target() && !self.in_tabs(&app.settings) {
+            // A saved session belongs to the primary window, even when the first launch was a download.
+            return (app, Some(self));
+        }
+        let tab = !app.fresh && (self.has_target() || self.new_tab);
+        self.apply(&mut app, tab);
+        (app, None)
+    }
+
+    fn apply(self, app: &mut App, tab: bool) {
+        if tab {
+            // Even the initial favourite belongs to the user once it is on screen.
+            app.fresh = false;
+        }
         if !self.selected.is_empty() {
             app.select_files(self.selected);
         } else if let Some(place) = &self.place {
             app.open_at(place, self.line);
-        } else if self.new_tab && interrupted && !app.fresh {
+        } else if tab {
             app.run(Command::NewTab);
         }
-        app
     }
 
     /// As one text for the window that is there already. No path has a line break in it.
     fn write(&self) -> String {
-        if !self.selected.is_empty() {
-            return format!(
-                "--select\n{}",
-                self.selected.iter().map(|path| path.to_string_lossy()).collect::<Vec<_>>().join("\n")
-            );
+        let mut text = if !self.selected.is_empty() {
+            format!("--select\n{}", self.selected.iter().map(|path| path.to_string_lossy()).collect::<Vec<_>>().join("\n"))
+        } else {
+            let place = self.place.as_deref().unwrap_or_default();
+            self.line.map_or(place.to_owned(), |line| format!("{place}\n{line}"))
+        };
+        for (flag, on) in [("--new-tab", self.new_tab), ("--last-tabs", self.last_tabs)] {
+            if on {
+                text = if text.is_empty() { flag.to_owned() } else { format!("{flag}\n{text}") };
+            }
         }
-        if self.new_tab && self.place.is_none() {
-            return "--new-tab".to_owned();
-        }
-        let place = self.place.as_deref().unwrap_or_default();
-        self.line.map_or(place.to_owned(), |line| format!("{place}\n{line}"))
+        text
     }
 
-    fn read(text: &str) -> Wish {
+    fn read(mut text: &str) -> Wish {
+        let mut wish = Wish::default();
+        for (flag, set) in [("--last-tabs", &mut wish.last_tabs), ("--new-tab", &mut wish.new_tab)] {
+            let (head, rest) = text.split_once('\n').unwrap_or((text, ""));
+            if head == flag {
+                *set = true;
+                text = rest;
+            }
+        }
         if let Some(paths) = text.strip_prefix("--select\n") {
-            let selected = paths.lines().map(PathBuf::from).filter(|path| path.is_absolute()).collect();
-            return Wish { selected, ..Wish::default() };
+            wish.selected = paths.lines().map(PathBuf::from).filter(|path| path.is_absolute()).collect();
+        } else {
+            let (place, line) = text.split_once('\n').unwrap_or((text, ""));
+            wish.place = (!place.is_empty()).then(|| place.to_owned());
+            wish.line = line.parse().ok();
         }
-        if text == "--new-tab" {
-            return Wish { new_tab: true, ..Wish::default() };
-        }
-        let (place, line) = text.split_once('\n').unwrap_or((text, ""));
-        Wish { place: (!place.is_empty()).then(|| place.to_owned()), line: line.parse().ok(), ..Wish::default() }
+        wish
     }
 }
 
@@ -612,9 +696,13 @@ fn a_wish_reaches_the_open_window_whole() {
     assert_eq!(Wish::read(&selected.write()), selected);
     let new_tab = Wish { new_tab: true, ..Wish::default() };
     assert_eq!(Wish::read(&new_tab.write()), new_tab);
+    let requested = Wish { new_tab: true, last_tabs: true, ..selected };
+    assert_eq!(Wish::read(&requested.write()), requested);
     for (place, line) in [(Some("C:\\가 나\\1.rs"), Some(42)), (Some("C:\\"), None), (None, None)] {
         let wish = Wish { place: place.map(str::to_owned), line, ..Wish::default() };
         assert_eq!(Wish::read(&wish.write()), wish);
+        let requested = Wish { new_tab: true, ..wish };
+        assert_eq!(Wish::read(&requested.write()), requested);
     }
 }
 
@@ -709,6 +797,12 @@ fn halves(lparam: LPARAM) -> POINT {
 }
 
 impl Window {
+    fn mark_inbox(&self) {
+        if self.state.borrow().app.resident {
+            let _ = unsafe { SetPropW(self.handle, INBOX, Some(inbox())) };
+        }
+    }
+
     /// Lets the state react and afterwards does what it asked for. Windows may send further messages
     /// during that work, so the state is free again by then.
     fn with<R>(&self, react: impl FnOnce(&mut State) -> R) -> Option<R> {
@@ -866,11 +960,9 @@ impl Window {
                 DONE
             }
             WM_CARD => {
-                self.with(|state| {
-                    if let Ok(card) = self.card.try_recv() {
-                        state.draw_with(card);
-                    }
-                });
+                if let Some(card) = self.card.take().and_then(|card| card.try_recv().ok()) {
+                    self.with(|state| state.draw_with(card));
+                }
                 DONE
             }
             WM_SIZE => {
@@ -919,7 +1011,10 @@ impl Window {
                 let about = PCWSTR(lparam.0 as *const u16);
                 let about = if about.is_null() { String::new() } else { unsafe { about.to_string() }.unwrap_or_default() };
                 if about == "Environment" && settings::own_home().is_none() {
-                    let _ = std::thread::Builder::new().spawn(system::renew_environment);
+                    // The broadcast reaches every window, but the environment belongs to the process.
+                    if self.state.try_borrow().is_ok_and(|s| s.app.resident) {
+                        let _ = std::thread::Builder::new().spawn(system::renew_environment);
+                    }
                     self.with(|state| state.app.read_places());
                 }
                 self.with(|state| {
@@ -942,33 +1037,25 @@ impl Window {
                 }
                 None
             }
-            WM_COPYDATA
-                if matches!(self.owner, Some(Owner::Browser(_)))
-                    || self.closing.get()
-                    || self.state.try_borrow().is_ok_and(|state| state.app.detached.is_some()) =>
-            {
-                DONE
-            }
+            WM_COPYDATA if self.closing.get() || !self.state.try_borrow().is_ok_and(|state| state.app.resident) => DONE,
             WM_COPYDATA => {
+                if lparam.0 == 0 {
+                    return DONE;
+                }
                 let data = unsafe { &*(lparam.0 as *const COPYDATASTRUCT) };
                 if data.dwData == END {
                     self.quit_all();
                     return Some(LRESULT(1));
+                }
+                if data.dwData != WISH || !data.cbData.is_multiple_of(2) || data.cbData != 0 && data.lpData.is_null() {
+                    return DONE;
                 }
                 let letters: &[u16] = match data.lpData.is_null() {
                     true => &[],
                     false => unsafe { std::slice::from_raw_parts(data.lpData.cast(), data.cbData as usize / 2) },
                 };
                 let wish = Wish::read(&String::from_utf16_lossy(letters));
-                if !wish.selected.is_empty() {
-                    self.with(|state| state.app.select_files(wish.selected));
-                } else if let Some(place) = wish.place {
-                    self.with(|state| state.app.open_at(&place, wish.line));
-                } else if wish.new_tab {
-                    self.with(|state| state.app.run(Command::NewTab));
-                }
-                self.appear();
-                Some(LRESULT(1))
+                Some(LRESULT(self.queue(win::Open::External(wish)) as isize))
             }
             WM_SYSCOMMAND if wparam.0 as u32 & 0xFFF0 == SC_KEYMENU && lparam.0 == 0 => DONE,
             WM_CONTEXTMENU => DONE,
@@ -1000,6 +1087,7 @@ impl Window {
                 DONE
             }
             WM_DESTROY => {
+                let _ = unsafe { RemovePropW(handle, INBOX) };
                 if self.bin_watch != 0 {
                     let _ = unsafe { SHChangeNotifyDeregister(self.bin_watch) };
                 }
@@ -1349,6 +1437,8 @@ impl Window {
                 let next = if IsZoomed(handle).as_bool() { SW_RESTORE } else { SW_MAXIMIZE };
                 let _ = ShowWindow(handle, next);
             },
+            Request::NewWindow => self.duplicate(),
+            Request::QuitAll => self.quit_all(),
             Request::Close => {
                 self.closing.set(true);
                 self.tray.remove();
@@ -1363,11 +1453,20 @@ impl Window {
                 let _ = unsafe { DestroyWindow(handle) };
             }
             Request::Hide => self.hide(),
-            Request::Tray => self.show_tray(),
+            Request::Tray => {
+                self.show_tray();
+                if self.state.try_borrow().is_ok_and(|s| s.app.hidden && !s.app.settings.tray) {
+                    // A sibling disabled the tray. Keep this window reachable without stealing focus.
+                    self.come_back();
+                    self.first_show.set(None);
+                    let _ = unsafe { ShowWindow(handle, SW_SHOWNOACTIVATE) };
+                }
+            }
             Request::Hotkey => {
                 if !self.set_hotkey() {
                     self.with(|state| {
                         state.app.settings.hotkey = false;
+                        state.app.settings_changed();
                         state.app.say(words().hotkey_taken, None, true);
                     });
                 }
@@ -1412,8 +1511,7 @@ impl Window {
     fn get_ready(&self) {
         self.show_tray();
         self.set_hotkey();
-        let choosing = self.with(|state| state.app.choosing.is_some());
-        if settings::own_home().is_none() && choosing == Some(false) {
+        if self.state.try_borrow().is_ok_and(|s| s.app.resident) && settings::own_home().is_none() {
             let work = || {
                 system::make_known();
                 system::renew_environment();
@@ -1497,12 +1595,22 @@ impl Window {
         let handle = self.handle;
         self.come_back();
         unsafe {
-            if IsIconic(handle).as_bool() {
-                let _ = ShowWindow(handle, SW_RESTORE);
-            } else if !IsWindowVisible(handle).as_bool() {
+            if !IsWindowVisible(handle).as_bool() {
                 self.show();
             }
-            let _ = SetForegroundWindow(handle);
+            // A login shortcut can specify a minimized first show. An interactive open must restore it.
+            if IsIconic(handle).as_bool() {
+                let _ = ShowWindow(handle, SW_RESTORE);
+            }
+            if !SetForegroundWindow(handle).as_bool() && GetForegroundWindow() != handle && self.owner.is_none() {
+                let _ = FlashWindowEx(&FLASHWINFO {
+                    cbSize: size_of::<FLASHWINFO>() as u32,
+                    hwnd: handle,
+                    dwFlags: FLASHW_TRAY,
+                    uCount: 3,
+                    dwTimeout: 0,
+                });
+            }
         }
     }
 
@@ -1537,8 +1645,7 @@ impl Window {
             Some(QUIT) => self.quit_all(),
             Some(id) => {
                 if let Some(place) = places.get((id - PLACES) as usize) {
-                    self.with(|state| state.app.open_at(&place.path, None));
-                    self.appear();
+                    self.queue(win::Open::External(Wish { place: Some(place.path.clone()), ..Wish::default() }));
                 }
             }
             None => {}
@@ -1571,7 +1678,7 @@ impl Window {
             state.app.quit();
             !state.app.dialogs.is_empty()
         });
-        if asks == Some(true) {
+        if asks == Some(true) && !self.closing.get() {
             self.appear();
         }
     }

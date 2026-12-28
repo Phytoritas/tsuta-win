@@ -3,6 +3,19 @@ use crate::apps::{Failure, Wish};
 use tsuta_shell::workspace::link::ToTrellis;
 
 impl Engines {
+    pub(super) fn capture(&self, mode: crate::apps::Capture) {
+        use crate::apps::Capture;
+        let opened = match mode {
+            Capture::Area => tsuta_shell::capture::start(),
+            Capture::Window => tsuta_shell::capture::start_window(),
+            Capture::Screen => tsuta_shell::capture::start_screen(),
+            Capture::Video => false,
+        };
+        if !opened {
+            self.open_address(mode.address());
+        }
+    }
+
     pub(super) fn app_start(&self, key: &str) -> Option<Start> {
         self.pins
             .iter()
@@ -15,7 +28,7 @@ impl Engines {
         let post = self.post.clone();
         let windows = self.shell.windows();
         match wish {
-            Wish::Capture(mode) => self.open_address(mode.address()),
+            Wish::Capture(mode) => self.capture(mode),
             Wish::Administrator(key) => {
                 if let (Some(windows), Some(start)) = (windows, self.app_start(&key)) {
                     windows.as_administrator(start, move || post.put(News::NotStarted));

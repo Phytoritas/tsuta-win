@@ -181,7 +181,8 @@ pub(crate) struct Follower {
     wanted: Job,
     gathered: Gathered,
     scan: Option<JoinHandle<Vec<Failure>>>,
-    /// A replay may start just before the first sweep. This is not a saved bookmark.
+    /// Start of coverage by a drive replay or the initial pass. For
+    /// overflows only, never by itself a safe, saved bookmark.
     scanning_from: Vec<Mark>,
     /// A failed listing is still owed, even without another change notification.
     retries: HashMap<Wide, bool>,
@@ -267,6 +268,10 @@ impl Follower {
             }
             self.begin(root);
         }
+        // begin() has scheduled every available root from its saved position
+        // or in full. A notification lost after this point can be replayed
+        // from the start of this pass, even when the saved journal expired.
+        self.scanning_from = marks.clone();
         self.begun = true;
         self.watch_around();
         loop {
@@ -442,7 +447,6 @@ impl Follower {
             // in place until shutdown so settle cannot advance the journal past it.
             Wake::Done if self.desk.closed() => {}
             Wake::Done => {
-                self.scanning_from.clear();
                 if let Some(scan) = self.scan.take() {
                     match scan.join() {
                         Ok(failures) => {
@@ -518,6 +522,12 @@ impl Follower {
             let bookmark = self.owed.write(&self.plan, lost, &marks);
             self.changed = false;
             self.desk.deliver(Delivery::Bookmark(bookmark));
+            // An older mark from the settling queue may be the last durable
+            // one. Don't move an overflow cursor backwards to match it.
+            self.scanning_from.retain(|start| {
+                journal::mark_for(&marks, &start.drive)
+                    .is_none_or(|safe| safe.journal != start.journal || safe.next < start.next)
+            });
             self.safe = marks;
         }
     }
@@ -706,6 +716,9 @@ impl Follower {
             }
             return;
         };
+        // The entries no longer borrow the Windows buffer. During a scan
+        // rearm before filtering them, so a burst can fill it in parallel.
+        let interrupted = self.scan.is_some() && watch.listen().is_err();
         let only_written = changes
             .iter()
             .all(|change| change.action == FILE_ACTION_MODIFIED);
@@ -728,7 +741,7 @@ impl Follower {
         // Batch routine writes only while pass_on can rearm the watch soon.
         // A long scan would otherwise fill the Windows buffer and force another scan.
         let quiet = self.scan.is_none() && news && only_written && few;
-        if !quiet && watch.listen().is_err() {
+        if interrupted || (!quiet && watch.listen().is_err()) {
             self.failed(key, path);
         }
         if self.gathered.full() {
@@ -809,8 +822,8 @@ impl Follower {
             .is_some_and(|root| journal::is_direct(&self.plan.roots[root]));
         let drive = journal::drive_of(&path).filter(|_| direct);
         match drive.and_then(|drive| {
-            journal::mark_for(&self.safe, &drive)
-                .or_else(|| journal::mark_for(&self.scanning_from, &drive))
+            journal::mark_for(&self.scanning_from, &drive)
+                .or_else(|| journal::mark_for(&self.safe, &drive))
         }) {
             Some(mark) if !self.wanted.since.contains(mark) => self.wanted.since.push(mark.clone()),
             Some(_) => {}
@@ -967,7 +980,16 @@ impl Follower {
         }
         self.unfinished = true;
         let job = std::mem::take(&mut self.wanted);
-        self.scanning_from = job.first.clone();
+        // since() covers every changed directory on this drive up to at
+        // least this position, or walks its roots in full. A burst during
+        // that work should not enqueue the same long replay again. Never
+        // advance for a local subtree, which cannot vouch for its siblings.
+        for mark in &job.since {
+            if let Some(start) = journal::now(&mark.drive) {
+                self.scanning_from.retain(|old| old.drive != start.drive);
+                self.scanning_from.push(start);
+            }
+        }
         let (plan, desk, port) = (self.plan.clone(), self.desk.clone(), self.port.clone());
         let thread = std::thread::Builder::new()
             .name("index scan".to_owned())
@@ -1310,6 +1332,42 @@ mod tests {
         follower.leave_bookmark(vec![mark]);
         assert!(follower.safe.is_empty());
         assert!(events.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_warm_overflow_uses_the_current_pass_not_the_expired_saved_mark() {
+        let folder = Folder::new("warm-overflow");
+        let root = wide(folder.path());
+        let (mut follower, events) = setup(vec![root.clone()]);
+        let mark = |next| Mark {
+            drive: journal::drive_of(&root).unwrap(),
+            journal: 42,
+            next,
+        };
+        follower.safe = vec![mark(1)];
+        follower.scanning_from = vec![mark(500)];
+        follower.scan = Some(std::thread::spawn(Vec::new));
+        follower.catch_up(root.clone());
+        assert_eq!(follower.wanted.since, [mark(500)]);
+        follower.handle(Wake::Done);
+        assert!(matches!(
+            events.try_recv(),
+            Ok(Message::From(0, Delivery::Scanned))
+        ));
+
+        // A burst during settling is coalesced, not replayed from the old
+        // mark. The in-flight cursor cannot be saved yet.
+        follower.catch_up(root.clone());
+        assert_eq!(follower.wanted.since, [mark(500)]);
+        follower.leave_bookmark(vec![mark(700)]);
+        assert_eq!(follower.safe, [mark(1)]);
+        assert!(events.try_recv().is_err());
+        follower.wanted = Job::default();
+        follower.unfinished = false;
+        follower.leave_bookmark(vec![mark(700)]);
+        assert!(follower.scanning_from.is_empty());
+        follower.catch_up(root.clone());
+        assert_eq!(follower.wanted.since, [mark(700)]);
     }
 
     #[test]

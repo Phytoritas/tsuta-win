@@ -147,6 +147,10 @@ mod tests {
             ("regedit", Action::Tool("regedit.exe")),
             ("시스템 정보", Action::Tool("msinfo32.exe")),
             ("설치된 앱", Action::Page("appsfeatures")),
+            ("UAC", Action::Tool("UserAccountControlSettings.exe")),
+            ("UserAccountControlSettings.exe", Action::Tool("UserAccountControlSettings.exe")),
+            ("taskmgr.exe", Action::Tool("Taskmgr.exe")),
+            ("사용자 계정 컨트롤 설정", Action::Tool("UserAccountControlSettings.exe")),
         ] {
             let answer = reader.read(line);
             assert!(matches!(answer.reading, Reading::Files(_)), "{line} {:?}", answer.reading);

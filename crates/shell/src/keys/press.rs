@@ -7,8 +7,14 @@ const LETTERS: [VIRTUAL_KEY; 18] = [
     VK_9, VK_0,
 ];
 const SNAP: [VIRTUAL_KEY; 5] = [VK_Z, VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN];
+const PRINT_SCREEN: usize = LETTERS.len() + SNAP.len();
+// Even the slowest key repeat starts within a second.
+const REPEAT_GAP_MS: u32 = 1500;
 
 fn slot(key: VIRTUAL_KEY) -> Option<usize> {
+    if key == VK_SNAPSHOT {
+        return Some(PRINT_SCREEN);
+    }
     LETTERS.iter().chain(&SNAP).position(|other| key == *other)
 }
 
@@ -101,6 +107,7 @@ pub(super) enum Act {
     Notifications,
     QuickSettings,
     Shortcut(WinKey),
+    Capture,
     Snap,
     Trellis,
     Explorer,
@@ -112,11 +119,12 @@ pub(super) enum Act {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Press {
     win: Option<VIRTUAL_KEY>,
+    last_task_escape: Option<u32>,
     alone: bool,
     /// Another key went down during this press.
     chord: bool,
     /// Releases and repeats can interleave, even after Win comes up.
-    swallowed: [Option<Taken>; LETTERS.len() + SNAP.len()],
+    swallowed: [Option<Taken>; PRINT_SCREEN + 1],
 }
 
 #[derive(Clone, Copy)]
@@ -127,6 +135,40 @@ struct Taken {
 }
 
 impl Press {
+    /// A swallowed letter can repeat or come up after Win is already up.
+    pub fn idle(&self) -> bool {
+        self.win.is_none() && self.swallowed.iter().all(Option::is_none)
+    }
+
+    /// Give Ctrl+Shift+Esc the first chance at Escape, before a menu or snap can cancel.
+    /// Once accepted, keep the repeats and release even if the user lets go of Ctrl first.
+    pub fn task_escape(
+        &mut self,
+        enabled: bool,
+        down: bool,
+        time: u32,
+        held: impl Fn(VIRTUAL_KEY) -> bool,
+        post: impl FnOnce() -> bool,
+    ) -> bool {
+        if let Some(last) = self.last_task_escape.take()
+            && (!down || time.wrapping_sub(last) <= REPEAT_GAP_MS)
+        {
+            self.last_task_escape = down.then_some(time);
+            return true;
+        }
+        if down
+            && enabled
+            && held(VK_CONTROL)
+            && held(VK_SHIFT)
+            && ![VK_ESCAPE, VK_MENU, VK_LWIN, VK_RWIN].into_iter().any(held)
+            && post()
+        {
+            self.last_task_escape = Some(time);
+            return true;
+        }
+        false
+    }
+
     pub fn alone(&self) -> Option<VIRTUAL_KEY> {
         self.win.filter(|_| self.alone)
     }
@@ -167,10 +209,10 @@ impl Press {
         held: impl Fn(VIRTUAL_KEY) -> bool,
     ) -> Act {
         use Act::*;
-        // A missed release must not eat the next word. Even the slowest repeat starts within a second.
+        // A missed release must not eat the next word.
         if down {
             for previous in &mut self.swallowed {
-                if previous.is_some_and(|press| time.wrapping_sub(press.last) > 1500) {
+                if previous.is_some_and(|press| time.wrapping_sub(press.last) > REPEAT_GAP_MS) {
                     *previous = None;
                 }
             }
@@ -190,6 +232,7 @@ impl Press {
                     && !modified()
                     && self.swallowed.iter().all(Option::is_none)
                     && !held(VK_E)
+                    && !held(VK_SNAPSHOT)
                     && !(take.panels && LETTERS[1..].iter().copied().any(&held))
                     && !(take.snap && SNAP.iter().copied().any(&held))
                     && !BUTTONS.into_iter().any(&held);
@@ -219,8 +262,23 @@ impl Press {
             }
             return Eat;
         }
-        if down && self.win.is_some_and(&held) && !held(key) && !(held(VK_LWIN) && held(VK_RWIN)) {
-            let action = match key {
+        if !down {
+            return Pass;
+        }
+        // Capture belongs to the replacement shell, independently of the bar's panel keys.
+        let action = if key == VK_SNAPSHOT {
+            if !take.start || held(key) || modified() || held(VK_LWIN) || held(VK_RWIN) {
+                return Pass;
+            }
+            Capture
+        } else {
+            if !self.win.is_some_and(&held) || held(key) || (held(VK_LWIN) && held(VK_RWIN)) {
+                return Pass;
+            }
+            match key {
+                VK_S if take.start && held(VK_SHIFT) && !held(VK_CONTROL) && !held(VK_MENU) => {
+                    Capture
+                }
                 VK_E if take.trellis && !modified() => Trellis,
                 VK_E if take.folders && !modified() => return Explorer,
                 VK_N if take.panels && !modified() => Notifications,
@@ -231,15 +289,14 @@ impl Press {
                     None => return Pass,
                 },
                 _ => return Pass,
-            };
-            self.swallowed[i] = Some(Taken {
-                first: time,
-                last: time,
-                action,
-            });
-            return action;
-        }
-        Pass
+            }
+        };
+        self.swallowed[i] = Some(Taken {
+            first: time,
+            last: time,
+            action,
+        });
+        action
     }
 }
 
@@ -353,7 +410,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_first_e_down_opens_a_tab_and_its_up_follows_it() {
+    fn only_the_first_e_down_opens_trellis_and_its_up_follows_it() {
         let mut press = Press::default();
         let take = Take {
             start: false,

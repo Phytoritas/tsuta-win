@@ -230,7 +230,7 @@ function Confirm-Removal([string] $Folder, [switch] $HoldReader) {
     Invoke-Checked $trellis '--take-win-e'
     if ((Get-Value 'Software\Classes\Directory\shell') -ne 'Tsuta.Trellis' -or
         (Get-Value 'Software\Classes\Drive\shell') -ne 'Tsuta.Trellis' -or
-        (Get-Value $shortcut) -cne ('"' + $trellis + '" --new-tab')) { throw 'Folder setup failed.' }
+        (Get-Value $shortcut) -cne ('"' + $trellis + '" --new-window')) { throw 'Folder setup failed.' }
     $uninstaller = Join-Path $Folder 'unins000.exe'
     if ($HoldReader) {
         $win = Join-Path $Folder 'tsuta-win.exe'

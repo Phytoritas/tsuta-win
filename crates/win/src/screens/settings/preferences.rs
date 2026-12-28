@@ -19,6 +19,11 @@ pub enum Preference {
     Animations,
     FullWindows,
     Notification,
+    Horizontal,
+    Trails,
+    KeyboardUi,
+    SmoothText,
+    Beep,
 }
 
 use Preference::*;
@@ -46,6 +51,11 @@ impl Preference {
             Animations => (SPI_GETCLIENTAREAANIMATION, SPI_SETCLIENTAREAANIMATION, Parameter),
             FullWindows => (SPI_GETDRAGFULLWINDOWS, SPI_SETDRAGFULLWINDOWS, Ui),
             Notification => (SPI_GETMESSAGEDURATION, SPI_SETMESSAGEDURATION, Parameter),
+            Horizontal => (SPI_GETWHEELSCROLLCHARS, SPI_SETWHEELSCROLLCHARS, Ui),
+            Trails => (SPI_GETMOUSETRAILS, SPI_SETMOUSETRAILS, Ui),
+            KeyboardUi => (SPI_GETKEYBOARDPREF, SPI_SETKEYBOARDPREF, Ui),
+            SmoothText => (SPI_GETFONTSMOOTHING, SPI_SETFONTSMOOTHING, Ui),
+            Beep => (SPI_GETBEEP, SPI_SETBEEP, Ui),
         }
     }
 
@@ -65,6 +75,11 @@ impl Preference {
             Animations => (Access, "창 안의 애니메이션 효과", "Animation effects in windows"),
             FullWindows => (Access, "창을 끌 때 내용 표시", "Show window contents while dragging"),
             Notification => (Access, "알림 표시 시간", "Notification duration"),
+            Horizontal => (Mouse, "가로 휠을 한 번 돌릴 때 이동할 글자 수", "Characters per horizontal wheel notch"),
+            Trails => (Mouse, "포인터 자국 길이", "Pointer trail length"),
+            KeyboardUi => (Keyboard, "키보드 탐색용 컨트롤 표시", "Show keyboard navigation controls"),
+            SmoothText => (Access, "화면 글꼴 가장자리 다듬기", "Smooth screen fonts"),
+            Beep => (Access, "시스템 경고음", "System warning beep"),
         }
     }
 
@@ -76,6 +91,8 @@ impl Preference {
             Rate => (0..=31).collect(),
             Caret => (1..=20).collect(),
             Notification => vec![5, 7, 15, 30, 60, 300],
+            Horizontal => (0..=100).collect(),
+            Trails => [0].into_iter().chain(2..=7).collect(),
             _ => vec![],
         }
     }
@@ -85,7 +102,8 @@ impl Preference {
             Pointer => format!("{n} / 20"),
             Rate => format!("{n} / 31"),
             Lines if n == u32::MAX => either("한 화면씩", "One screen at a time").to_string(),
-            Lines if n == 0 => either("스크롤 안 함", "Do not scroll").to_string(),
+            Lines | Horizontal if n == 0 => either("스크롤 안 함", "Do not scroll").to_string(),
+            Trails if n < 2 => either("꺼짐", "Off").to_string(),
             Caret => format!("{n} px"),
             Notification => format!("{n} s"),
             _ => n.to_string(),
@@ -96,7 +114,7 @@ impl Preference {
         let mut value = 0u32;
         // The allowlist only includes actions that read a BOOL, DWORD or int.
         unsafe { SystemParametersInfoW(self.actions().0, 0, Some((&raw mut value).cast()), Default::default()) }.ok()?;
-        Some(value)
+        Some(if self == Trails && value == 1 { 0 } else { value })
     }
 
     fn valid(self, to: u32) -> bool {
@@ -117,7 +135,7 @@ impl Preference {
     }
 }
 
-const ALL: [Preference; 13] = [
+const ALL: [Preference; 18] = [
     Pointer,
     Lines,
     HideTyping,
@@ -131,6 +149,11 @@ const ALL: [Preference; 13] = [
     Animations,
     FullWindows,
     Notification,
+    Horizontal,
+    Trails,
+    KeyboardUi,
+    SmoothText,
+    Beep,
 ];
 
 #[derive(Default)]
@@ -141,20 +164,30 @@ impl Values {
         Self(ALL.into_iter().filter_map(|setting| Some((setting, setting.read()?))).collect())
     }
     pub(super) fn sample() -> Self {
-        Self(ALL.into_iter().zip([10, 3, 1, 0, 0, 0, 1, 24, 0, 1, 1, 1, 5]).collect())
+        Self(ALL.into_iter().zip([10, 3, 1, 0, 0, 0, 1, 24, 0, 1, 1, 1, 5, 3, 0, 0, 1, 1]).collect())
     }
 
-    pub(super) fn append(&self, rows: &mut Vec<Row>, page: Page) {
-        for &(setting, n) in &self.0 {
-            let (parent, ko, en) = setting.details();
-            let name = either(ko, en);
-            let icon = parent.info().0;
-            if page == parent {
+    pub(super) fn controls(&self, rows: &mut Vec<Row>, wanted: &[Preference]) {
+        for &setting in wanted {
+            if let Some(&(_, n)) = self.0.iter().find(|&&(key, _)| key == setting) {
+                let (parent, ko, en) = setting.details();
+                let icon = parent.info().0;
+                let name = either(ko, en);
                 if setting.choices().is_empty() {
                     rows.push(Row::new(icon, name, Act::Set(setting, n, u32::from(n == 0))).face(Face::Switch(n != 0)));
                 } else {
                     rows.push(Row::new(icon, name, Act::Go(Page::Choose(setting))).note(setting.label(n)));
                 }
+            }
+        }
+    }
+
+    pub(super) fn append(&self, rows: &mut Vec<Row>, page: Page) {
+        for &(setting, n) in &self.0 {
+            let (parent, _, _) = setting.details();
+            let icon = parent.info().0;
+            if page == parent {
+                self.controls(rows, &[setting]);
             }
             if page == Page::Choose(setting) {
                 for value in setting.choices() {

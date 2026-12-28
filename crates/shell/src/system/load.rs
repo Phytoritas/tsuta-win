@@ -17,8 +17,6 @@ use windows::Win32::System::Threading::GetSystemTimes;
 const STEP: Duration = Duration::from_secs(1);
 /// Network cards come and go rarely.
 const CARDS_EVERY: u32 = 30;
-const BUSY: f32 = 0.01;
-const RESTING_AT_ONCE: usize = 3;
 
 type LUIDParts = (u32, i32);
 
@@ -30,6 +28,8 @@ pub struct LoadState {
     pub memory: u64,
     /// The busiest part of the busiest graphics card, None when there is none.
     pub graphics: Option<f32>,
+    /// Hardware presence survives a missing or reset sample.
+    pub graphics_present: bool,
     /// Bytes per second.
     pub received: u64,
     pub sent: u64,
@@ -109,21 +109,40 @@ fn measure(shared: &Shared, number: u64, sink: &Sink) {
     let mut graphics = Graphics::new(graphics_cards());
     let mut before = Counters::now(network_cards());
     let mut steps = 0;
+    let mut due = Instant::now() + STEP;
     loop {
-        let waited = shared
-            .bell
-            .wait_timeout_while(lock(&shared.watched), STEP, goes_on);
+        let waited = shared.bell.wait_timeout_while(
+            lock(&shared.watched),
+            due.saturating_duration_since(Instant::now()),
+            goes_on,
+        );
         let (mut watched, _) = waited.unwrap_or_else(PoisonError::into_inner);
         if !goes_on(&mut watched) {
             return;
         }
         drop(watched);
+        // Keep sampling on a clock instead of adding the previous query cost
+        // to every interval. Do not replay missed ticks after sleep.
+        let tick = Instant::now();
+        due = if tick >= due + STEP {
+            tick + STEP
+        } else {
+            due + STEP
+        };
         let now = Counters::now(before.cards.clone());
-        graphics.measure(RESTING_AT_ONCE);
-        sink(Event::Load(LoadState {
-            graphics: graphics.share(),
-            ..now.since(&before)
-        }));
+        graphics.measure_all();
+        if now.at.duration_since(before.at) <= 3 * STEP
+            && now.busy_and_idle > before.busy_and_idle
+            && now.idle >= before.idle
+            && now.memory != 0
+            && goes_on(&mut lock(&shared.watched))
+        {
+            sink(Event::Load(LoadState {
+                graphics: graphics.share(),
+                graphics_present: !graphics.cards.is_empty(),
+                ..now.since(&before)
+            }));
+        }
         before = now;
         steps += 1;
         if steps % CARDS_EVERY == 0 {
@@ -154,7 +173,7 @@ impl CardMeter {
 
     /// The share of the busiest engine, when both readings are available.
     pub fn share(&mut self) -> Option<f32> {
-        if !self.0.measure(1) {
+        if !self.0.measure_all() {
             // The card went away, or its driver began anew.
             self.0 = Graphics::new(graphics_cards());
         }
@@ -212,6 +231,7 @@ impl Counters {
             memory_used: self.memory_used,
             memory: self.memory,
             graphics: None,
+            graphics_present: false,
             received: rate(self.received, before.received),
             sent: rate(self.sent, before.sent),
         }
@@ -222,13 +242,11 @@ fn share(part: u64, whole: f64) -> f32 {
     (part as f64 / whole.max(1.0)).clamp(0.0, 1.0) as f32
 }
 
-/// A card may have fifteen engines, and Windows needs a third of a millisecond to tell about one. Most of them
-/// rest, so only the busy ones are asked every time.
+/// A copy, decode or compute engine that was idle last second may now
+/// be the busiest. Keep all adapter intervals aligned on the worker.
 struct Graphics {
     cards: Vec<(LUIDParts, u32)>,
     engines: Vec<Engine>,
-    /// Where the turn of the resting engines goes on.
-    next: usize,
 }
 
 struct Engine {
@@ -240,6 +258,14 @@ struct Engine {
 }
 
 impl Graphics {
+    fn measure_all(&mut self) -> bool {
+        let mut answered = false;
+        for engine in &mut self.engines {
+            answered |= engine.measure();
+        }
+        answered
+    }
+
     fn new(cards: Vec<(LUIDParts, u32)>) -> Graphics {
         let engine = |card, number| Engine {
             card,
@@ -253,22 +279,7 @@ impl Graphics {
         Graphics {
             engines: cards.iter().flat_map(of_card).collect(),
             cards,
-            next: 0,
         }
-    }
-
-    /// Asks the busy engines and some of the resting ones. Returns whether any of them answered.
-    fn measure(&mut self, resting: usize) -> bool {
-        // Ask every new engine on the first turn. The scheduling priority
-        // must never become a reading, including after a driver reset.
-        let shares: Vec<f32> = self
-            .engines
-            .iter()
-            .map(|engine| engine.share.unwrap_or(BUSY))
-            .collect();
-        let asked = turn(&shares, resting, &mut self.next);
-        let answers = asked.into_iter().map(|index| self.engines[index].measure());
-        answers.fold(false, |any, answered| any | answered)
     }
 
     /// The share of the busiest engine.
@@ -290,27 +301,15 @@ impl Engine {
     fn observe(&mut self, running: Option<u64>, now: Instant) {
         self.share = self.sample.and_then(|(last, at)| {
             let delta = running?.checked_sub(last)?;
-            let whole = (now - at).as_secs_f64() * 1e7;
+            let elapsed = now.checked_duration_since(at)?;
+            if elapsed > 3 * STEP {
+                return None;
+            }
+            let whole = elapsed.as_secs_f64() * 1e7;
             (whole > 0.0).then(|| share(delta, whole))
         });
         self.sample = running.map(|value| (value, now));
     }
-}
-
-/// The engines to ask now, all busy ones and a few of the others.
-fn turn(shares: &[f32], most_resting: usize, next: &mut usize) -> Vec<usize> {
-    let is_busy = |index: &usize| shares[*index] >= BUSY;
-    let mut chosen: Vec<usize> = (0..shares.len()).filter(is_busy).collect();
-    let resting = (0..shares.len()).map(|step| (*next + step) % shares.len());
-    let some: Vec<usize> = resting
-        .filter(|index| !is_busy(index))
-        .take(most_resting)
-        .collect();
-    if let Some(last) = some.last() {
-        *next = last + 1;
-    }
-    chosen.extend(some);
-    chosen
 }
 
 // D3DKMT_ADAPTERTYPE in d3dkmthk.h. A display source can be virtual, and
@@ -461,14 +460,20 @@ mod tests {
     }
 
     #[test]
-    fn busy_engines_are_asked_always_and_the_others_in_turn() {
-        let shares = [0.0, 0.5, 0.0, 0.0, 0.0, 0.0];
-        let mut next = 0;
-        assert_eq!(turn(&shares, 3, &mut next), [1, 0, 2, 3]);
-        assert_eq!(turn(&shares, 3, &mut next), [1, 4, 5, 0]);
-        assert_eq!(turn(&shares, 3, &mut next), [1, 2, 3, 4]);
-        assert_eq!(turn(&[1.0, 1.0], 3, &mut next), [0, 1]);
-        assert!(turn(&[], 3, &mut next).is_empty());
+    fn an_idle_engine_can_become_busiest_and_a_sleep_gap_is_not_usage() {
+        let at = Instant::now();
+        let mut engine = Engine {
+            card: (0, 0),
+            number: 0,
+            sample: Some((10, at)),
+            share: Some(0.0),
+        };
+        engine.observe(Some(9_000_010), at + STEP);
+        assert_eq!(engine.share, Some(0.9));
+        engine.observe(Some(9_000_010), at + 10 * STEP);
+        assert_eq!(engine.share, None);
+        engine.observe(Some(9_000_010), at + 11 * STEP);
+        assert_eq!(engine.share, Some(0.0));
     }
 
     #[test]

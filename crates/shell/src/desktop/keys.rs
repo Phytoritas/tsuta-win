@@ -2,11 +2,31 @@
 //! S, V, A, N, number keys, snap and Alt+Tab.
 use crate::windows::{Cloak, Facts, Start, Target, process_of, start_now, top_windows};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, Weak};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+// The desktop and the shortcut service have separate message loops. Both
+// post to the same Settings pane. Never run the pane while processing
+// WM_COPYDATA, and never retain a mailbox past the life of its owner.
+type OpenSettings = dyn Fn(&str) -> bool + Send + Sync;
+static SETTINGS: Mutex<Option<Weak<OpenSettings>>> = Mutex::new(None);
+
+pub fn on_settings(open: impl Fn(&str) -> bool + Send + Sync + 'static) -> Arc<OpenSettings> {
+    let handle: Arc<OpenSettings> = Arc::new(open);
+    *crate::pump::lock(&SETTINGS) = Some(Arc::downgrade(&handle));
+    handle
+}
+
+pub(crate) fn offer_settings(uri: &str) -> bool {
+    let callback = crate::pump::lock(&SETTINGS)
+        .as_ref()
+        .and_then(Weak::upgrade);
+    callback.is_some_and(|accept| accept(uri))
+}
 
 const CHORDS: &[(HOT_KEY_MODIFIERS, VIRTUAL_KEY)] = &[
     (MOD_WIN, VK_D),
@@ -55,13 +75,13 @@ impl Keys {
             VK_D if !self.hidden.is_empty() => self.restore(),
             VK_M if modifiers.contains(MOD_SHIFT) => self.restore(),
             VK_D | VK_M => self.minimize(),
-            VK_PAUSE => open("ms-settings:about"),
+            VK_PAUSE => settings("ms-settings:about"),
             VK_P => open("DisplaySwitch.exe"),
-            VK_K => open("ms-settings:connectabledevices"),
+            VK_K => settings("ms-settings:connectabledevices"),
             VK_L => {
                 let _ = unsafe { LockWorkStation() };
             }
-            VK_S | VK_SNAPSHOT => open("ms-screenclip:"),
+            VK_S | VK_SNAPSHOT => crate::keys::capture_shortcut(),
             _ => {}
         }
     }
@@ -99,6 +119,12 @@ impl Drop for Keys {
         for id in &self.registered {
             let _ = unsafe { UnregisterHotKey(Some(self.owner), *id) };
         }
+    }
+}
+
+fn settings(uri: &'static str) {
+    if !offer_settings(uri) {
+        open(uri);
     }
 }
 

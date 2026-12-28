@@ -170,7 +170,13 @@ fn background(menu: &Menu, items: &[Entry], dark: bool, files: bool) -> Vec<Row>
             either("디스플레이 설정", "Display settings"),
             Icon::Monitor,
             'D',
-            Command::System(crate::session::Action::Page("display")),
+            Command::Open(Screen::Settings, Part::Settings(crate::screens::settings::Page::Display)),
+        ),
+        Row::run(
+            either("개인 설정", "Personalize"),
+            Icon::Theme,
+            'N',
+            Command::Open(Screen::Settings, Part::Settings(crate::screens::settings::Page::Appearance)),
         ),
     ];
     open_folder(&mut rows, &menu.folder);

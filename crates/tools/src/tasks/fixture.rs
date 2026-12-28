@@ -46,6 +46,7 @@ fn fixture() -> Tasks {
         name: "PrintDemo".into(),
         display: "Sample print service".into(),
         pid: 400,
+        observed: 8,
         state: SERVICE_RUNNING,
         can_stop: true,
     });
@@ -57,6 +58,23 @@ fn fixture() -> Tasks {
         settings: false,
     });
     tasks
+}
+
+#[test]
+fn service_details_wait_for_a_fresh_row_and_reject_pid_reuse() {
+    let mut tasks = fixture();
+    tasks.page = Page::Details;
+    let service = tasks.services[0].clone();
+    let target = tasks.sample.rows[0].id;
+    for (created, selected) in [(target.started, Some(Key::Process(target))), (service.observed + 1, None)] {
+        tasks.table.reset(Page::Details);
+        tasks.sample.rows[0].id.started = created;
+        tasks.pending_service = Some(service.clone());
+        tasks.rebuild();
+        tasks.select_pending_service();
+        assert_eq!(tasks.table.selected, selected);
+        assert!(tasks.pending_service.is_none());
+    }
 }
 
 #[test]
@@ -81,6 +99,54 @@ fn groups_never_end_multiple_tasks_and_do_not_merge_sessions() {
 fn startup_hint_follows_the_launch_marker() {
     assert_eq!(initial(&[OsString::from("/7")]), Page::Processes);
     assert_eq!(initial(&["/7", "/Startup"].map(OsString::from)), Page::Startup);
+    assert_eq!(requested(page_request(&["/7".into()])), None);
+    assert_eq!(requested(usize::MAX), None);
+    for (switch, page) in ["/processes", "/performance", "/startupapps", "/users", "/details", "/services"].into_iter().zip(PAGES)
+    {
+        assert_eq!(requested(page_request(&["/7".into(), switch.into()])), Some(page));
+    }
+}
+
+#[test]
+fn combined_search_and_flat_mode_preserve_real_process_ids() {
+    let mut tasks = fixture();
+    tasks.search("LetTer session:1 ppid:112".into());
+    assert_eq!(tasks.table.rows.len(), 1);
+    assert!(matches!(tasks.table.rows[0].key, Key::Group(..)));
+    tasks.table.select(0);
+    tasks.table.flat = true;
+    tasks.rebuild();
+    assert_eq!(tasks.table.rows.len(), 2);
+    assert!(tasks.table.selected.is_none());
+    let id = tasks.sample.rows[2].id;
+    for text in ["#408", "Letter pid:408", "SESSION:1 #408"] {
+        tasks.search(text.into());
+        assert_eq!(tasks.table.rows.len(), 1);
+        assert_eq!(tasks.table.rows[0].key, Key::Process(id));
+    }
+    for text in ["#40", "pid:", "session:2 408", "ppid:408"] {
+        tasks.search(text.into());
+        assert!(tasks.table.rows.is_empty());
+    }
+}
+
+#[test]
+fn icons_are_requested_only_for_visible_distinct_process_identities() {
+    use super::icons::Source;
+    let mut tasks = fixture();
+    tasks.expand(Key::Group(1, "Letter.exe".into()));
+    assert_eq!(tasks.table.rows.len(), 9);
+    let needed = tasks.icons.missing(&tasks.table.rows);
+    assert_eq!(needed.len(), 8);
+    for process in &tasks.sample.rows {
+        assert!(needed.contains(&Source::Process(process.id)));
+    }
+    let first = &tasks.table.rows[..1];
+    assert_eq!(tasks.icons.missing(first), vec![first[0].icon.clone().unwrap()]);
+    tasks.page = Page::Startup;
+    tasks.table.reset(tasks.page);
+    tasks.rebuild();
+    assert_eq!(tasks.icons.missing(&tasks.table.rows), vec![Source::Startup(tasks.startup[0].program.clone())]);
 }
 
 #[test]
@@ -94,6 +160,11 @@ fn pages() {
         tasks.table.select(0);
         for (w, h) in [(1060, 678), (420, 270)] {
             crate::frame::preview(&mut tasks, &format!("tasks-{page:?}"), w, h);
+        }
+        if page == Page::Processes {
+            tasks.history.focus = Some(1);
+            crate::frame::preview(&mut tasks, "tasks-focus", 800, 480);
+            tasks.history.focus = None;
         }
     }
 }

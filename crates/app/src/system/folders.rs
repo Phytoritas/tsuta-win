@@ -56,11 +56,16 @@ impl Setting {
                 let command = format!("\"{program}\" \"%1\"");
                 [VERB, "Tsuta Trellis", "Single", &command].into_iter().cycle().take(8).map(text).collect()
             }
-            WinE => vec![text(&format!("\"{program}\" --new-tab")), text("")],
+            WinE => vec![text(&format!("\"{program}\" --new-window")), text("")],
             Login => vec![text(&format!("\"{program}\" --tray")), None],
             Paths => vec![text(program)],
         }
     }
+}
+
+/// Upgrade only the exact command installed by earlier versions, keeping the original backup.
+fn previous_shortcut(place: Place, program: &str, value: Option<&Value>) -> bool {
+    place == (SHORTCUT, "") && value == Some(&Value::text(&format!("\"{program}\" --new-tab")))
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -141,7 +146,7 @@ impl Windows {
                 let disabled = current.is_some_and(|v| v.0 == REG_BINARY.0 && v.1.first().is_some_and(|byte| byte & 1 != 0));
                 return Ok(!disabled);
             }
-            if current != expected {
+            if current != expected && !previous_shortcut(place, &self.program, current.as_ref()) {
                 return Ok(false);
             }
         }
@@ -205,7 +210,11 @@ impl Windows {
         let mut changed = false;
         for (index, &place) in places.iter().enumerate() {
             // The Task Manager flag follows its Run entry. Never clear a different program's flag.
-            let ours = if place == APPROVED { current[0] == was[0] } else { current[index] == was[index] };
+            let ours = if place == APPROVED {
+                current[0] == was[0]
+            } else {
+                current[index] == was[index] || previous_shortcut(place, &saved.program, current[index].as_ref())
+            };
             if !ours && !installing {
                 if !take {
                     continue;

@@ -913,7 +913,7 @@ impl App {
         } else if self.large.is_some() && self.editing.is_none() && self.large_key(key, mods, repeat) {
             true
         } else {
-            self.shortcut(key, mods) || self.editing.is_none() && self.list_key(key, mods, repeat)
+            self.shortcut(key, mods, repeat) || self.editing.is_none() && self.list_key(key, mods, repeat)
         };
         self.dirty |= used;
         self.no_tip |= used;
@@ -1147,13 +1147,14 @@ impl App {
         true
     }
 
-    fn shortcut(&mut self, key: VIRTUAL_KEY, mods: Mods) -> bool {
+    fn shortcut(&mut self, key: VIRTUAL_KEY, mods: Mods, repeat: bool) -> bool {
         let command = match (key, mods.ctrl, mods.shift, mods.alt) {
             (VK_F6, false, false, false) => return self.places_menu(),
             (VK_F, true, false, false) | (VK_F3, false, false, false) => Command::Find,
             (VK_F, true, true, false) => Command::FindInside,
             (VK_L, true, false, false) | (VK_D, false, false, true) | (VK_F4, false, false, false) => Command::EditPath,
             (VK_T, true, false, false) => Command::NewTab,
+            (VK_N, true, false, false) => Command::NewWindow,
             (VK_W, true, false, false) => Command::CloseTab,
             (VK_TAB, true, _, false) => Command::NextTab,
             (VK_LEFT, false, false, true) | (VK_BROWSER_BACK, ..) => Command::Back,
@@ -1173,7 +1174,9 @@ impl App {
             (VK_Q, true, false, false) => Command::Quit,
             _ => return false,
         };
-        self.run(command);
+        if !repeat || !matches!(command, Command::NewWindow | Command::NewTab) {
+            self.run(command);
+        }
         true
     }
 

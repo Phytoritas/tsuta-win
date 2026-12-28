@@ -30,6 +30,8 @@ pub enum Action {
     NativePage(&'static str),
     /// A fixed Control Panel item, not text from the search field.
     Applet(&'static str),
+    /// An explicitly labelled escape from a Tsuta panel, not a search result.
+    NativeApplet(&'static str),
     Tool(&'static str),
     ReadPower,
     Power(Power),
@@ -184,8 +186,23 @@ pub fn desktop_menu(desktops: &Desktops) -> Menu {
     Menu { items }
 }
 
+/// An app hit can be a genuine system path rather than an AppsFolder id.
+/// Use the same fixed action as the command palette, never just a matching basename.
+pub(crate) fn known_tool(path: &std::path::Path) -> Option<Action> {
+    let leaf = path.file_name()?;
+    ["Taskmgr.exe", "control.exe", "UserAccountControlSettings.exe"].into_iter().find_map(|name| {
+        (leaf.eq_ignore_ascii_case(name) && tool_location(name)?.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
+            .then_some(Action::Tool(name))
+    })
+}
+
 /// Resolve the fixed tool names without looking in the working directory.
 pub(crate) fn tool_path(name: &str) -> Option<PathBuf> {
+    tool_location(name).filter(|path| path.is_file())
+}
+
+/// Search needs a comparison key, not a disk or network probe for every keystroke.
+pub(crate) fn tool_location(name: &str) -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     use windows::Win32::System::SystemInformation::{GetSystemDirectoryW, GetWindowsDirectoryW};
     let mut buf = [0; 512];
@@ -201,6 +218,5 @@ pub(crate) fn tool_path(name: &str) -> Option<PathBuf> {
             PathBuf::from(std::ffi::OsString::from_wide(&buf[..length]))
         }
     };
-    let path = folder.join(name);
-    path.is_file().then_some(path)
+    Some(folder.join(name))
 }

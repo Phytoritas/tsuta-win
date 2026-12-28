@@ -21,8 +21,10 @@ pub(super) enum Update {
 }
 
 impl Engines {
-    pub(super) fn watch_rings(&mut self) {
-        if self.watched || self.program_watch.running.is_some() {
+    /// The bar, hover readings and the running-programs charts consume
+    /// one timestamped sample, never a mix of three polling intervals.
+    pub(super) fn watch_rings(&mut self, state: &State) {
+        if self.screen_on && (state.settings.gauges || self.watched || self.program_watch.running.is_some()) {
             if self.watch.is_none() {
                 self.watch = self.shell.load().watch().ok();
             }
@@ -74,7 +76,7 @@ impl Engines {
             }
             reply.change(What::Programs);
         }
-        self.watch_rings();
+        self.watch_rings(state);
     }
 
     pub(super) fn program_wish(&mut self, wish: Wish, state: &mut State, reply: &mut Reply) {
@@ -109,7 +111,7 @@ impl Engines {
                     post.put(News::NotOpened);
                 }
             }),
-            Wish::Settings => self.open_address(w!("ms-settings:startupapps")),
+            Wish::Settings => reply.commands.push(Command::System(crate::session::Action::Page("startupapps"))),
             Wish::Close(key, ids, force) => {
                 let group = state.programs.running.iter().flatten().find(|g| g.program.key == key);
                 if group.is_none_or(|g| g.protected() || !g.members.iter().map(|m| m.id).eq(ids.iter().copied())) {
@@ -127,7 +129,7 @@ impl Engines {
                     return;
                 };
                 if entry.settings {
-                    self.open_address(w!("ms-settings:startupapps"));
+                    reply.commands.push(Command::System(crate::session::Action::Page("startupapps")));
                 } else if state.programs.busy.is_none() {
                     state.programs.busy = Some(key.clone());
                     reply.change(What::Programs);

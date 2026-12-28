@@ -118,6 +118,8 @@ pub struct Settings {
     pub descending: bool,
     pub group: Group,
     pub beginning: Beginning,
+    /// Open requests from other programs in tabs of the active window.
+    pub external_tabs: bool,
     /// Closing the window only hides it. The icon beside the clock brings it back.
     pub tray: bool,
     /// Win+Alt+E shows and hides the window.
@@ -148,6 +150,7 @@ impl Default for Settings {
             descending: false,
             group: Group::None,
             beginning: Beginning::First,
+            external_tabs: false,
             tray: true,
             hotkey: true,
             favorites: Vec::new(),
@@ -361,6 +364,7 @@ mod tests {
         assert_eq!(settings.sidebar_width, 420.0);
         assert!(settings.preview);
         assert!(settings.tray);
+        assert!(!settings.external_tabs);
         assert!(!settings.resume_tabs);
         assert_eq!((settings.beginning, settings.group), (Beginning::First, Group::None));
         assert_eq!((settings.tabs[0].upper.folder.as_str(), settings.tabs[0].split), ("C:\\work", false));

@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.3.11
+
+### Added
+
+- In the Tsuta shell, use Win+Shift+S or Print Screen to copy a rectangle, window or monitor to the clipboard. Press Esc to cancel.
+- Trellis opens external folders and Win+E in separate windows by default. The main window keeps its saved tabs. Turn on **Open external requests in tabs** to use a single window instead.
+- Task Manager shows app icons, groups related processes and supports searches by process ID and session. Select a performance graph for a larger view.
+
+### Improved
+
+- Desktop settings, Start search and Run open matching Tsuta pages, including Display and Control Panel. Advanced actions identify when they need a Windows editor.
+- Sign-in starts the bar while desktop icons and the tray are loading. A second launch can no longer start another desktop at the same time.
+- The bar samples CPU, physical memory and GPU together once per second while visible. Task Manager uses the same interval. A missing GPU reading is distinct from zero.
+- Search recognises more registered apps and system tools, including User Account Control settings. Background indexing limits parallel scans and combines repeated change notifications.
+
+### Fixed
+
+- On supported drives, undo checks the file change journal so a quick edit with the same size and timestamps is not mistaken for the original copy.
+- Ctrl+Shift+Esc restores an existing Tsuta Task Manager window and requests focus. Launching another app no longer holds up window switching.
+
 ## 0.3.10
 
 ### Fixed

@@ -246,14 +246,11 @@ fn read_level(
 ) -> io::Result<()> {
     let next = AtomicUsize::new(0);
     let failed = AtomicBool::new(false);
-    let threads = std::thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(entries.len().div_ceil(128));
+    let threads = crate::scan::readers().min(entries.len().div_ceil(128));
     let error = Mutex::new(None);
     let work = || {
-        crate::scan::below_normal();
         let mut buffer = Buffer::new();
-        while !failed.load(Ordering::Relaxed) && desk.can_scan() {
+        while !failed.load(Ordering::Relaxed) && desk.signals.yield_to_input() {
             let begin = next.fetch_add(32, Ordering::Relaxed);
             if begin >= entries.len() {
                 break;
@@ -283,7 +280,10 @@ fn read_level(
         for _ in 1..threads {
             let _ = std::thread::Builder::new()
                 .stack_size(1 << 18)
-                .spawn_scoped(scope, work);
+                .spawn_scoped(scope, || {
+                    crate::scan::background();
+                    work();
+                });
         }
         work();
     });

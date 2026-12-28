@@ -75,11 +75,32 @@ pub fn launch(uri: &str) -> io::Result<()> {
     super::windows::open(uri.as_ref(), "".as_ref(), None, false, false)
 }
 
+/// The companion bar can own settings navigation even while Windows
+/// owns the desktop. Only contact its listener for a bare, unparameterized
+/// page. Leave app-specific protocol arguments with the original handler.
+fn companion(uri: &str) -> Option<windows::Win32::Foundation::HWND> {
+    use windows::Win32::Foundation::HWND;
+    let id = uri.get(SETTINGS.len()..)?;
+    if !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return None;
+    }
+    let mut after = None;
+    while let Ok(window) = unsafe { FindWindowExW(None, after, w!("Tsuta Shell Listener"), None) } {
+        if unsafe { GetPropW(window, w!("Tsuta.Win.SettingsReceiver")) }.0 as usize == 1 {
+            return Some(window);
+        }
+        if after == Some(window) || window == HWND::default() {
+            break;
+        }
+        after = Some(window);
+    }
+    None
+}
+
 pub(super) fn ask(uri: &str) -> io::Result<bool> {
     let desktop = unsafe { GetShellWindow() };
-    if desktop.is_invalid() || unsafe { GetPropW(desktop, w!("Tsuta.Win.Shell")) }.0 as usize != 1 {
-        return Ok(false);
-    }
+    let ours = !desktop.is_invalid() && unsafe { GetPropW(desktop, w!("Tsuta.Win.Shell")) }.0 as usize == 1;
+    let Some(receiver) = (if ours { Some(desktop) } else { companion(uri) }) else { return Ok(false) };
     let data = COPYDATASTRUCT {
         dwData: TAG,
         cbData: uri.len().try_into().map_err(|_| io::ErrorKind::InvalidInput)?,
@@ -88,7 +109,7 @@ pub(super) fn ask(uri: &str) -> io::Result<bool> {
     let mut response = 0;
     let delivered = unsafe {
         SendMessageTimeoutW(
-            desktop,
+            receiver,
             WM_COPYDATA,
             WPARAM(0),
             LPARAM(&raw const data as isize),
@@ -97,6 +118,11 @@ pub(super) fn ask(uri: &str) -> io::Result<bool> {
             Some(&mut response),
         )
     };
+    if delivered.0 != 0 && response == 0 && !ours {
+        // A definite refusal by the bar permits native dispatch. A timeout
+        // is ambiguous and must not launch a second copy.
+        return Ok(false);
+    }
     if delivered.0 == 0 || response != 1 {
         return Err(io::Error::other("The desktop did not accept the Settings request"));
     }

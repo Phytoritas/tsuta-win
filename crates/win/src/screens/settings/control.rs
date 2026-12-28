@@ -1,7 +1,6 @@
 //! The control panel keeps the same commands as search. Only the
 //! presentation changes, including the path back to Windows itself.
 use super::*;
-use crate::session::Action;
 
 pub(super) fn append(rows: &mut Vec<Row>) {
     use Page::*;
@@ -33,28 +32,25 @@ pub(super) fn append(rows: &mut Vec<Row>) {
         if row.face == Face::Caption {
             continue;
         }
-        let target = match &row.act {
-            Act::Send(cmd) => match **cmd {
-                Command::System(Action::Applet(item)) => match item {
-                    "sysdm.cpl" | "Microsoft.WindowsFirewall" | "Microsoft.AdministrativeTools" => Some(0),
-                    "Microsoft.DevicesAndPrinters" | "joy.cpl" => Some(1),
-                    "Microsoft.ColorManagement" | "Microsoft.Fonts" | "Microsoft.AutoPlay" => Some(2),
-                    "ncpa.cpl"
-                    | "Microsoft.NetworkAndSharingCenter"
-                    | "Microsoft.InternetOptions"
-                    | "Microsoft.RemoteAppAndDesktopConnections"
-                    | "Microsoft.PhoneAndModem" => Some(3),
-                    "Microsoft.ProgramsAndFeatures" | "Microsoft.IndexingOptions" => Some(4),
-                    "Microsoft.FolderOptions"
-                    | "Microsoft.FileHistory"
-                    | "Microsoft.StorageSpaces"
-                    | "Microsoft.Recovery"
-                    | "Microsoft.SyncCenter"
-                    | "Microsoft.WorkFolders" => Some(5),
-                    "Microsoft.UserAccounts" | "Microsoft.CredentialManager" | "Microsoft.BitLockerDriveEncryption" => Some(6),
-                    "Microsoft.DateAndTime" | "Microsoft.RegionAndLanguage" | "Microsoft.EaseOfAccessCenter" => Some(7),
-                    _ => None,
-                },
+        let target = match row.act {
+            Act::Go(Panel(item)) => match item {
+                "sysdm.cpl" | "Microsoft.WindowsFirewall" | "Microsoft.AdministrativeTools" => Some(0),
+                "Microsoft.DevicesAndPrinters" | "joy.cpl" => Some(1),
+                "Microsoft.ColorManagement" | "Microsoft.Fonts" | "Microsoft.AutoPlay" => Some(2),
+                "ncpa.cpl"
+                | "Microsoft.NetworkAndSharingCenter"
+                | "Microsoft.InternetOptions"
+                | "Microsoft.RemoteAppAndDesktopConnections"
+                | "Microsoft.PhoneAndModem" => Some(3),
+                "Microsoft.ProgramsAndFeatures" | "Microsoft.IndexingOptions" => Some(4),
+                "Microsoft.FolderOptions"
+                | "Microsoft.FileHistory"
+                | "Microsoft.StorageSpaces"
+                | "Microsoft.Recovery"
+                | "Microsoft.SyncCenter"
+                | "Microsoft.WorkFolders" => Some(5),
+                "Microsoft.UserAccounts" | "Microsoft.CredentialManager" | "Microsoft.BitLockerDriveEncryption" => Some(6),
+                "Microsoft.DateAndTime" | "Microsoft.RegionAndLanguage" | "Microsoft.EaseOfAccessCenter" => Some(7),
                 _ => None,
             },
             _ => None,

@@ -76,9 +76,13 @@ fn exact_modifiers_and_each_release_order_even_after_the_switch_changes() {
                     _ => None,
                 };
                 for take in [ON, OFF] {
-                    let expected = chosen
-                        .filter(|_| take.panels)
-                        .map_or(Act::Pass, Act::Shortcut);
+                    let expected = if key == VK_S && flags == 1 {
+                        Act::Capture
+                    } else {
+                        chosen
+                            .filter(|_| take.panels)
+                            .map_or(Act::Pass, Act::Shortcut)
+                    };
                     for win_first in [true, false] {
                         let mut modifiers = vec![];
                         for (i, vk) in [VK_SHIFT, VK_MENU, VK_CONTROL].into_iter().enumerate() {
@@ -112,7 +116,11 @@ fn exact_modifiers_and_each_release_order_even_after_the_switch_changes() {
                             assert_eq!(Shortcut::from_code(chord.code(), 1), Some(chord));
                         }
                         if took {
-                            assert!(press.still_held(key, 1, |k| held.contains(&k)));
+                            // Only an undelivered bar shortcut may be replayed.
+                            assert_eq!(
+                                press.still_held(key, 1, |k| held.contains(&k)),
+                                matches!(expected, Act::Shortcut(_))
+                            );
                             assert!(!press.still_held(key, 0, |k| held.contains(&k)));
                             assert_eq!(press.key(OFF, key, true, 2, |_| false), Act::Eat);
                             let mut failed_post = press;
@@ -128,6 +136,115 @@ fn exact_modifiers_and_each_release_order_even_after_the_switch_changes() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn only_a_fresh_ctrl_shift_escape_posts_tasks_and_takes_its_release() {
+    let keys = [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN, VK_ESCAPE];
+    for flags in 0..1 << keys.len() {
+        let held = |key| {
+            keys.iter()
+                .enumerate()
+                .any(|(i, &k)| flags & (1 << i) != 0 && k == key)
+        };
+        for enabled in [false, true] {
+            let mut press = Press::default();
+            let expected = enabled && flags == 3;
+            let mut posted = false;
+            let took = press.task_escape(enabled, true, u32::MAX, held, || {
+                posted = true;
+                true
+            });
+            assert_eq!((took, posted), (expected, expected));
+            if took {
+                assert!(press.task_escape(true, true, 1, held, || panic!("repeat")));
+            }
+            assert_eq!(
+                press.task_escape(false, false, 2, |_| false, || panic!("release")),
+                expected
+            );
+            assert!(!press.task_escape(true, true, 3, |_| false, || panic!("plain Escape")));
+        }
+    }
+}
+
+#[test]
+fn failed_task_posts_and_lost_releases_do_not_block_escape() {
+    let mut press = Press::default();
+    let held = |k| matches!(k, VK_CONTROL | VK_SHIFT);
+    assert!(!press.task_escape(true, true, 0, held, || false));
+    assert!(!press.task_escape(true, false, 1, held, || panic!("release")));
+    assert!(press.task_escape(true, true, 2, held, || true));
+    assert!(!press.task_escape(true, true, 2000, |_| false, || panic!("plain Escape")));
+}
+
+#[test]
+fn only_bare_print_screen_belongs_to_capture() {
+    let modifiers = [VK_LWIN, VK_RWIN, VK_CONTROL, VK_SHIFT, VK_MENU];
+    for bits in 0..1 << modifiers.len() {
+        let held = |key| {
+            modifiers
+                .iter()
+                .enumerate()
+                .any(|(i, &modifier)| bits & (1 << i) != 0 && key == modifier)
+        };
+        for take in [ON, OFF, Take { snap: true, ..ON }, Take::default()] {
+            let mut press = Press::default();
+            let takes = take.start && bits == 0;
+            let expected = if takes { Act::Capture } else { Act::Pass };
+            assert_eq!(press.key(take, VK_SNAPSHOT, true, 1, held), expected);
+            let release = if takes { Act::Eat } else { Act::Pass };
+            assert_eq!(
+                press.key(take, VK_SNAPSHOT, true, 2, |k| held(k) || k == VK_SNAPSHOT),
+                release
+            );
+            assert_eq!(
+                press.key(Take::default(), VK_SNAPSHOT, false, 3, |_| false),
+                release
+            );
+            assert_eq!(press.key(take, VK_SNAPSHOT, true, 4, held), expected);
+            press.pass(VK_SNAPSHOT);
+            assert_eq!(press.key(take, VK_SNAPSHOT, false, 5, held), Act::Pass);
+        }
+    }
+}
+
+#[test]
+fn win_print_screen_cannot_take_snap_or_arm_start() {
+    let take = Take { snap: true, ..ON };
+    for win in [VK_LWIN, VK_RWIN] {
+        let mut press = Press::default();
+        assert_eq!(press.key(take, win, true, 0, |_| false), Act::Mask);
+        assert_eq!(
+            press.key(take, VK_SNAPSHOT, true, 1, |k| k == win),
+            Act::Pass
+        );
+        assert_eq!(
+            press.key(take, win, false, 2, |k| k == win || k == VK_SNAPSHOT),
+            Act::Pass
+        );
+        assert_eq!(press.key(take, VK_SNAPSHOT, false, 3, |_| false), Act::Pass);
+    }
+}
+
+#[test]
+fn capture_requires_a_fresh_press_in_a_replacement_shell() {
+    let mut press = Press::default();
+    let chord = |k| k == VK_LWIN || k == VK_SHIFT;
+    assert_eq!(press.key(ON, VK_S, true, 0, chord), Act::Pass);
+    for take in [Take::default(), OFF] {
+        press.key(take, VK_LWIN, true, 1, |_| false);
+        for extra in [VK_RWIN, VK_S] {
+            assert_eq!(
+                press.key(take, VK_S, true, 2, |k| chord(k) || k == extra),
+                Act::Pass
+            );
+        }
+        let expected = if take.start { Act::Capture } else { Act::Pass };
+        assert_eq!(press.key(take, VK_S, true, 3, chord), expected);
+        assert_eq!(press.key(take, VK_LWIN, false, 4, chord), Act::Pass);
+        assert_eq!(press.key(take, VK_S, true, 1600, |_| false), Act::Pass);
     }
 }
 

@@ -94,6 +94,40 @@ fn the_menu_key_selects_view_and_escape_goes_up_one_level() {
 }
 
 #[test]
+fn desktop_settings_stay_in_one_tsuta_pane_even_after_shell_verbs_arrive() {
+    use crate::screens::settings::Page;
+    let _turn = words::speak(Language::English);
+    let (state, menu) = menu("");
+    let verbs = ["display", "displaysettings", "personalize", "personalization"].map(|verb| Entry {
+        verb: verb.into(),
+        enabled: true,
+        ..Entry::default()
+    });
+    for extra in [&[][..], &verbs[..]] {
+        let entries = rows(&menu, extra, state.dark, false);
+        for (name, page) in [("Display settings", Page::Display), ("Personalize", Page::Appearance)] {
+            let mut matches = entries.iter().filter(|r| r.text == name);
+            let Choice::Run(command) = &matches.next().unwrap().choice else { panic!("not an internal command") };
+            assert!(matches!(**command, Command::Open(Screen::Settings, Part::Settings(p)) if p == page));
+            assert!(matches.next().is_none());
+            let mut walk = Walk::new("");
+            let at = walk.at(name);
+            walk.pointer(Pointer::Down(at, Button::Left, 1));
+            walk.pointer(Pointer::Up(at, Button::Left));
+            assert!(
+                matches!(walk.panel.orders.commands.as_slice(), [Command::Open(Screen::Settings, Part::Settings(p))] if *p == page)
+            );
+            assert!(walk.panel.orders.close);
+        }
+        assert!(
+            !entries.iter().any(
+                |e| matches!(&e.choice, Choice::More(menu) if menu.iter().any(|row| matches!(row.choice, Choice::Other(_))))
+            )
+        );
+    }
+}
+
+#[test]
 fn pointing_opens_a_list_only_after_the_short_wait() {
     let _turn = words::speak(Language::English);
     let mut walk = Walk::new("");

@@ -113,19 +113,32 @@ public static class ShellProbe {
     public static int Shell() {return Owner(GetShellWindow());}
     public static int Tray() {return Owner(Child(IntPtr.Zero,"Shell_TrayWnd"));}
     public static uint Value(string name) {return unchecked((uint)GetProp(GetShellWindow(),"Tsuta.Win."+name).ToInt64());}
-    public static IntPtr SettingsHub(int pid) {
+    public static IntPtr SinglePanel(int pid, string cls, string marker) {
         var hwnd=IntPtr.Zero;
-        while ((hwnd=FindWindowEx(IntPtr.Zero,hwnd,"TsutaWin",null))!=IntPtr.Zero) {
-            if (Owner(hwnd)==pid && IsWindowVisible(hwnd) && GetProp(hwnd,"Tsuta.Win.SettingsHub").ToInt64()==1)
-                return hwnd;
+        var found=IntPtr.Zero;
+        while ((hwnd=FindWindowEx(IntPtr.Zero,hwnd,cls,null))!=IntPtr.Zero) {
+            if (!IsWindowVisible(hwnd) || (marker!=null && GetProp(hwnd,marker).ToInt64()!=1)) continue;
+            if (Owner(hwnd)!=pid || found!=IntPtr.Zero)
+                throw new InvalidOperationException("Unexpected owner or duplicate "+cls+" panel.");
+            found=hwnd;
         }
-        return IntPtr.Zero;
+        return found;
     }
-    public static bool DismissSettingsHub(int pid) {
-        var hub=SettingsHub(pid);
-        if (hub==IntPtr.Zero || hub!=GetForegroundWindow()) return false;
-        keybd_event(0x1b,0,0,UIntPtr.Zero);
-        keybd_event(0x1b,0,2,UIntPtr.Zero);
+    public static IntPtr SettingsHub(int pid) => SinglePanel(pid,"TsutaWin","Tsuta.Win.SettingsHub");
+    public static bool Display(IntPtr hub) => GetProp(hub,"Tsuta.Win.SettingsDisplay").ToInt64()==1;
+    public static IntPtr Capture(int pid) => SinglePanel(pid,"Tsuta.Win.Capture",null);
+    public static bool SettingsReceiver(int pid) {
+        var hwnd=IntPtr.Zero;
+        while ((hwnd=FindWindowEx(IntPtr.Zero,hwnd,"Tsuta Shell Listener",null))!=IntPtr.Zero) {
+            if (Owner(hwnd)==pid && GetProp(hwnd,"Tsuta.Win.SettingsReceiver").ToInt64()==1) return true;
+        }
+        return false;
+    }
+    public static bool Escape(IntPtr window, int pid) => PanelKey(window,pid,0x1b);
+    public static bool PanelKey(IntPtr window, int pid, byte key) {
+        if (window==IntPtr.Zero || Owner(window)!=pid || window!=GetForegroundWindow()) return false;
+        keybd_event(key,0,0,UIntPtr.Zero);
+        keybd_event(key,0,2,UIntPtr.Zero);
         return true;
     }
     public static bool VisibleFrame(IntPtr hwnd, int owner) {
@@ -155,10 +168,10 @@ public static class ShellProbe {
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeoutW(IntPtr hwnd, uint message,
         IntPtr from, ref Copy data, int flags, int timeout, out IntPtr result);
     // Send the same tagged URI as the tools, from a different process.
-    public static bool MouseSettings(int shell) {
+    public static bool SettingsLink(int shell, string uri) {
         var hwnd=GetShellWindow();
         if (shell==0 || Owner(hwnd)!=shell) return false;
-        var bytes=System.Text.Encoding.UTF8.GetBytes("ms-settings:mousetouchpad");
+        var bytes=System.Text.Encoding.UTF8.GetBytes(uri);
         var copy=new Copy {tag=(IntPtr)BitConverter.ToUInt32(System.Text.Encoding.ASCII.GetBytes("TsWS"),0),
             size=bytes.Length, bytes=Marshal.AllocHGlobal(bytes.Length)};
         try {
@@ -234,15 +247,23 @@ public static class ShellProbe {
         Chord(0x12,0x09,explorer ? 650 : 120);
         return true;
     });
-    public static void DesktopKey(byte key) {
+    public static void DesktopKey(byte key) => WindowsKey(0xa2,key);
+    static void WindowsKey(byte modifier, byte key) {
         uint ext = key==0x25 || key==0x27 ? 1u : 0u;
         keybd_event(0x5b,0,1,UIntPtr.Zero);
-        keybd_event(0xa2,0,0,UIntPtr.Zero);
+        keybd_event(modifier,0,0,UIntPtr.Zero);
         keybd_event(key,0,ext,UIntPtr.Zero);
         keybd_event(key,0,ext|2,UIntPtr.Zero);
-        keybd_event(0xa2,0,2,UIntPtr.Zero);
+        keybd_event(modifier,0,2,UIntPtr.Zero);
         keybd_event(0x5b,0,3,UIntPtr.Zero);
     }
+    public static void SnipKey(bool printScreen) {
+        if (!printScreen) { WindowsKey(0xa0,0x53); return; }
+        keybd_event(0x2c,0x37,1,UIntPtr.Zero);
+        keybd_event(0x2c,0x37,3,UIntPtr.Zero);
+    }
+    [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
+    [DllImport("user32.dll")] public static extern bool IsClipboardFormatAvailable(uint format);
     public static bool Icons() {
         var view = Child(GetShellWindow(), "SHELLDLL_DefView");
         var list = Child(view,"SysListView32");
@@ -347,14 +368,15 @@ function Assert-ShellOwner {
     if ($probe.lost) { throw $probe.lost }
     $shell = [ShellProbe]::Shell()
     $tray = [ShellProbe]::Tray()
-    if ($probe.process.Id -eq $shell -and $shell -eq $tray -and !$probe.process.HasExited) { return }
-    $probe.lost = "Lost PID $($probe.process.Id) during $($probe.stage), now shell=$shell tray=$tray."
+    $expected = if ($probe.explorer) { $probe.explorer } else { $probe.process.Id }
+    if ($expected -eq $shell -and $shell -eq $tray -and !$probe.process.HasExited) { return }
+    $probe.lost = "Lost PID $($probe.process.Id) or desktop $expected during $($probe.stage), now shell=$shell tray=$tray."
     $probe.data.lost = $probe.lost
     $probe.data.lostAt = [DateTime]::UtcNow.ToString('o')
     Write-Warning $probe.lost
     throw $probe.lost
 }
-function Wait-Probe([scriptblock]$Ready, [int]$Seconds=20) {
+function Wait-Probe([scriptblock]$Ready, [int]$Seconds=20, [int]$IntervalMs=100) {
     $until = [DateTime]::UtcNow.AddSeconds($Seconds)
     do {
         [System.Windows.Forms.Application]::DoEvents()
@@ -362,7 +384,7 @@ function Wait-Probe([scriptblock]$Ready, [int]$Seconds=20) {
         $done = & $Ready
         Assert-ShellOwner
         if ($done) { return $true }
-        Start-Sleep -Milliseconds 100
+        Start-Sleep -Milliseconds $IntervalMs
     } until ([DateTime]::UtcNow -gt $until)
     return $false
 }
@@ -397,7 +419,7 @@ function Show-Probe([string]$Stage, [switch]$List) {
         foreach ($name in 'Ready','SettingsKey') {
             $values[$name] = '0x{0:X8}' -f [ShellProbe]::Value($name)
         }
-        foreach ($name in 'AltReady','TrackerFront',
+        foreach ($name in 'BarPainted','AltReady','TrackerFront',
                           'AltSession','AltOrigin','AltChoice','BringWindow','BringResult') {
             $values[$name] = [ShellProbe]::Value($name)
         }
@@ -793,22 +815,57 @@ function Test-Session($Data) {
         }
     }
     Invoke-Check "$phase input" { Test-Input $Data }
+    if ($phase -eq 'live') { Invoke-Check "$phase capture" { Test-Capture $Data } }
 }
 function Show-Shell([string]$Stage) {
     Write-Host "[$Stage] shell=$([ShellProbe]::Shell()) tray=$([ShellProbe]::Tray()) icons=$([ShellProbe]::Icons()) snap=$([ShellProbe]::WindowsSnap())"
 }
-function Enter-Shell([string]$Stage, $Record) {
+function New-ProbeStart([string]$Command, [string]$Uri) {
     $start = [Diagnostics.ProcessStartInfo]::new($exe)
     $start.UseShellExecute = $false
     $start.Environment['TSUTA_SHELL_PROBE'] = '1'
     $start.Environment['HOSTED_OUT'] = $outDirectory
-    $start.ArgumentList.Add('--shell-live')
+    $start.ArgumentList.Add($Command)
+    if ($Uri) { $start.ArgumentList.Add($Uri) }
+    return $start
+}
+function Enter-Shell([string]$Stage, $Record) {
+    # First observations since launching --shell-live, including Explorer handoff.
+    # They are not Windows boot times. Tray and icons can appear in either order.
+    $start = New-ProbeStart '--shell-live'
+    $timing = [ordered]@{ desktopMs=$null; trayMs=$null; iconsMs=$null; readyMs=$null; barPaintedMs=$null }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
     $child = [Diagnostics.Process]::Start($start)
     try {
-        $ready = Wait-Probe { $child.HasExited -or ((Test-Owner 'tsuta-win') -and [ShellProbe]::Icons()) } 45
+        $ready = Wait-Probe {
+            if ($child.HasExited) { return $true }
+            $desktop = [ShellProbe]::Shell() -eq $child.Id
+            $tray = [ShellProbe]::Tray() -eq $child.Id
+            $icons = $desktop -and [ShellProbe]::Icons()
+            $marked = $desktop -and [ShellProbe]::Value('Ready') -eq 1
+            $painted = $desktop -and [ShellProbe]::Value('BarPainted') -eq 1
+            $ms = $clock.ElapsedMilliseconds
+            if ($desktop -and $null -eq $timing.desktopMs) { $timing.desktopMs = $ms }
+            if ($tray -and $null -eq $timing.trayMs) { $timing.trayMs = $ms }
+            if ($icons -and $null -eq $timing.iconsMs) { $timing.iconsMs = $ms }
+            if ($marked -and $null -eq $timing.readyMs) { $timing.readyMs = $ms }
+            if ($painted -and $null -eq $timing.barPaintedMs) { $timing.barPaintedMs = $ms }
+            $desktop -and $tray -and $icons -and $marked
+        } 45 10
+        # Paint can follow Ready. A covered display need not paint at all.
+        if ($ready -and $null -eq $timing.barPaintedMs) {
+            [void](Wait-Probe {
+                if ($child.HasExited -or [ShellProbe]::Shell() -ne $child.Id) { return $true }
+                if ([ShellProbe]::Value('BarPainted') -ne 1) { return $false }
+                $timing.barPaintedMs = $clock.ElapsedMilliseconds
+                return $true
+            } 1 10)
+        }
+        if ($null -ne $Record) { $Record.launch = $timing }
+        Write-Host (@{ phase='shellLiveLaunch'; stage=$Stage; pid=$child.Id; launch=$timing } | ConvertTo-Json -Compress)
         Show-Shell $Stage
         if ($child.HasExited) { throw ('PID {0} exited 0x{1:X8} during startup.' -f $child.Id,$child.ExitCode) }
-        if (!$ready) { throw "No complete replacement desktop and tray. Started PID=$($child.Id)." }
+        if (!$ready -or !(Test-Owner 'tsuta-win')) { throw "No complete replacement desktop and tray. Started PID=$($child.Id)." }
         if ($child.Id -ne [ShellProbe]::Shell()) { throw "The initial process $($child.Id) did not keep the desktop." }
         return $child
     } catch {
@@ -845,19 +902,18 @@ function Test-OwnedSession($Data) {
         Write-Host ($Data | ConvertTo-Json -Depth 7 -Compress)
     }
 }
-function Get-VisitPrompt([switch]$Mouse) {
+function Get-VisitPrompt([switch]$Mouse, [switch]$Unmapped) {
     Assert-ShellOwner
-    $expected = 0
-    if ($Mouse) {
-        if (![ShellProbe]::MouseSettings($script:activeProbe.process.Id)) { throw 'Mouse settings request rejected.' }
+    if ([ShellProbe]::SettingsDialog(101,0) -ne [IntPtr]::Zero) { throw 'A Settings choice was already open.' }
+    if ($Unmapped) {
+        # Do not silently discard an unsupported query or launch it during this check.
+        $expected = 0
+        if (![ShellProbe]::SettingsLink($script:activeProbe.process.Id,'ms-settings:display?not-allowlisted')) {
+            throw 'Unmapped Settings link rejected.'
+        }
     } else {
-        $start = [Diagnostics.ProcessStartInfo]::new($exe)
-        $start.UseShellExecute = $false
-        $start.Environment['TSUTA_SHELL_PROBE'] = '1'
-        $start.Environment['HOSTED_OUT'] = $outDirectory
-        $start.ArgumentList.Add('--windows-settings')
-        $start.ArgumentList.Add('ms-settings:sound')
-        $attempt = [Diagnostics.Process]::Start($start)
+        $uri = if ($Mouse) { 'ms-settings:mousetouchpad' } else { 'ms-settings:sound' }
+        $attempt = [Diagnostics.Process]::Start((New-ProbeStart '--windows-settings' $uri))
         try { $expected = $attempt.Id } finally { $attempt.Dispose() }
     }
     if (!(Wait-Probe { [ShellProbe]::SettingsDialog(101,$expected) -ne [IntPtr]::Zero } 10)) {
@@ -909,16 +965,61 @@ function Test-MousePanel($Data) {
         Wait-Probe { [ShellProbe]::Owner([IntPtr]$panel.hwnd) -ne $panel.pid } 5
     } finally { $helper.Dispose() }
 }
-function Test-SettingsHub([int]$Shell) {
-    [ShellProbe]::Chord(0x5b,0x49)
-    if (!(Wait-Probe {
-        $hub = [ShellProbe]::SettingsHub($Shell)
-        $hub -ne [IntPtr]::Zero -and $hub -eq [ShellProbe]::GetForegroundWindow()
-    } 8)) {
-        Show-Probe 'no Tsuta Settings after Win+I' -List
-        throw 'Win+I did not focus Tsuta Settings.'
+function Invoke-SettingsRequest([int]$Shell, [string]$Uri, [switch]$Relay) {
+    Assert-ShellOwner
+    if (!$Uri) {
+        [ShellProbe]::Chord(0x5b,0x49)
+    } elseif ($Relay) {
+        if (![ShellProbe]::SettingsLink($Shell,$Uri)) { throw "Rejected Settings link $Uri." }
+    } else {
+        $attempt = [Diagnostics.Process]::Start((New-ProbeStart '--open-settings' $Uri))
+        try {
+            if (!(Wait-Probe { $attempt.HasExited } 8) -or $attempt.ExitCode) { throw "Could not route $Uri." }
+        } finally { $attempt.Dispose() }
     }
-    if (![ShellProbe]::DismissSettingsHub($Shell)) { throw 'Could not send Escape to Tsuta Settings.' }
+}
+function Test-SettingsHub([int]$Shell, [string]$Uri, [switch]$Relay) {
+    if ([ShellProbe]::SettingsHub($Shell) -ne [IntPtr]::Zero -or (Get-SettingsWindow)) {
+        throw 'Settings already visible before this request.'
+    }
+    $display = $Uri -eq 'ms-settings:display'
+    $folders = @([ShellProbe]::Windows() | Where-Object cls -in 'CabinetWClass','ExploreWClass' | Select-Object -ExpandProperty hwnd)
+    try {
+        Invoke-SettingsRequest $Shell $Uri -Relay:$Relay
+        if (!(Wait-Probe {
+            $panel = [ShellProbe]::SettingsHub($Shell)
+            $panel -ne [IntPtr]::Zero -and $panel -eq [ShellProbe]::GetForegroundWindow() -and
+                [ShellProbe]::Display($panel) -eq $display
+        } 8)) { throw 'The requested Tsuta Settings page did not take focus.' }
+        $hub = [ShellProbe]::SettingsHub($Shell)
+        if ($display) {
+            # A second request to an already open page must reuse that pane.
+            Invoke-SettingsRequest $Shell $Uri -Relay:$Relay
+        }
+        Start-Sleep -Milliseconds 350
+        Assert-ShellOwner
+        if ([ShellProbe]::SettingsHub($Shell) -ne $hub -or [ShellProbe]::GetForegroundWindow() -ne $hub -or
+            [ShellProbe]::Display($hub) -ne $display -or
+            [ShellProbe]::SettingsDialog(101,0) -ne [IntPtr]::Zero -or (Get-SettingsWindow)) {
+            throw 'Settings lost focus, changed page or opened a Windows prompt.'
+        }
+        foreach ($window in [ShellProbe]::Windows()) {
+            if ($window.visible -and $window.cls -in 'CabinetWClass','ExploreWClass' -and $window.hwnd -notin $folders) {
+                throw 'Settings opened a File Explorer folder.'
+            }
+        }
+    } catch {
+        Show-Probe 'unexpected Settings route' -List
+        throw
+    } finally {
+        # Escape backs out of each nested page before it closes the hub.
+        for ($level=0; $level -lt 4; $level++) {
+            Assert-ShellOwner
+            $panel = [ShellProbe]::SettingsHub($Shell)
+            if ($panel -eq [IntPtr]::Zero -or ![ShellProbe]::Escape($panel,$Shell)) { break }
+            Start-Sleep -Milliseconds 200
+        }
+    }
     Wait-Probe {
         [ShellProbe]::SettingsHub($Shell) -eq [IntPtr]::Zero -and
         [ShellProbe]::SettingsDialog(101,0) -eq [IntPtr]::Zero -and !(Get-SettingsWindow)
@@ -934,8 +1035,12 @@ function Test-SettingsVisit([switch]$CloseWindow) {
         if (!(Wait-Probe { [ShellProbe]::Value('Ready') -eq 1 } 8)) { throw 'Shell not ready for Settings.' }
         if (!$CloseWindow) {
             Test-Feature $record 'hub' { Test-SettingsHub $child.Id }
+            Test-Feature $record 'displayLink' { Test-SettingsHub $child.Id 'ms-settings:display' -Relay }
+            Test-Feature $record 'displayCommand' { Test-SettingsHub $child.Id 'ms-settings:display' }
+            Test-Feature $record 'mouseLink' { Test-SettingsHub $child.Id 'ms-settings:mousetouchpad' -Relay }
+            Test-Feature $record 'soundCommand' { Test-SettingsHub $child.Id 'ms-settings:sound' }
             Test-Feature $record 'cancel' {
-                $cancel = Get-VisitPrompt -Mouse
+                $cancel = Get-VisitPrompt -Unmapped
                 try {
                     Select-VisitButton $cancel 101 2
                     $cancel.WaitForExit(5000) -and !$cancel.ExitCode -and !(Get-SettingsWindow)
@@ -1096,6 +1201,7 @@ $outDirectory = if ($env:HOSTED_OUT) { $env:HOSTED_OUT } else { Join-Path $env:R
 [void][IO.Directory]::CreateDirectory($outDirectory)
 . (Join-Path $PSScriptRoot 'shell-errors.ps1')
 . (Join-Path $PSScriptRoot 'shell-pixels.ps1')
+. (Join-Path $PSScriptRoot 'test-shell-capture.ps1')
 
 $before = [ordered]@{ phase='before' }
 $live = [ordered]@{ phase='live' }
@@ -1160,7 +1266,12 @@ try {
 
     try { Invoke-Check 'Settings visit' { Test-SettingsVisit } }
     finally { Restore-Explorer }
-    Invoke-Check 'Settings auto-return' { Test-SettingsVisit -CloseWindow }
+    try { Invoke-Check 'Settings auto-return' { Test-SettingsVisit -CloseWindow } }
+    finally { Restore-Explorer }
+
+    $oldDpi = [DesktopPixels]::SetThreadDpiAwarenessContext([IntPtr](-4))
+    try { Invoke-Check 'replacement bar' { Test-ReplacementBar } }
+    finally { [void][DesktopPixels]::SetThreadDpiAwarenessContext($oldDpi) }
 } catch {
     Add-Failure 'supervisor' "$($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))"
 } finally {

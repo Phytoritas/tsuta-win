@@ -2,10 +2,8 @@
 //! the creation time on the very handle used for the operation.
 mod affinity;
 use super::sample::filetime;
-use crate::frame::tr;
+use crate::frame::{image_path as path, tr};
 pub(super) use affinity::Affinity;
-use std::ffi::OsString;
-use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use tsuta_shell::system::programs::{self, Id};
@@ -15,7 +13,7 @@ use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUn
 use windows::Win32::System::Diagnostics::Debug::{MiniDumpNormal, MiniDumpWriteDump};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::*;
-use windows::core::{Owned, PWSTR};
+use windows::core::Owned;
 
 pub(super) enum Action {
     Close,
@@ -82,14 +80,6 @@ fn target(id: Id, access: PROCESS_ACCESS_RIGHTS) -> Result<Owned<HANDLE>, String
         return Err(unavailable());
     }
     Ok(process)
-}
-
-fn path(process: HANDLE) -> Result<PathBuf, String> {
-    let mut text = vec![0u16; 32768];
-    let mut length = text.len() as u32;
-    unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(text.as_mut_ptr()), &mut length) }
-        .map_err(|e| e.to_string())?;
-    Ok(OsString::from_wide(&text[..length as usize]).into())
 }
 
 fn policy(process: HANDLE) -> Result<PROCESS_POWER_THROTTLING_STATE, String> {

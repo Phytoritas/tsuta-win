@@ -5,6 +5,7 @@ mod fixture;
 mod gpu;
 #[cfg(test)]
 mod hosted;
+mod icons;
 mod menu;
 mod performance;
 mod sample;
@@ -22,7 +23,7 @@ use table::{Key, Table};
 use tsuta_shell::system::autorun;
 use view::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use worker::{Mode, Monitor, Reading, Update};
+use worker::{Mode, Monitor, Update};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
@@ -35,22 +36,32 @@ enum Page {
 }
 const PAGES: [Page; 6] = [Page::Processes, Page::Performance, Page::Startup, Page::Users, Page::Details, Page::Services];
 
-fn initial(args: &[OsString]) -> Page {
+pub(crate) fn page_request(args: &[OsString]) -> usize {
     for arg in args {
         let Some(text) = arg.to_str() else {
             continue;
         };
-        match text.to_ascii_lowercase().as_str() {
-            "/startup" | "/startupapps" => return Page::Startup,
-            "/performance" => return Page::Performance,
-            "/users" => return Page::Users,
-            "/details" => return Page::Details,
-            "/services" => return Page::Services,
-            _ => {}
-        }
+        let page = match text.to_ascii_lowercase().as_str() {
+            "/startup" | "/startupapps" => Page::Startup,
+            "/performance" => Page::Performance,
+            "/users" => Page::Users,
+            "/details" => Page::Details,
+            "/services" => Page::Services,
+            "/processes" => Page::Processes,
+            _ => continue,
+        };
+        return page as usize + 1;
     }
     // A launch marker such as /7 may also precede /Startup.
-    Page::Processes
+    0
+}
+
+fn requested(number: usize) -> Option<Page> {
+    PAGES.get(number.checked_sub(1)?).copied()
+}
+
+fn initial(args: &[OsString]) -> Page {
+    requested(page_request(args)).unwrap_or(Page::Processes)
 }
 
 pub fn open(args: &[OsString]) -> Result<Option<Box<dyn Tool>>, String> {
@@ -58,17 +69,20 @@ pub fn open(args: &[OsString]) -> Result<Option<Box<dyn Tool>>, String> {
 }
 
 struct Tasks {
+    icons: icons::Icons,
     monitor: Monitor,
     sample: Snapshot,
     history: History,
     table: Table,
     page: Page,
     paused: bool,
+    visible: bool,
     busy: bool,
     loading: bool,
     complete: bool,
     error: Option<String>,
     services: Vec<Service>,
+    pending_service: Option<Service>,
     sessions: Vec<Session>,
     startup: Vec<autorun::Entry>,
 }
@@ -76,17 +90,20 @@ struct Tasks {
 impl Tasks {
     fn new(monitor: Monitor, page: Page) -> Self {
         let mut tasks = Self {
+            icons: icons::Icons::default(),
             monitor,
             sample: Snapshot::default(),
             history: History::default(),
             page,
             paused: false,
+            visible: false,
             busy: false,
             loading: matches!(page, Page::Startup | Page::Users | Page::Services),
             complete: true,
             error: None,
             table: Table::default(),
             services: Vec::new(),
+            pending_service: None,
             sessions: Vec::new(),
             startup: Vec::new(),
         };
@@ -94,21 +111,8 @@ impl Tasks {
         tasks
     }
 
-    fn start(&mut self, cx: &Context) {
-        // Let Windows create the window and graphics device while the worker
-        // takes its first sample. The first paint already contains real rows.
-        if let Some(Reading { at, sample: Some(first) }) = self.monitor.first() {
-            self.history.add(at, &first);
-            self.sample = first;
-            self.rebuild();
-        } else {
-            self.error = Some(tr("프로세스 목록을 읽지 못했어요.", "Could not read the process list.").into());
-        }
-        self.update(cx);
-    }
-
     fn update(&mut self, cx: &Context) {
-        let mode = Mode { page: self.page, paused: self.paused, hwnd: cx.hwnd.0 as isize };
+        let mode = Mode { page: self.page, paused: self.paused, visible: self.visible, hwnd: cx.hwnd.0 as isize };
         if let Err(error) = self.monitor.mode(mode) {
             self.error = Some(error);
             self.loading = false;
@@ -117,17 +121,21 @@ impl Tasks {
 
     fn tick(&mut self, cx: &Context) {
         let mut rebuild = false;
-        if let Some(reading) = self.monitor.reading() {
-            if let Some(sample) = reading.sample {
-                self.history.add(reading.at, &sample);
-                if matches!(self.page, Page::Processes | Page::Details | Page::Performance) {
-                    self.error = None;
-                }
-                self.sample = sample;
-                rebuild = matches!(self.page, Page::Processes | Page::Details | Page::Users);
-            } else {
+        if let Some(reading) = self.monitor.reading()
+            && self.visible
+            && !matches!(self.page, Page::Startup | Page::Services)
+        {
+            if matches!(self.page, Page::Processes | Page::Details | Page::Performance) {
+                self.loading = false;
+                self.error = None;
+            }
+            let fresh = reading.sample.filter(|_| reading.at.elapsed() < sample::MAX_INTERVAL);
+            if fresh.is_none() {
                 self.error = Some(tr("프로세스 목록을 새로 고치지 못했어요.", "Could not refresh the process list.").into());
             }
+            self.sample = fresh.unwrap_or_default();
+            self.history.add(reading.at, &self.sample);
+            rebuild = matches!(self.page, Page::Processes | Page::Details | Page::Users);
         }
         let mut finished = false;
         for update in self.monitor.messages() {
@@ -169,15 +177,34 @@ impl Tasks {
         }
         if rebuild {
             self.rebuild();
+            self.select_pending_service();
+        }
+    }
+
+    fn select_pending_service(&mut self) {
+        let Some(service) = self.pending_service.take() else { return };
+        // A process started after service enumeration is a reused PID.
+        if let Some(index) = self.table.rows.iter().position(|row| {
+            matches!(row.key, Key::Process(id) if id.pid == service.pid && id.started != 0 && id.started <= service.observed)
+        }) {
+            self.table.select(index);
+            self.table.first = index;
+        } else {
+            self.error = Some(actions::unavailable());
         }
     }
 
     fn change(&mut self, cx: &mut Context, page: Page) {
+        self.pending_service = None;
+        if matches!(page, Page::Startup | Page::Services) && !self.sample.rows.is_empty() {
+            self.sample = Snapshot::default();
+            self.history.add(std::time::Instant::now(), &self.sample);
+        }
         self.page = page;
         self.table.reset(page);
         self.history.focus = None;
         self.error = None;
-        self.loading = matches!(page, Page::Startup | Page::Users | Page::Services);
+        self.loading = self.sample.rows.is_empty() || matches!(page, Page::Startup | Page::Users | Page::Services);
         cx.blur();
         self.update(cx);
         self.rebuild();
@@ -248,6 +275,11 @@ impl Tasks {
                 }
                 MORE => self.menu(cx),
                 PRIMARY => self.perform_primary(cx),
+                GROUPING => {
+                    self.table.flat = !self.table.flat;
+                    self.table.first = 0;
+                    self.rebuild();
+                }
                 PREV => self.table.offset = self.table.offset.saturating_sub(1),
                 NEXT => self.table.offset += 1,
                 ALL => self.history.focus = None,
@@ -280,6 +312,10 @@ impl Tasks {
             }
             VK_F if cx.ctrl && self.page != Page::Performance => {
                 cx.focus(SEARCH);
+                return;
+            }
+            VK_G if cx.ctrl && self.page == Page::Processes => {
+                self.click(cx, GROUPING, false, false);
                 return;
             }
             VK_N if cx.ctrl => {
@@ -353,7 +389,18 @@ impl Tool for Tasks {
     }
     fn event(&mut self, cx: &mut Context, event: Event) {
         match event {
-            Event::Start => self.start(cx),
+            Event::Start => self.loading = true,
+            Event::Visibility(visible) if self.visible != visible => {
+                self.visible = visible;
+                self.update(cx);
+            }
+            Event::Reopen(number) => {
+                if let Some(page) = requested(number)
+                    && page != self.page
+                {
+                    self.change(cx, page);
+                }
+            }
             Event::Tick => self.tick(cx),
             Event::Input(SEARCH, text) => self.search(text),
             Event::Submit(SEARCH) => {

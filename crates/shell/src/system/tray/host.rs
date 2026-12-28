@@ -95,6 +95,7 @@ impl Window {
         };
         relay.link.host(handle);
         raise(handle);
+        crate::desktop::tray_opened();
         Ok(Self { handle, relay })
     }
 
@@ -269,8 +270,14 @@ impl Relay {
         let bytes =
             unsafe { std::slice::from_raw_parts(copy.lpData.cast::<u8>(), copy.cbData as usize) };
         if copy.dwData == 3 {
-            let reply = self.forward(w, l);
-            return self.link.position(bytes).map(LRESULT).unwrap_or(reply);
+            // An app may synchronously ask for both corners as it opens.
+            // The icon on our bar is authoritative. Ask Explorer only for
+            // addresses that it still owns or while reading its layout.
+            return self
+                .link
+                .position(bytes)
+                .map(LRESULT)
+                .unwrap_or_else(|| self.forward(w, l));
         }
         let Some(change) = Update::read(bytes) else {
             return self.forward(w, l);

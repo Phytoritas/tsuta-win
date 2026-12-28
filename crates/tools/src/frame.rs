@@ -1,9 +1,11 @@
 //! A tool draws only visible rows. Hit targets live for one frame and use stable,
 //! tool-chosen IDs, independent of the order in which they were painted.
+mod activation;
 mod aloud;
 mod dialogs;
 mod window;
 
+pub(crate) use activation::image_path;
 use std::path::PathBuf;
 use std::time::Duration;
 use trellis_words::Language;
@@ -51,6 +53,8 @@ pub trait Tool {
 #[non_exhaustive]
 pub enum Event {
     Start,
+    Visibility(bool),
+    Reopen(usize),
     Tick,
     Click(u64),
     Double(u64),
@@ -231,15 +235,19 @@ impl Ui<'_> {
     }
 
     pub fn row(&mut self, area: Rect, id: u64, text: &str, selected: bool) {
+        let ink = self.row_surface(area, id, text, selected);
+        self.canvas.text(text, area.inset(8.0, 0.0), BODY, ink);
+    }
+
+    pub(crate) fn row_surface(&mut self, area: Rect, id: u64, text: &str, selected: bool) -> Color {
         self.target(area, id, text, Role::Row);
         self.surface(area, id, selected, false);
-        self.canvas.text(text, area.inset(8.0, 0.0), BODY, self.ink(selected));
+        self.ink(selected)
     }
 
     pub fn columns(&mut self, area: Rect, id: u64, cells: &[(&str, f32)], selected: bool) {
         let name = cells.iter().map(|(text, _)| *text).collect::<Vec<_>>().join(", ");
-        self.target(area, id, &name, Role::Row);
-        self.surface(area, id, selected, false);
+        let ink = self.row_surface(area, id, &name, selected);
         let mut x = area.x;
         for &(text, width) in cells {
             if x >= area.right() {
@@ -247,7 +255,7 @@ impl Ui<'_> {
             }
             let cell = Rect::new(x, area.y, width.min(area.right() - x), area.h).inset(7.0, 0.0);
             if !cell.is_empty() {
-                self.canvas.text(text, cell, BODY, self.ink(selected));
+                self.canvas.text(text, cell, BODY, ink);
             }
             x += width;
         }

@@ -6,6 +6,7 @@ mod icons;
 mod keys;
 mod minimized;
 mod monitor;
+mod opening;
 mod probe;
 mod trail;
 mod visibility;
@@ -13,7 +14,10 @@ mod wallpaper;
 mod watch;
 pub(crate) use browser::current;
 pub(crate) use icons::explorer_view;
-pub(crate) use keys::open as open_tool;
+pub use keys::on_settings;
+pub(crate) use keys::{offer_settings, open as open_tool};
+pub(crate) use opening::tray_opened;
+use opening::{Opening, root_opened};
 pub use wallpaper::set_scene;
 pub use watch::watch;
 
@@ -25,8 +29,8 @@ use std::io;
 use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::process::Command;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
@@ -86,6 +90,13 @@ pub fn switch_probe(
         w!("Tsuta.Win.AltChoice"),
         choice.map_or(0, |id| id.0 as u32),
     );
+}
+
+/// The first visible bar is separate from shell ownership and tray readiness.
+#[doc(hidden)]
+pub fn bar_painted() {
+    trace(w!("Tsuta.Win.BarPainted"), 1);
+    note("bar painted");
 }
 
 /// Either the bar or Progman can receive WM_ENDSESSION first.
@@ -293,6 +304,7 @@ pub fn start_bar() -> io::Result<std::process::Child> {
 
 pub struct Session {
     desktop: Option<thread::JoinHandle<()>>,
+    opening: Option<Arc<Opening>>,
     ready: Vec<Owned<HANDLE>>,
     stop: Arc<OwnedHandle>,
     guard: watch::Guard,
@@ -303,6 +315,7 @@ pub struct Session {
 struct Wake {
     stop: Arc<OwnedHandle>,
     quit: OwnedHandle,
+    opening: std::sync::Weak<Opening>,
 }
 
 impl Drop for Wake {
@@ -310,6 +323,9 @@ impl Drop for Wake {
         unsafe {
             if WaitForSingleObject(HANDLE(self.stop.as_raw_handle()), 0) != WAIT_OBJECT_0 {
                 note("desktop window loop ended unexpectedly");
+                if let Some(opening) = self.opening.upgrade() {
+                    opening.interrupted();
+                }
                 let _ = SetEvent(HANDLE(self.quit.as_raw_handle()));
             }
         }
@@ -332,6 +348,7 @@ impl Session {
         });
         let mut session = Self {
             desktop: None,
+            opening: None,
             ready: Vec::new(),
             stop,
             guard,
@@ -341,39 +358,62 @@ impl Session {
         }
         give_room(false)?;
         ACTIVE.store(true, Ordering::Release);
-        let (send, receive) = mpsc::sync_channel(1);
+        let opening = Opening::begin()?;
         let home = home.to_owned();
         let wake = Wake {
             stop: session.stop.clone(),
             quit: quit.try_clone_to_owned()?,
+            opening: Arc::downgrade(&opening),
         };
         session.desktop = Some(
             thread::Builder::new()
                 .name("desktop".into())
                 .spawn(move || match monitor::Desktop::open(&home) {
                     Ok(mut surface) => {
-                        if send.send(Ok(())).is_ok() {
+                        note("desktop ready");
+                        if let Some(opening) = wake.opening.upgrade() {
+                            opening.desktop(Ok(()));
+                            drop(opening);
                             surface.run(HANDLE(wake.stop.as_raw_handle()));
                         }
                     }
                     Err(error) => {
-                        let _ = send.send(Err(io::Error::from(error)));
+                        if let Some(opening) = wake.opening.upgrade() {
+                            opening.desktop(Err(io::Error::from(error)));
+                        }
                     }
                 })?,
         );
-        receive
-            .recv_timeout(Duration::from_secs(15))
-            .map_err(|_| io::ErrorKind::TimedOut)??;
-        note("desktop ready");
+        // The bar may rely on GetShellWindow, but not on icon enumeration.
+        opening.wait_for_root()?;
+        session.opening = Some(opening);
         Ok(session)
     }
 
     pub fn ready(&mut self, sign_in: bool) -> io::Result<()> {
-        wait_for(|| {
-            unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }
-                .is_ok_and(|window| process_of(window) == std::process::id())
-        })?;
-        note("tray ready");
+        self.ready_while(sign_in, opening::wait).map(|_| ())
+    }
+
+    /// Keep servicing the bar while DefView and the tray finish. A quit before
+    /// both are ready must not run the user's sign-in programs.
+    pub fn ready_while(
+        &mut self,
+        sign_in: bool,
+        turn: impl FnMut(Instant, BorrowedHandle<'_>) -> io::Result<bool>,
+    ) -> io::Result<bool> {
+        let Some(opening) = &self.opening else {
+            return Ok(true);
+        };
+        if !opening.finish(turn)? {
+            return Ok(false);
+        }
+        let own = |window| process_of(window) == std::process::id();
+        if !own(unsafe { GetShellWindow() })
+            || !unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.is_ok_and(own)
+        {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        self.opening = None;
         work_changed();
         for name in [w!("Local\\ShellReadyEvent"), w!("Local\\ShellStartupEvent")] {
             if let Ok(handle) = unsafe {
@@ -386,10 +426,11 @@ impl Session {
             }
         }
         trace(w!("Tsuta.Win.Ready"), 1);
+        note("shell ready");
         if sign_in {
             crate::system::autorun::start();
         }
-        Ok(())
+        Ok(true)
     }
 
     pub fn leave(mut self) -> io::Result<()> {

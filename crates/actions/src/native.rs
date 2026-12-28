@@ -290,7 +290,8 @@ pub(crate) fn carry(
         Stamp::read(to, &file)
     };
     let after: Result<Stamp> = after();
-    Some((before, after.ok()))
+    drop(file);
+    Some((before, after.ok().map(|stamp| stamp.closed(to))))
 }
 
 pub(crate) fn publish_name(from: &Path, to: &Path, replace: bool, durable: bool) -> Result<()> {
@@ -362,6 +363,46 @@ pub(crate) fn handle(path: &Path, access: u32, share: u32) -> Result<File> {
 }
 
 pub(crate) const SHARE: u32 = FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0;
+
+/// Two saves to a small file can share all three timestamps, even across
+/// handles. Use the file's own journal number when available, without
+/// opening a volume, reading file contents or hydrating a cloud item.
+fn revision(file: &File, attributes: u32) -> i64 {
+    use windows::Win32::System::Ioctl::{FSCTL_READ_FILE_USN_DATA, USN_RECORD_V2, USN_RECORD_V3};
+    if attributes
+        & (FILE_ATTRIBUTE_REPARSE_POINT.0 | FILE_ATTRIBUTE_DIRECTORY.0 | FILE_ATTRIBUTE_OFFLINE.0)
+        != 0
+    {
+        return 0;
+    }
+    let mut data = [0u8; 640];
+    let mut returned = 0;
+    let read = unsafe {
+        DeviceIoControl(
+            raw(file),
+            FSCTL_READ_FILE_USN_DATA,
+            None,
+            0,
+            Some(data.as_mut_ptr().cast()),
+            data.len() as u32,
+            Some(&mut returned),
+            None,
+        )
+    };
+    if read.is_err() || returned < 8 {
+        return 0;
+    }
+    let offset = match u16::from_le_bytes([data[4], data[5]]) {
+        2 => std::mem::offset_of!(USN_RECORD_V2, Usn),
+        3 => std::mem::offset_of!(USN_RECORD_V3, Usn),
+        _ => return 0,
+    };
+    if (returned as usize) < offset + 8 {
+        return 0;
+    }
+    i64::from_le_bytes(data[offset..offset + 8].try_into().unwrap())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Stamp {
     id: (u32, u32, u32),
@@ -369,6 +410,7 @@ pub(crate) struct Stamp {
     created: i64,
     modified: i64,
     changed: i64,
+    revision: i64,
 }
 impl Stamp {
     pub fn created(&self) -> i64 {
@@ -400,8 +442,23 @@ impl Stamp {
             created: basic.CreationTime,
             modified: basic.LastWriteTime,
             changed: basic.ChangeTime,
+            revision: revision(file, info.dwFileAttributes),
         };
         Ok((stamp, info))
+    }
+    /// NTFS can append a final close record to the journal. Adopt that
+    /// number only when the full file identity and times still agree.
+    pub fn closed(self, path: &Path) -> Self {
+        if self.revision != 0
+            && let Ok(current) = Self::of(path)
+            && (Self {
+                revision: self.revision,
+                ..current
+            }) == self
+        {
+            return current;
+        }
+        self
     }
     pub fn for_delete(path: &Path, shown: Option<(bool, u64)>) -> Result<Self> {
         let Some((folder, created)) = shown else {
@@ -506,6 +563,7 @@ impl Stamp {
         let readonly = info.dwFileAttributes & FILE_ATTRIBUTE_READONLY.0 != 0;
         let lifted = Self {
             changed: self.changed,
+            revision: self.revision,
             ..now
         };
         if now == *self || (readonly && lifted == *self) {

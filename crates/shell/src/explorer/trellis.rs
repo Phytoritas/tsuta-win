@@ -75,7 +75,7 @@ impl Trellis {
         }
         let mut launch = Command::new(&self.program);
         match place {
-            Place::Home => launch.arg("--new-tab"),
+            Place::Home => launch.arg("--new-window"),
             Place::Folder { path, selected } if selected.is_empty() => launch.arg(path),
             Place::Folder { selected, .. } => launch.arg("--select").args(selected),
         };

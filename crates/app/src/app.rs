@@ -117,6 +117,7 @@ pub enum Command {
     /// Looks for words in the files, or for their names again.
     FindInside,
     EditPath,
+    NewWindow,
     NewTab,
     CloseTab,
     NextTab,
@@ -142,6 +143,7 @@ pub enum Command {
     StartWithWindows,
     OpenFolders,
     WinE,
+    ExternalTabs,
     /// Ends Trellis, wherever closing only hides it.
     Quit,
 }
@@ -275,6 +277,8 @@ pub enum Request {
     },
     Minimize,
     ToggleMaximize,
+    NewWindow,
+    QuitAll,
     Close,
     /// Takes the window out of sight. Trellis stays ready.
     Hide,
@@ -671,6 +675,9 @@ pub struct Looking {
 pub struct App {
     pub engine: Engine,
     pub settings: Settings,
+    /// Siblings share user preferences but keep their own placement and open tabs.
+    pub(crate) preferences: u64,
+    pub(crate) siblings: bool,
     pub save_due: Option<Instant>,
     /// This window is only there to choose a folder for another program.
     pub choosing: Option<Choosing>,
@@ -834,6 +841,8 @@ impl App {
         let mut app = App {
             engine,
             settings,
+            preferences: 0,
+            siblings: false,
             save_due: None,
             choosing,
             detached: None,
@@ -1124,6 +1133,7 @@ impl App {
     }
 
     pub fn settings_changed(&mut self) {
+        self.preferences += 1;
         self.save_due = Some(self.now + SAVE_DELAY);
         self.dirty = true;
     }
@@ -1773,6 +1783,7 @@ impl App {
                 && let Some(path) = moved(Path::new(&favorite.path)).to_str()
             {
                 favorite.path = path.to_owned();
+                self.preferences += 1;
                 self.save_due = Some(self.now);
             }
         }

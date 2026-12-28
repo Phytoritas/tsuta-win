@@ -132,6 +132,25 @@ impl List {
     }
 }
 
+// An app can arrive both from the catalog and from the built-in Windows
+// commands. Only merge the exact system target, never another copy with
+// the same leaf name, or a file result that has a different context menu.
+fn offer_command(id: CommandId, hits: &[Hit], state: &State) -> bool {
+    let Some(deed) = deeds::windows::deed(id) else { return true };
+    let Command::System(action) = deed.command else { return true };
+    if !action.available(state) {
+        return false;
+    }
+    let crate::session::Action::Tool(tool) = action else { return true };
+    !hits.iter().any(|hit| is_system_app(hit, tool))
+}
+
+fn is_system_app(hit: &Hit, tool: &str) -> bool {
+    hit.kind == Kind::App
+        && hit.path.file_name().is_some_and(|leaf| leaf.eq_ignore_ascii_case(tool))
+        && crate::session::tool_location(tool).is_some_and(|path| hit.path.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
+}
+
 /// The list for a line. Without an answer there is only what the program knows by itself.
 pub fn read(text: &str, answer: Option<&Answer>, state: &State) -> Vec<Row> {
     if text.trim().is_empty() {
@@ -148,7 +167,7 @@ pub fn read(text: &str, answer: Option<&Answer>, state: &State) -> Vec<Row> {
             .line
             .commands
             .iter()
-            .filter(|called| crate::session::available(called.id, state))
+            .filter(|called| offer_command(called.id, &answer.hits, state))
             .take(2 * BESIDE)
             .map(|called| Row::Deed(called.id))
             .collect(),
@@ -264,7 +283,7 @@ fn files(text: &str, answer: &Answer, state: &State) -> Vec<Row> {
                     Some(Command::System(crate::session::Action::Page(name))) if name.starts_with("privacy-")
                 )
         })
-        .filter(|called| crate::session::available(called.id, state))
+        .filter(|called| offer_command(called.id, &answer.hits, state))
         .take(BESIDE)
         .map(|called| Row::Deed(called.id));
     section(either("할 수 있는 일", "Things to do"), deeds, &mut beside);
@@ -471,7 +490,9 @@ pub fn deed_about(command: &Command) -> String {
         Command::System(crate::session::Action::Page(_) | crate::session::Action::NativePage(_)) => {
             either("Windows 설정", "Windows Settings")
         }
-        Command::System(crate::session::Action::Applet(_)) => either("제어판", "Control Panel"),
+        Command::System(crate::session::Action::Applet(_) | crate::session::Action::NativeApplet(_)) => {
+            either("제어판", "Control Panel")
+        }
         Command::System(crate::session::Action::Tool(_)) => either("Windows 도구", "Windows Tools"),
         Command::System(crate::session::Action::EmptyBin) => either("영구 삭제", "Permanent deletion"),
         Command::System(crate::session::Action::Power(_)) => either("전원", "Power"),
@@ -623,6 +644,19 @@ pub fn address(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_exact_installed_app_suppresses_a_duplicate_uac_command() {
+        let tool = "UserAccountControlSettings.exe";
+        let path = crate::session::tool_location(tool).unwrap();
+        let mut hit = Hit { name: "UAC".into(), path, kind: Kind::App, modified: 0, size: 0, points: 0 };
+        assert!(is_system_app(&hit, tool));
+        hit.kind = Kind::Program;
+        assert!(!is_system_app(&hit, tool));
+        hit.kind = Kind::App;
+        hit.path = Path::new(r"D:\Portable").join(tool);
+        assert!(!is_system_app(&hit, tool));
+    }
 
     #[test]
     fn steps_leave_headings_out_and_go_around() {

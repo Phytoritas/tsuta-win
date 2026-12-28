@@ -34,6 +34,20 @@ impl Keys {
 }
 
 #[test]
+fn a_switched_window_does_not_release_the_keys_it_took_to_the_next_app() {
+    let mut keys = Keys::default();
+    assert!(!keys.press.watches(VK_A));
+    assert!(keys.key(VK_TAB, true, ALT));
+    assert!(keys.press.watches(VK_A));
+    assert!(keys.key(VK_2, true, ALT));
+    assert!(!keys.key(VK_LMENU, false, ALT));
+    assert!(!keys.press.watches(VK_A));
+    assert!(keys.press.watches(VK_2));
+    assert!(keys.key(VK_2, false, Modifiers::default()));
+    assert!(!keys.press.watches(VK_2));
+}
+
+#[test]
 fn quick_presses_cannot_end_each_other() {
     let mut keys = Keys::default();
     for id in 1..=2 {

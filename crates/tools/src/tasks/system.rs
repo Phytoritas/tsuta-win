@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::ERROR_MORE_DATA;
 use windows::Win32::System::RemoteDesktop::*;
 use windows::Win32::System::Services::*;
+use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows::core::{HSTRING, Owned, PCWSTR, PWSTR};
 
 pub(super) struct Session {
@@ -74,6 +75,7 @@ pub(super) struct Service {
     pub name: String,
     pub display: String,
     pub pid: u32,
+    pub observed: u64,
     pub state: SERVICE_STATUS_CURRENT_STATE,
     pub can_stop: bool,
 }
@@ -163,6 +165,7 @@ fn wait(service: SC_HANDLE, target: SERVICE_STATUS_CURRENT_STATE) -> Result<(), 
 
 pub(super) fn services() -> Result<Vec<Service>, String> {
     let scm = manager(SC_MANAGER_ENUMERATE_SERVICE)?;
+    let observed = super::sample::filetime(unsafe { GetSystemTimeAsFileTime() });
     let mut list = Vec::new();
     // The service manager caps one page at 256 KiB. The resume token covers
     // later pages without truncating large installations.
@@ -199,6 +202,7 @@ pub(super) fn services() -> Result<Vec<Service>, String> {
                 name,
                 display,
                 pid: data.dwProcessId,
+                observed,
                 state: data.dwCurrentState,
                 can_stop: data.dwControlsAccepted & SERVICE_ACCEPT_STOP != 0,
             });

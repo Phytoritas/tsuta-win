@@ -35,7 +35,7 @@ impl Engines {
                 }
                 reply.change(What::Alerts);
             }
-            Some(Problem::Access) => self.open_address(w!("ms-settings:privacy-notifications")),
+            Some(Problem::Access) => reply.commands.push(Command::System(crate::session::Action::Page("privacy-notifications"))),
             _ => {}
         }
     }

@@ -273,6 +273,22 @@ fn visit(uri: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Open a known page in the existing non-elevated bar. This entry point
+/// never falls through to an arbitrary URL, applet, or command line.
+pub fn route(uri: &str) -> bool {
+    crate::screens::settings::action_for_uri(uri).is_some() && tsuta_takeover::redirect(uri.as_ref(), &[]).unwrap_or(false)
+}
+
+/// Only a deliberate "Open Windows…" action bypasses the in-process
+/// route. The visitor keeps its own lifetime across a desktop transition.
+pub(crate) fn explicit(page: &'static str) -> bool {
+    let uri = format!("ms-settings:{page}");
+    if desktop::active() {
+        return std::env::current_exe().and_then(|exe| Command::new(exe).args(["--windows-settings", &uri]).spawn()).is_ok();
+    }
+    tsuta_takeover::settings::launch(&uri).is_ok()
+}
+
 pub fn open(uri: &str) -> bool {
     let Some(uri) = tsuta_takeover::settings::page(uri) else { return false };
     if !desktop::running() {

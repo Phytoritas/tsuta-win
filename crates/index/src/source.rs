@@ -141,7 +141,7 @@ static HOLDS: AtomicUsize = AtomicUsize::new(0);
 static GATE: Mutex<()> = Mutex::new(());
 static CONTINUE: Condvar = Condvar::new();
 
-/// While this is held, the first pass will not start another piece of work.
+/// While this is held, background scans will not start another piece of work.
 /// Does not wait for a directory already being read or block a search.
 #[must_use]
 pub struct BuildHold(());

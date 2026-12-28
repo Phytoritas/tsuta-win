@@ -8,7 +8,7 @@ use crate::goal::{self, Goal, LookedUp};
 use crate::icons::Icon;
 use crate::integrations::Reply;
 use crate::model::{Column, Pane, Reveal, Selection, Spot, Tab, same_path};
-use crate::settings::{Beginning, Group, Order, RECYCLE_BIN};
+use crate::settings::{Beginning, Group, Order, RECYCLE_BIN, Settings};
 use crate::system;
 use crate::text_field::TextField;
 use std::collections::HashSet;
@@ -359,12 +359,52 @@ impl App {
         self.dirty = true;
     }
 
-    /// Sorts or filters every open folder again.
-    fn view_changed(&mut self) {
+    /// One store writes preferences for the entire desktop. Never copy a sibling's session.
+    pub(crate) fn accept_preferences(&mut self, changed: &App) {
+        let old = &self.settings;
+        let new = &changed.settings;
+        let view = old.view() != new.view();
+        let language = old.language != new.language;
+        let preview = old.preview != new.preview || language;
+        if self.resident && old.tray != new.tray {
+            self.requests.push(Request::Tray);
+        }
+        if self.resident && old.hotkey != new.hotkey {
+            self.requests.push(Request::Hotkey);
+        }
+        self.settings = Settings {
+            window: old.window,
+            tab: old.tab,
+            resume_tabs: old.resume_tabs,
+            tabs: std::mem::take(&mut self.settings.tabs),
+            ..new.clone()
+        };
+        self.apply_look();
+        if view {
+            self.refresh_view();
+        }
+        if language {
+            self.tip = None;
+            self.engine.files.refresh_drives();
+        }
+        if preview && !self.hidden {
+            self.subject.edge = 0;
+            self.ask_preview();
+        }
+        self.settings_changed();
+        self.preferences = changed.preferences;
+    }
+
+    fn refresh_view(&mut self) {
         let view = self.settings.view();
         for column in self.tabs.iter().flat_map(|tab| &tab.panes).flat_map(|pane| &pane.columns) {
             self.engine.files.change_view(column.id, view);
         }
+    }
+
+    /// Sorts or filters every open folder again.
+    fn view_changed(&mut self) {
+        self.refresh_view();
         self.settings_changed();
     }
 }
@@ -966,6 +1006,10 @@ impl App {
             self.leave_browser(Some(crate::choosing::browser::BrowserReply::Cancel));
             return;
         }
+        if command == Command::Quit && self.siblings {
+            self.requests.push(Request::QuitAll);
+            return;
+        }
         let pane = self.tab().active;
         if let Some(computer) = &self.pane().computer {
             // Do not synthesize a folder or selected files for the virtual page.
@@ -987,7 +1031,7 @@ impl App {
         } else if command == Command::GiveFolder && self.browser_mode().is_some() {
             // Do not clone a potentially large Ctrl+A selection before validating it.
             self.decide();
-        } else if matches!(command, Command::Tiles | Command::Computer | Command::Parent) {
+        } else if matches!(command, Command::Tiles | Command::Computer | Command::Parent | Command::NewWindow) {
             self.window_command(command, pane);
         } else if let Some(context) = self.context() {
             self.run_on(command, context);
@@ -1212,6 +1256,7 @@ impl App {
                 let folder = self.pane().folder().map(Path::to_string_lossy).unwrap_or_default();
                 self.edit(Purpose::Path, TextField::new(&folder));
             }
+            Command::NewWindow => self.requests.push(Request::NewWindow),
             Command::NewTab => {
                 let shown = self.pane();
                 if let (Some(root), Some(folder)) = (shown.root().map(Path::to_owned), shown.folder().map(Path::to_owned)) {
@@ -1272,6 +1317,10 @@ impl App {
             Command::Hotkey => {
                 self.settings.hotkey = !self.settings.hotkey;
                 self.requests.push(Request::Hotkey);
+                self.settings_changed();
+            }
+            Command::ExternalTabs => {
+                self.settings.external_tabs = !self.settings.external_tabs;
                 self.settings_changed();
             }
             Command::OpenFolders | Command::WinE if !self.changing_associations => {

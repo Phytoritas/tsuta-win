@@ -169,29 +169,39 @@ pub(crate) fn since(
             }
             at += record.RecordLength as usize;
         }
+        // The fallback is already certain at this size. Do not keep reading
+        // an unbounded journal into memory during a long build.
+        if touched.len() + arrived.len() > FOLDERS {
+            return None;
+        }
         if next <= request.StartUsn {
-            break;
+            // The reply did not reach the captured position. It cannot
+            // vouch for the rest of this interval.
+            return None;
         }
         request.StartUsn = next;
     }
-    if touched.len() + arrived.len() > FOLDERS {
-        return None;
-    }
-    let paths = |numbers: HashSet<u64>| -> Option<Vec<Wide>> {
-        let mut paths = Vec::new();
-        for number in numbers {
-            if stop() {
-                return None;
-            }
-            // A folder that is gone again was noticed in the one that held it.
-            paths.extend(path_of(drive.0, number).filter(|path| wanted(path)));
+    // A populated new directory occurs in both sets. Resolve its ID only
+    // once: each lookup opens a handle and asks Windows for a final path.
+    let mut changes = Changes::default();
+    for &number in touched.union(&arrived) {
+        if stop() {
+            return None;
         }
-        Some(paths)
-    };
-    Some(Changes {
-        touched: paths(touched)?,
-        arrived: paths(arrived)?,
-    })
+        // A folder that is gone again was noticed in the one that held it.
+        let Some(path) = path_of(drive.0, number).filter(|path| wanted(path)) else {
+            continue;
+        };
+        if arrived.contains(&number) {
+            if touched.contains(&number) {
+                changes.touched.push(path.clone());
+            }
+            changes.arrived.push(path);
+        } else {
+            changes.touched.push(path);
+        }
+    }
+    Some(changes)
 }
 
 fn path_of(drive: HANDLE, number: u64) -> Option<Wide> {

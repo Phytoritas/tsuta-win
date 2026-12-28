@@ -332,6 +332,8 @@ pub struct Words {
     pub start_windows: &'static str,
     pub open_folders: &'static str,
     pub win_e: &'static str,
+    pub external_tabs: &'static str,
+    pub window_failed: &'static str,
     pub in_explorer: [&'static str; 2],
     pub association_failed: &'static str,
     pub quit: &'static str,

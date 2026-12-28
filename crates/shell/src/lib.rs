@@ -4,6 +4,7 @@
 
 pub mod bars;
 mod browser;
+pub mod capture;
 pub mod counts;
 mod courier;
 pub mod desk_menu;

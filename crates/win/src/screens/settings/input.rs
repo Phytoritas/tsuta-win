@@ -221,14 +221,22 @@ impl Pane {
         self.select(line[i]);
     }
 
-    fn back(&mut self, cx: &mut Cx) {
+    pub(super) fn back(&mut self, cx: &mut Cx) {
         if !self.field.text().is_empty() {
             self.reset(cx);
         } else if self.can_back() {
-            let step = self.history.pop().unwrap_or_else(|| Step { from: self.page.parent(), to: self.page, panel_item: false });
+            let mut step = self.history.pop().unwrap_or_else(|| Step {
+                from: self.page.parent(),
+                to: self.page,
+                panel_item: false,
+                from_scroll: 0.,
+                to_scroll: 0.,
+            });
+            step.to_scroll = self.scroll;
             self.future.push(step);
             self.page = step.from;
             self.reset(cx);
+            self.scroll = step.from_scroll.clamp(0., self.limit());
         } else {
             cx.orders.close()
         }
@@ -258,12 +266,20 @@ impl Pane {
             Spot::Close => cx.orders.close(),
             Spot::Back => self.back(cx),
             Spot::Theme(choice) => cx.send(Command::Theme(choice)),
+            // A deep link may have no history. Make its natural parent a
+            // back step so that Escape continues up instead of revisiting it.
+            Spot::Parent if self.history.is_empty() && self.page != Page::Home => {
+                self.field = TextField::default();
+                self.back(cx);
+            }
             Spot::Parent => self.navigate(self.parent(), false, cx),
             Spot::Forward => {
-                if let Some(step) = self.future.pop() {
+                if let Some(mut step) = self.future.pop() {
+                    step.from_scroll = self.scroll;
                     self.history.push(step);
                     self.page = step.to;
                     self.reset(cx);
+                    self.scroll = step.to_scroll.clamp(0., self.limit());
                 }
             }
             Spot::Search => {
@@ -282,6 +298,8 @@ impl Pane {
                     self.software = None;
                     self.load_software(cx);
                 } else {
+                    self.inspection.reset();
+                    self.inspection.visit(self.page, cx);
                     self.read(cx);
                 }
                 self.rebuild(cx);
@@ -292,6 +310,10 @@ impl Pane {
                     Act::None | Act::Slide(_) => {}
                     Act::Go(page) => self.navigate(page, self.page == Page::Control && row.face == Face::Item, cx),
                     Act::Send(command) => {
+                        if let Some(page) = destination(&command) {
+                            self.navigate(page, false, cx);
+                            return;
+                        }
                         if matches!(*command, Command::Link(_)) && cx.state.links.waiting.is_some() {
                             return;
                         }
@@ -302,7 +324,10 @@ impl Pane {
                             ));
                             return;
                         }
-                        if matches!(*command, Command::System(_) | Command::OpenTrellis | Command::Open(Screen::Connections, _)) {
+                        if matches!(
+                            *command,
+                            Command::System(_) | Command::Capture | Command::OpenTrellis | Command::Open(Screen::Connections, _)
+                        ) {
                             cx.orders.close();
                         }
                         cx.send(*command);

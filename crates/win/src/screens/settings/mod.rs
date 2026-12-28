@@ -2,7 +2,9 @@
 //! explicit and uses the ordinary Settings visit instead of re-entering here.
 mod catalog;
 mod control;
+mod details;
 mod input;
+mod inspection;
 mod paint;
 mod preferences;
 mod rows;
@@ -18,7 +20,7 @@ use crate::{
     words::{self, either},
 };
 pub use catalog::Page;
-pub(crate) use catalog::{destination, open_applet};
+pub(crate) use catalog::{action_for_uri, destination, open_applet};
 pub use preferences::Preference;
 use std::{
     any::Any,
@@ -113,6 +115,8 @@ struct Step {
     from: Page,
     to: Page,
     panel_item: bool,
+    from_scroll: f32,
+    to_scroll: f32,
 }
 
 #[derive(Default)]
@@ -138,6 +142,7 @@ pub struct Pane {
     preferences: preferences::Values,
     defaults: Option<String>,
     software: Option<Vec<(String, String)>>,
+    inspection: inspection::Inspection,
     software_request: u64,
     reading_software: bool,
     preview: Option<pc::Preview>,
@@ -209,7 +214,7 @@ impl Pane {
         }
     }
 
-    fn rebuild(&mut self, cx: &mut Cx) {
+    fn watch_link(&mut self, cx: &mut Cx) {
         if let Some(target) = &cx.state.links.waiting {
             if self.timeout.as_ref().is_none_or(|(current, _)| current != target) {
                 let end = cx.now + Duration::from_secs(60);
@@ -219,6 +224,10 @@ impl Pane {
         } else {
             self.timeout = None;
         }
+    }
+
+    fn rebuild(&mut self, cx: &mut Cx) {
+        self.watch_link(cx);
         let old = |spot: Spot| match spot {
             Spot::Row(i) => self.rows.get(i).map(|row| (i, row.name.clone(), row.slider().cloned(), row.connection())),
             _ => None,
@@ -241,23 +250,43 @@ impl Pane {
     }
 
     fn parent(&self) -> Page {
-        if self.history.last().is_some_and(|step| step.panel_item) { Page::Control } else { self.page.parent() }
+        if let Some(step) = self.history.last()
+            && (step.panel_item || matches!(self.page, Page::Choose(_) | Page::Modes(_)))
+        {
+            return step.from;
+        }
+        self.page.parent()
     }
 
     fn category(&self) -> Page {
-        if self.parent() == Page::Control { Page::Control } else { self.page.category() }
+        if self.parent() == Page::Control {
+            return Page::Control;
+        }
+        if matches!(self.page, Page::Choose(_) | Page::Modes(_)) {
+            if self.history.iter().rev().nth(1).is_some_and(|step| step.panel_item) {
+                return Page::Control;
+            }
+            return self.parent().category();
+        }
+        self.page.category()
     }
 
     fn navigate(&mut self, page: Page, panel_item: bool, cx: &mut Cx) {
+        if self.field.text().is_empty() && self.history.last().is_some_and(|step| step.from == page) {
+            self.back(cx);
+            return;
+        }
         if self.page != page {
             self.future.clear();
-            self.history.push(Step { from: self.page, to: page, panel_item });
+            let from_scroll = if self.field.text().is_empty() { self.scroll } else { 0. };
+            self.history.push(Step { from: self.page, to: page, panel_item, from_scroll, to_scroll: 0. });
             self.page = page;
         }
         self.reset(cx);
     }
 
     fn reset(&mut self, cx: &mut Cx) {
+        self.probe(cx, true);
         self.field = TextField::default();
         self.pressed = None;
         self.hovered = None;
@@ -265,6 +294,7 @@ impl Pane {
         self.scroll = 0.;
         self.error = false;
         self.load_software(cx);
+        self.inspection.visit(self.page, cx);
         self.rebuild(cx);
         self.show_nav(self.category());
     }
@@ -292,6 +322,11 @@ impl Pane {
                 } else {
                     let _ = RemovePropW(window, w!("Tsuta.Win.SettingsHub"));
                 }
+                if visible && self.page == Page::Display {
+                    let _ = SetPropW(window, w!("Tsuta.Win.SettingsDisplay"), Some(HANDLE(1usize as _)));
+                } else {
+                    let _ = RemovePropW(window, w!("Tsuta.Win.SettingsDisplay"));
+                }
             }
         }
     }
@@ -316,8 +351,8 @@ impl Panel for Pane {
 
     fn opened(&mut self, cx: &mut Cx) {
         parts::appear(cx.stage);
-        self.probe(cx, true);
         if self.modal() {
+            self.probe(cx, true);
             return;
         }
         self.page = match cx.part {
@@ -330,6 +365,7 @@ impl Panel for Pane {
         self.by_keys = false;
         self.snapshot = pc::Snapshot::default();
         self.preferences = preferences::Values::default();
+        self.inspection.reset();
         self.defaults = None;
         self.software = None;
         self.reading_software = false;
@@ -341,6 +377,7 @@ impl Panel for Pane {
 
     fn closing(&mut self, cx: &mut Cx) -> Duration {
         self.probe(cx, false);
+        self.inspection.reset();
         self.serial = self.serial.wrapping_add(1);
         self.software_request = self.software_request.wrapping_add(1);
         self.software = None;
@@ -356,16 +393,28 @@ impl Panel for Pane {
 
     fn changed(&mut self, what: What, cx: &mut Cx) {
         if what == What::Language && !self.modal() {
+            self.inspection.reset();
+            self.inspection.visit(self.page, cx);
             self.read(cx);
         }
         // A volume meter or link update must not rebuild the entire app list.
         if self.page == Page::Software && !matches!(what, What::Language | What::Settings) {
             return;
         }
+        // Search hits depend on the query and language only. Don't re-rank
+        // them on every meter tick. A pending radio still needs its timer.
+        if self.page != Page::Software && !self.field.text().trim().is_empty() && what != What::Language {
+            if what == What::Network {
+                self.watch_link(cx);
+            }
+            return;
+        }
         if matches!(
             what,
             What::Sounds | What::Network | What::Settings | What::Language | What::Power | What::Scenery | What::Tidying
         ) || (what == What::Day && self.page == Page::Privacy)
+            || (matches!(self.page, Page::Detail(_) | Page::Panel(_))
+                && matches!(what, What::Day | What::Clock | What::Alerts | What::Quiet | What::Clips | What::Input))
         {
             self.rebuild(cx);
         }
@@ -376,6 +425,15 @@ impl Panel for Pane {
     }
 
     fn done(&mut self, result: Box<dyn Any + Send>, cx: &mut Cx) {
+        let result = match result.downcast::<inspection::Report>() {
+            Ok(report) => {
+                if self.inspection.accept(*report) {
+                    self.rebuild(cx);
+                }
+                return;
+            }
+            Err(other) => other,
+        };
         let result = match result.downcast::<SoftwareRead>() {
             Ok(read) => {
                 if read.request == self.software_request {

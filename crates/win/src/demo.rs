@@ -415,7 +415,15 @@ pub fn state(dark: bool) -> State {
     } else {
         InputState { language: "en-US".to_owned(), hangul: None }
     });
-    state.load = Some(LoadState { processor: 0.18, memory_used: 46, memory: 100, graphics: Some(0.09), received: 0, sent: 0 });
+    state.load = Some(LoadState {
+        processor: 0.18,
+        memory_used: 46,
+        memory: 100,
+        graphics: Some(0.09),
+        graphics_present: true,
+        received: 0,
+        sent: 0,
+    });
     (state.tray, state.hides_icons) = (tray(), true);
     state.clips = clips();
     state.desks = desks();

@@ -12,6 +12,7 @@ use crate::state::{Command, Part, State};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -146,6 +147,8 @@ impl Preparation {
 
 pub struct Host {
     quit: Option<HANDLE>,
+    finished: bool,
+    probe_first_bar: bool,
     preparation: Preparation,
     pub program: Shared,
     options: Options,
@@ -235,6 +238,8 @@ impl Host {
         glass::answer_with(Some(Box::new(Direct(pages.clone()))));
         let mut host = Host {
             quit: None,
+            finished: false,
+            probe_first_bar: tsuta_shell::desktop::active() && std::env::var_os("TSUTA_SHELL_PROBE").is_some(),
             preparation: Preparation::default(),
             program,
             options,
@@ -269,7 +274,31 @@ impl Host {
         self.end();
     }
 
+    /// Process placement, paints and input even if the desktop namespace is
+    /// still loading. Quit retains its own handle throughout the handoff.
+    pub fn run_desktop(
+        &mut self,
+        quit: HANDLE,
+        session: &mut tsuta_shell::desktop::Session,
+        sign_in: bool,
+    ) -> std::io::Result<()> {
+        let ready = session.ready_while(sign_in, |until, changed| {
+            Ok(self.turn_with(Some(until), Some(quit), Some(HANDLE(changed.as_raw_handle()))))
+        });
+        if matches!(ready, Ok(true)) {
+            self.run(Some(quit));
+        } else {
+            self.end();
+        }
+        ready.map(|_| ())
+    }
+
     fn end(&mut self) {
+        // Several windows can receive WM_ENDSESSION before the loop returns.
+        // Flush pending work and restore borrowed settings only once.
+        if std::mem::replace(&mut self.finished, true) {
+            return;
+        }
         let mut program = self.program.borrow_mut();
         let program = &mut *program;
         for pane in &mut program.panes {
@@ -281,13 +310,33 @@ impl Host {
     /// Works through everything that waits, then sleeps until there is something new or the time has come.
     /// Returns false at the end.
     pub fn turn(&mut self, until: Option<Instant>, quit: Option<HANDLE>) -> bool {
+        self.turn_with(until, quit, None)
+    }
+
+    fn turn_with(&mut self, until: Option<Instant>, quit: Option<HANDLE>, changed: Option<HANDLE>) -> bool {
         self.quit = quit;
         self.messages();
         self.quit = None;
+        if self.finished {
+            return false;
+        }
         self.times();
         {
             let mut program = self.program.borrow_mut();
             program.paint();
+            if self.probe_first_bar
+                && !program.trouble
+                && program.is_looked_at()
+                && program.panes.iter().any(|pane| {
+                    pane.is_bar()
+                        && pane.is_open()
+                        && !program.waits_to_paint(pane)
+                        && unsafe { IsWindowVisible(pane.frame.window) }.as_bool()
+                })
+            {
+                self.probe_first_bar = false;
+                tsuta_shell::desktop::bar_painted();
+            }
             self.pages.write(&program);
             if program.trouble {
                 self.mend(&mut program);
@@ -298,7 +347,7 @@ impl Host {
             }
             self.preparation.advance(&mut program);
         }
-        self.sleep(until, quit)
+        self.sleep(until, quit, changed)
     }
 
     fn messages(&mut self) {
@@ -475,7 +524,7 @@ impl Host {
             }
             Heard::Look => self.look(),
             Heard::Locked(locked) => self.program.borrow_mut().lock(locked),
-            Heard::End => {
+            Heard::End if !self.finished => {
                 {
                     let program = &mut *self.program.borrow_mut();
                     program.engine.session_ends(&program.state);
@@ -514,7 +563,7 @@ impl Host {
         }
     }
 
-    fn sleep(&mut self, until: Option<Instant>, quit: Option<HANDLE>) -> bool {
+    fn sleep(&mut self, until: Option<Instant>, quit: Option<HANDLE>, changed: Option<HANDLE>) -> bool {
         let program = self.program.borrow();
         let looked_at = program.is_looked_at();
         let engine = program.engine.next_wake().filter(|_| looked_at);
@@ -534,6 +583,7 @@ impl Host {
         let ready = program.panes.iter().any(|pane| program.waits_to_paint(pane) && pane.frame.surface.turn().is_none());
         let mut handles: Vec<HANDLE> = waiting.iter().map(|(handle, _)| *handle).collect();
         handles.extend(quit);
+        handles.extend(changed);
         drop(program);
         let time = if ready { 0 } else { time };
         let woke = unsafe { MsgWaitForMultipleObjectsEx(Some(&handles), time, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
@@ -804,6 +854,19 @@ fn names(home: &Path) -> (HSTRING, HSTRING) {
 }
 
 impl Only {
+    /// A second Winlogon or live switch can arrive before Progman exists.
+    /// It must not ask the first instance to quit in the middle of startup.
+    pub fn starting_desktop() -> Result<Option<windows::core::Owned<HANDLE>>> {
+        Self::start_event(w!("Local\\Tsuta-Win-StartingDesktop"))
+    }
+
+    fn start_event(name: PCWSTR) -> Result<Option<windows::core::Owned<HANDLE>>> {
+        unsafe {
+            let event = windows::core::Owned::new(CreateEventW(None, true, false, name)?);
+            Ok((GetLastError() != ERROR_ALREADY_EXISTS).then_some(event))
+        }
+    }
+
     /// Windows can issue a new --shell as soon as the outgoing shell
     /// closes. Keep the caller's choice alive across that process boundary
     /// without changing what starts at the next sign-in.
@@ -830,7 +893,14 @@ impl Only {
                 CloseHandle(mutex)?;
                 return Ok(None);
             }
-            Ok(Some(Only { mutex, quit: CreateEventW(None, false, false, &quit)? }))
+            match CreateEventW(None, false, false, &quit) {
+                Ok(quit) => Ok(Some(Only { mutex, quit })),
+                Err(error) => {
+                    let _ = ReleaseMutex(mutex);
+                    let _ = CloseHandle(mutex);
+                    Err(error)
+                }
+            }
         }
     }
 
@@ -860,6 +930,27 @@ impl Drop for Only {
             let _ = CloseHandle(self.quit);
         }
     }
+}
+
+#[test]
+fn a_second_desktop_must_not_end_the_first_while_it_is_starting() {
+    let storage = HSTRING::from(format!("Local\\Tsuta-Win-StartingDesktop-Test-{}", std::process::id()));
+    let name = PCWSTR(storage.as_ptr());
+    let first = Only::start_event(name).unwrap().unwrap();
+    assert!(Only::start_event(name).unwrap().is_none());
+    drop(first);
+    assert!(Only::start_event(name).unwrap().is_some());
+}
+
+#[test]
+fn a_failed_quit_event_releases_the_instance_mutex() {
+    let home = std::env::temp_dir().join(format!("tsuta-claim-test-{}", std::process::id()));
+    let (instance, quit) = names(&home);
+    let collision = unsafe { windows::core::Owned::new(CreateMutexW(None, false, &quit).unwrap()) };
+    assert!(Only::claim(&home).is_err());
+    drop(collision);
+    assert!(unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &instance) }.is_err());
+    assert!(Only::claim(&home).unwrap().is_some());
 }
 
 /// Whether a program with this name runs, without its ending and in any case.

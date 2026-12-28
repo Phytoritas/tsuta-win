@@ -49,11 +49,32 @@ function Invoke-Trellis([string] $Option) {
     }
 }
 
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class TrellisFrames {
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    public static extern IntPtr FindWindow(string name, string title);
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+}
+'@
+
 function Wait-Folder([string] $Folder) {
     $title = "$(Split-Path -Leaf $Folder) - Tsuta Trellis"
     foreach ($try in 1..150) {
         $found = @(Get-Process -Name tsuta-trellis -ErrorAction Ignore | Where-Object Path -eq $Program)
-        if ($found.Count -eq 1 -and $found[0].MainWindowTitle -ceq $title) { return $found[0].Id }
+        if ($found.Count -eq 1) {
+            foreach ($class in 'TsutaTrellisWindow', 'TsutaTrellisExtra') {
+                $frame = [TrellisFrames]::FindWindow($class, $title)
+                if (!$frame -or ![TrellisFrames]::IsWindowVisible($frame)) { continue }
+                [uint32] $owner = 0
+                [void][TrellisFrames]::GetWindowThreadProcessId($frame, [ref] $owner)
+                if ($owner -eq $found[0].Id) { return [pscustomobject]@{ Owner = $owner; Frame = $frame } }
+            }
+        }
         Start-Sleep -Milliseconds 100
     }
     throw "Trellis did not show $title"
@@ -79,7 +100,7 @@ try {
             throw "Unexpected default for $kind."
         }
     }
-    if ([Microsoft.Win32.Registry]::GetValue("HKEY_CURRENT_USER\$shortcut", '', $null) -cne ('"' + $Program + '" --new-tab') -or
+    if ([Microsoft.Win32.Registry]::GetValue("HKEY_CURRENT_USER\$shortcut", '', $null) -cne ('"' + $Program + '" --new-window') -or
         [Microsoft.Win32.Registry]::GetValue("HKEY_CURRENT_USER\$shortcut", 'DelegateExecute', 'missing') -cne '') {
         throw 'Unexpected Win+E command.'
     }
@@ -90,7 +111,11 @@ try {
     $shell = New-Object -ComObject Shell.Application
     # Ask for the default verb, as a double click does.
     $shell.ShellExecute($second, '', '', '', 1)
-    if ((Wait-Folder $second) -ne $resident) { throw 'A second Trellis took the folder.' }
+    $next = Wait-Folder $second
+    if ($next.Owner -ne $resident.Owner) { throw 'A second Trellis process took the folder.' }
+    if ($resident.Frame -eq $next.Frame -or (Wait-Folder $first).Frame -ne $resident.Frame) {
+        throw 'An external folder replaced the first window instead of opening a separate window.'
+    }
 } finally {
     try {
         if (Get-Process -Name tsuta-trellis -ErrorAction Ignore) { Invoke-Trellis '--quit' }

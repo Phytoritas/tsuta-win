@@ -24,13 +24,13 @@ impl Row {
         self.note = note.into();
         self
     }
-    fn level(icon: Icon, name: impl Into<String>, slider: Slider, value: u8) -> Self {
+    pub(super) fn level(icon: Icon, name: impl Into<String>, slider: Slider, value: u8) -> Self {
         Self::new(icon, name, Act::Slide(slider)).face(Face::Level(value.min(100)))
     }
-    fn toggle(icon: Icon, name: &str, on: bool, send: impl FnOnce(bool) -> Command) -> Self {
+    pub(super) fn toggle(icon: Icon, name: &str, on: bool, send: impl FnOnce(bool) -> Command) -> Self {
         Self::send(icon, name, send(!on)).face(Face::Switch(on))
     }
-    fn open(icon: Icon, name: &str, screen: Screen, part: Part) -> Self {
+    pub(super) fn open(icon: Icon, name: &str, screen: Screen, part: Part) -> Self {
         Self::send(icon, name, Command::Open(screen, part))
     }
     pub(super) fn slider(&self) -> Option<&Slider> {
@@ -64,14 +64,14 @@ fn gib(bytes: u64) -> String {
     format!("{:.1} GB", bytes as f64 / 1_073_741_824.)
 }
 
-fn master(rows: &mut Vec<Row>, s: &State) {
+pub(super) fn master(rows: &mut Vec<Row>, s: &State) {
     if s.sounds.output.is_some() {
         rows.push(Row::level(Icon::Speaker, either("음량", "Volume"), Slider::Master, words::percent(s.sounds.volume) as u8));
         rows.push(Row::toggle(Icon::SpeakerOff, either("음소거", "Mute"), s.sounds.muted, Command::Mute));
     }
 }
 
-fn lights(rows: &mut Vec<Row>, s: &State, individual: bool) {
+pub(super) fn lights(rows: &mut Vec<Row>, s: &State, individual: bool) {
     let levels = &s.links.brightness;
     if !levels.is_empty() {
         let sum: usize = levels.iter().map(|level| usize::from(level.percent)).sum();
@@ -115,10 +115,10 @@ fn tiles(rows: &mut Vec<Row>, s: &State, pages: &[Page]) {
     }
 }
 
-fn quick_connections(rows: &mut Vec<Row>, s: &State, page: Page) {
+pub(super) fn quick_connections(rows: &mut Vec<Row>, s: &State, page: Page) {
     use crate::screens::links;
     use tsuta_shell::system::links::Kind;
-    let devices = page == Page::Devices;
+    let devices = matches!(page, Page::Devices | Page::Detail("bluetooth"));
     if devices {
         if s.links.bluetooth == Some(true) && !s.links.paired.is_empty() {
             for connected in [true, false] {
@@ -159,14 +159,30 @@ fn quick_connections(rows: &mut Vec<Row>, s: &State, page: Page) {
             Screen::Connections,
             Part::Bluetooth,
         ));
+        if page != Page::Devices {
+            return;
+        }
         rows.push(Row::caption(either("장치 설정", "Device settings")));
         tiles(rows, s, &[Page::Mouse, Page::Keyboard]);
     } else {
-        if s.links.wifi == Some(true) && !s.links.networks.is_empty() {
-            rows.push(Row::caption(either("사용 가능한 Wi-Fi", "Available Wi-Fi")).face(Face::Group));
+        let saved = page == Page::Detail("network-wifisettings");
+        if s.links.wifi == Some(true) && s.links.networks.iter().any(|n| !saved || n.saved) {
+            let title = if saved {
+                either("근처의 저장된 네트워크", "Saved networks nearby")
+            } else {
+                either("사용 가능한 Wi-Fi", "Available Wi-Fi")
+            };
+            rows.push(Row::caption(title).face(Face::Group));
             // Keep nearby networks bounded, with the current connection first.
             let networks = &s.links.networks;
-            for n in networks.iter().filter(|n| n.connected).chain(networks.iter().filter(|n| !n.connected)).take(5) {
+            let limit = if page == Page::Network { 5 } else { networks.len() };
+            for n in networks
+                .iter()
+                .filter(|n| n.connected)
+                .chain(networks.iter().filter(|n| !n.connected))
+                .filter(|n| !saved || n.saved)
+                .take(limit)
+            {
                 let icon = match n.strength {
                     0..=40 => Icon::WifiLow,
                     41..=70 => Icon::WifiMedium,
@@ -185,9 +201,12 @@ fn quick_connections(rows: &mut Vec<Row>, s: &State, page: Page) {
             Screen::Connections,
             Part::Usual,
         ));
+        if page != Page::Network {
+            return;
+        }
         rows.push(Row::caption(either("다른 연결", "Other connections")));
     }
-    // Promote the common Windows destinations, without adding duplicate links.
+    // Promote native destinations, moving them rather than duplicating them.
     let featured: &[&str] = if devices {
         &["printers", "devices-touchpad", "camera", "usb"]
     } else {
@@ -203,26 +222,31 @@ fn quick_connections(rows: &mut Vec<Row>, s: &State, page: Page) {
     let mut other = Vec::new();
     catalog::links(&mut other, page);
     for &name in featured {
-        if let Some(index) = other
-            .iter()
-            .position(|r| matches!(&r.act,Act::Send(cmd) if matches!(**cmd, Command::System(Action::NativePage(p)) if p == name)))
-        {
+        if let Some(index) = other.iter().position(|r| matches!(r.act, Act::Go(Page::Detail(p)) if p == name)) {
             rows.push(other.remove(index).face(Face::Tile));
         }
     }
     rows.extend(other);
 }
 
-fn radios(rows: &mut Vec<Row>, s: &State, page: Page) {
+pub(super) fn radios(rows: &mut Vec<Row>, s: &State, page: Page) {
     let links = &s.links;
-    if let Some(on) = links.wifi {
+    if matches!(
+        page,
+        Page::Home
+            | Page::Network
+            | Page::Detail("network-wifi" | "network-wifisettings" | "network-airplanemode" | "privacy-radios")
+    ) && let Some(on) = links.wifi
+    {
         let mut row = Row::toggle(Icon::Wifi, "Wi-Fi", on, |next| Command::Link(Wish::Wifi(next)));
         if let Some(network) = links.networks.iter().find(|network| network.connected) {
             row.note = network.name.clone();
         }
         rows.push(row);
     }
-    if let Some(on) = links.bluetooth {
+    if matches!(page, Page::Home | Page::Devices | Page::Detail("bluetooth" | "network-airplanemode" | "privacy-radios"))
+        && let Some(on) = links.bluetooth
+    {
         let mut row = Row::toggle(Icon::Bluetooth, "Bluetooth", on, |next| Command::Link(Wish::Bluetooth(next)));
         let n = links.paired.iter().filter(|d| d.connected).count();
         if on && n > 0 {
@@ -230,7 +254,9 @@ fn radios(rows: &mut Vec<Row>, s: &State, page: Page) {
         }
         rows.push(row);
     }
-    if let Some(hotspot) = &links.hotspot {
+    if matches!(page, Page::Home | Page::Network | Page::Detail("network-mobilehotspot"))
+        && let Some(hotspot) = &links.hotspot
+    {
         rows.push(
             Row::toggle(Icon::Hotspot, either("모바일 핫스팟", "Mobile hotspot"), hotspot.on, |next| {
                 Command::Link(Wish::Hotspot(next))
@@ -238,12 +264,14 @@ fn radios(rows: &mut Vec<Row>, s: &State, page: Page) {
             .note(&hotspot.name),
         );
     }
-    if let Some(on) = links.airplane {
+    if matches!(page, Page::Home | Page::Network | Page::Detail("network-airplanemode"))
+        && let Some(on) = links.airplane
+    {
         rows.push(Row::toggle(Icon::Airplane, either("비행기 모드", "Airplane mode"), on, |next| {
             Command::Link(Wish::Airplane(next))
         }));
     }
-    if page == Page::Network {
+    if matches!(page, Page::Network | Page::Detail("network-vpn")) {
         for vpn in &links.vpns {
             let on = vpn.state == VpnState::Connected;
             let name = format!("VPN   {}", vpn.id.name);
@@ -262,7 +290,7 @@ fn radios(rows: &mut Vec<Row>, s: &State, page: Page) {
     }
 }
 
-fn themes(rows: &mut Vec<Row>, s: &State) {
+pub(super) fn themes(rows: &mut Vec<Row>, s: &State) {
     rows.push(Row::caption(either("테마", "Theme")));
     for (mode, icon, text) in [
         (ThemeChoice::Follow, Icon::Theme, words::follow()),
@@ -297,19 +325,38 @@ impl Pane {
         }
         let mut rows = Vec::new();
         let r = &mut rows;
-        let hardware = &self.snapshot;
         let p = self.page;
-        let settings = &s.settings;
         if self.error {
             r.push(Row::caption(either(
                 "변경할 수 없어요. 현재 설정을 다시 확인해 주세요.",
                 "Could not apply the change. Check the current setting.",
             )));
         }
-        if self.loading && matches!(p, Display | Modes(_) | About | Power | Storage | Mouse | Keyboard | Access | Choose(_)) {
+        if self.loading
+            && matches!(
+                p,
+                Display | Modes(_) | About | Power | Storage | Mouse | Keyboard | Access | Choose(_) | Detail(_) | Panel(_)
+            )
+        {
             r.push(Row::caption(either("장치 정보를 읽고 있어요", "Reading device information…")));
         }
+        self.inspection.append(r);
+        self.section(r, s, p);
+        if !matches!(p, Home | Network | Devices | Control | Software | Choose(_) | Modes(_) | Tsuta) {
+            catalog::links(r, p);
+        }
+        rows
+    }
+
+    /// Reuse the same real controls on a related page without recursively
+    /// appending its navigation or Windows links.
+    pub(super) fn section(&self, r: &mut Vec<Row>, s: &State, p: Page) {
+        use Page::*;
+        let settings = &s.settings;
+        let hardware = &self.snapshot;
         match p {
+            Detail(key) => self.detail(r, s, key),
+            Panel(item) => self.applet(r, s, item),
             Home => {
                 radios(r, s, Home);
                 r.push(Row::caption(either("자주 쓰는 설정", "Frequent settings")));
@@ -368,7 +415,7 @@ impl Pane {
             }
             Sound => {
                 master(r, s);
-                if !s.sounds.outputs.is_empty() {
+                if self.page != Detail("apps-volume") && !s.sounds.outputs.is_empty() {
                     r.push(Row::caption(either("출력 장치", "Output devices")));
                     for output in &s.sounds.outputs {
                         r.push(
@@ -377,7 +424,7 @@ impl Pane {
                         );
                     }
                 }
-                if !s.sounds.voices.is_empty() {
+                if matches!(self.page, Sound | Detail("apps-volume")) && !s.sounds.voices.is_empty() {
                     r.push(Row::caption(either("앱별 볼륨", "Volume by app")));
                     for voice in &s.sounds.voices {
                         r.push(Row::level(
@@ -439,7 +486,7 @@ impl Pane {
                 }
                 for tool in ["diskmgmt.msc", "cleanmgr.exe"] {
                     if let Some(deed) = crate::deeds::windows::for_action(Action::Tool(tool)) {
-                        r.push(Row::send(deed.icon, deed.name(), deed.command));
+                        r.push(Row::send(deed.icon, deed.name(), deed.command).note(either("시스템 도구", "System tool")));
                     }
                 }
             }
@@ -452,7 +499,6 @@ impl Pane {
             Network | Devices => {
                 radios(r, s, p);
                 quick_connections(r, s, p);
-                return rows;
             }
             Appearance => {
                 themes(r, s);
@@ -465,22 +511,8 @@ impl Pane {
             }
             Apps => {
                 r.push(Row::page(Software, either("앱 이름 · 게시자 · 버전", "App name, publisher & version")));
-                if let Some(status) = &self.defaults {
-                    r.push(
-                        Row::send(
-                            Icon::Edit,
-                            either("츠타 메모장 기본 앱", "Tsuta Notepad defaults"),
-                            Command::System(Action::NativePage(tsuta_takeover::settings::NOTEPAD_PAGE)),
-                        )
-                        .note(status),
-                    );
-                }
-                r.push(Row::open(
-                    Icon::Play,
-                    either("시작 프로그램 관리", "Manage startup programs"),
-                    Screen::Load,
-                    Part::Startup,
-                ));
+                r.push(Row::page(Detail("defaultapps"), self.defaults.as_deref().unwrap_or_default()));
+                r.push(Row::page(Detail("startupapps"), either("시작 프로그램 관리", "Manage startup programs")));
                 r.push(Row::open(Icon::App, either("실행 중인 프로그램", "Running programs"), Screen::Load, Part::Processor));
                 if s.starts.is_some() {
                     r.push(Row::open(Icon::Windows, words::takeover(), Screen::Takeover, Part::Usual));
@@ -540,7 +572,6 @@ impl Pane {
             }
             Control => {
                 control::append(r);
-                return rows;
             }
             Mouse | Keyboard | Access | Choose(_) => {
                 self.preferences.append(r, p);
@@ -557,7 +588,9 @@ impl Pane {
                 if let Some(account) = &hardware.account {
                     r.push(Row::new(Icon::Group, either("현재 사용자", "Current user"), Act::None).note(account));
                 }
-                r.push(Row::page(Control, either("사용자 계정 및 자격 증명", "User accounts & credentials")));
+                details::uac(r);
+                r.push(Row::page(Panel("Microsoft.UserAccounts"), ""));
+                r.push(Row::page(Panel("Microsoft.CredentialManager"), ""));
             }
             Gaming => {
                 r.push(
@@ -596,7 +629,7 @@ impl Pane {
                     if self.reading_software {
                         r.push(Row::caption(either("앱 목록을 읽고 있어요", "Reading installed apps…")));
                     }
-                    return rows;
+                    return;
                 };
                 let start = r.len();
                 for (app, info) in entries {
@@ -613,10 +646,7 @@ impl Pane {
                     format!("Desktop apps · {count}")
                 };
                 r.insert(start, Row::caption(heading));
-                return rows;
             }
         }
-        catalog::links(r, p);
-        rows
     }
 }

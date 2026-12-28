@@ -91,7 +91,9 @@ impl Fresh {
         set_basic(&self.file, &self.path, basic)?;
         let stamp = Stamp::read(&self.path, &self.file)?;
         self.kept = true;
-        Ok(stamp)
+        let path = std::mem::take(&mut self.path);
+        drop(self);
+        Ok(stamp.closed(&path))
     }
     /// The same under another name, which must be free.
     fn publish(mut self, to: &Path, basic: &FILE_BASIC_INFO) -> Result<Stamp> {
@@ -109,7 +111,8 @@ impl Fresh {
             stamp = Stamp::read(to, &self.file)?;
         }
         self.kept = true;
-        Ok(stamp)
+        drop(self);
+        Ok(stamp.closed(to))
     }
 }
 

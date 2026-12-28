@@ -1,4 +1,4 @@
-use super::{Context, Event, Hit, Role, Tool, Ui, WAKE, aloud, tr};
+use super::{Context, Event, Hit, Role, Tool, Ui, WAKE, activation, aloud, tr};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
@@ -89,6 +89,7 @@ fn preference(name: PCWSTR) -> u32 {
 }
 
 pub(crate) struct Startup {
+    launch: activation::Launch,
     settings: Settings,
     device: Option<std::thread::JoinHandle<Result<Device>>>,
 }
@@ -98,16 +99,18 @@ fn graphics() -> Option<std::thread::JoinHandle<Result<Device>>> {
     std::thread::Builder::new().name("graphics".into()).spawn(Device::quick).ok()
 }
 
-pub(crate) fn prepare(expect_window: bool) -> Startup {
-    let device = if expect_window { graphics() } else { None };
+pub(crate) fn prepare(tool: tsuta_takeover::Tool, args: &[OsString]) -> Option<Startup> {
+    let launch = activation::Launch::begin(tool, args)?;
+    let device = if args.is_empty() || tool == tsuta_takeover::Tool::Tasks { graphics() } else { None };
     let settings = Settings::read();
     settings.select();
-    Startup { settings, device }
+    Some(Startup { launch, settings, device })
 }
 
 struct Window {
     state: RefCell<State>,
     pending: Cell<bool>,
+    page: Cell<Option<usize>>,
 }
 
 struct State {
@@ -238,6 +241,7 @@ pub(crate) fn run(mut tool: Box<dyn Tool>, startup: Startup, identity: tsuta_tak
                 glass: false,
             }),
             pending: Cell::new(false),
+            page: Cell::new(None),
         };
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&raw const window) as isize);
         let result = (|| -> Result<()> {
@@ -252,9 +256,12 @@ pub(crate) fn run(mut tool: Box<dyn Tool>, startup: Startup, identity: tsuta_tak
                 let _ = state.surface.root().Compositor().and_then(|c| c.RequestCommitAsync());
             }
             let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+            startup.launch.shown(hwnd);
             transitions(hwnd, true);
             // As in Trellis, do not wait for a graphics driver to open the window.
             let mut state = window.state.borrow_mut();
+            // Windows does not send WM_SHOWWINDOW for every startup mode.
+            state.dispatch(Event::Visibility(IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool()));
             if state.canvas.device.has_card() {
                 let (send, card) = std::sync::mpsc::channel();
                 let address = hwnd.0 as isize;
@@ -677,6 +684,7 @@ impl State {
             self.cx.shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
             self.cx.alt = GetKeyState(VK_MENU.0 as i32) < 0;
             match message {
+                activation::REOPEN => self.dispatch(Event::Reopen(wp.0)),
                 WM_PAINT => {
                     let mut paint = PAINTSTRUCT::default();
                     let _ = BeginPaint(hwnd, &mut paint);
@@ -687,7 +695,12 @@ impl State {
                     let _ = EndPaint(hwnd, &paint);
                     return Some(LRESULT(0));
                 }
+                WM_SHOWWINDOW => {
+                    self.dispatch(Event::Visibility(wp.0 != 0 && !IsIconic(hwnd).as_bool()));
+                    return None;
+                }
                 WM_SIZE if wp.0 != SIZE_MINIMIZED as usize => {
+                    self.dispatch(Event::Visibility(IsWindowVisible(hwnd).as_bool()));
                     if self.first_picture && self.surface.size() == pixels(hwnd) {
                         return Some(LRESULT(0));
                     }
@@ -695,6 +708,7 @@ impl State {
                     self.dispatch(Event::Resize);
                 }
                 WM_SIZE => {
+                    self.dispatch(Event::Visibility(false));
                     self.first_picture = false;
                     self.surface.release();
                     self.canvas.cool();
@@ -900,7 +914,14 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wp: WPARAM, lp: LP
                 return LRESULT(0);
             }
             WM_ERASEBKGND => return LRESULT(1),
+            activation::REOPEN => {
+                activation::restore(hwnd);
+                if wp.0 == 0 {
+                    return LRESULT(0);
+                }
+            }
             WM_DESTROY => {
+                activation::forget(hwnd);
                 if let Ok(store) = SHGetPropertyStoreForWindow::<IPropertyStore>(hwnd) {
                     let _ = store.SetValue(&PKEY_AppUserModel_ID, &PROPVARIANT::default());
                 }
@@ -914,6 +935,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wp: WPARAM, lp: LP
             // Dialogs and UI Automation both dispatch messages while a tool is handling an event.
             if let Ok(mut state) = window.state.try_borrow_mut() {
                 let result = state.message(message, wp, lp);
+                if let Some(page) = window.page.take() {
+                    state.dispatch(Event::Reopen(page));
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
                 if window.pending.replace(false) {
                     super::wake(hwnd.0 as isize);
                 }
@@ -921,6 +946,11 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wp: WPARAM, lp: LP
                 if let Some(result) = result {
                     return result;
                 }
+            } else if message == activation::REOPEN {
+                // A modal prompt has already been brought forward. Switch
+                // pages only when the interrupted command has returned.
+                window.page.set(Some(wp.0));
+                return LRESULT(0);
             } else if matches!(message, WAKE | SET_VALUE) {
                 window.pending.set(true);
                 return LRESULT(0);

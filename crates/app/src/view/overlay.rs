@@ -269,7 +269,14 @@ impl App {
             for &lang in trellis_words::Language::ALL {
                 choices.push((lang.display_name(), Target::Language(Some(lang)), selected == Some(lang)));
             }
-            self.paint_choices(canvas, row(right, y + 70.0), words().language, &choices);
+            self.paint_choices(canvas, row(left, inner.bottom() - 32.0), words().language, &choices);
+            self.paint_switch(
+                canvas,
+                row(right, y + 70.0),
+                words().external_tabs,
+                self.settings.external_tabs,
+                Command::ExternalTabs,
+            );
 
             let foot = Rect::new(right.x, inner.bottom() - 30.0, right.w, 30.0);
             let version = concat!("Tsuta Trellis ", env!("CARGO_PKG_VERSION"));

@@ -1,6 +1,6 @@
-use super::table::{Key, percent};
+use super::table::{Cell, Key, percent};
 use super::{History, PAGES, Page, Tasks};
-use crate::frame::{Align, Rect, Style, Ui, Weight, tr};
+use crate::frame::{Align, Icon, Rect, Style, Ui, Weight, tr};
 use std::collections::HashMap;
 
 pub(super) const TABS: u64 = 10;
@@ -15,6 +15,7 @@ pub(super) const SCROLL: u64 = 27;
 pub(super) const PREV: u64 = 28;
 pub(super) const NEXT: u64 = 29;
 pub(super) const ALL: u64 = 30;
+pub(super) const GROUPING: u64 = 31;
 pub(super) const HEADER: u64 = 100;
 pub(super) const ROW: u64 = 1000;
 const HEIGHT: f32 = 29.;
@@ -111,7 +112,7 @@ impl Tasks {
         }
     }
 
-    fn toolbar(&self, ui: &mut Ui<'_>, area: Rect) {
+    fn toolbar(&self, ui: &mut Ui<'_>, area: Rect, summary: bool) {
         let mut right = area.right();
         if self.table.selected.is_some() {
             right -= 86.;
@@ -125,13 +126,24 @@ impl Tasks {
                 right -= 10.;
             }
         }
+        if self.page == Page::Processes {
+            let label = if self.table.flat { tr("그룹으로 보기", "Group by app") } else { tr("그룹 풀기", "Ungroup") };
+            if right - area.x >= 380. {
+                right -= 112.;
+                ui.button(Rect::new(right, area.y, 112., area.h), GROUPING, label);
+            } else {
+                right -= 32.;
+                ui.icon_button(Rect::new(right, area.y, 32., area.h), GROUPING, Icon::Group, label);
+            }
+            right -= 6.;
+        }
         if !self.table.search.is_empty() || self.table.session.is_some() {
             right -= 36.;
-            ui.button(Rect::new(right, area.y, 36., area.h), CLEAR, "×");
+            ui.icon_button(Rect::new(right, area.y, 36., area.h), CLEAR, Icon::Close, tr("필터 지우기", "Clear filter"));
             right -= 5.;
         }
         let hint = match self.page {
-            Page::Processes => tr("앱 이름 또는 PID 찾기    Ctrl+F", "Find an app or PID    Ctrl+F"),
+            Page::Processes => tr("앱 이름, #PID, session:1    Ctrl+F", "App name, #PID, session:1    Ctrl+F"),
             Page::Details => tr("이름, PID 또는 세션 찾기    Ctrl+F", "Find a name, PID or session    Ctrl+F"),
             _ => tr("목록에서 찾기    Ctrl+F", "Find in list    Ctrl+F"),
         };
@@ -139,7 +151,19 @@ impl Tasks {
         let scope = self.table.session.map(|id| format!("{} {id}", tr("세션", "Session")));
         ui.field(Rect::new(area.x, area.y, width, area.h), SEARCH, &self.table.search, scope.as_deref().unwrap_or(hint));
         let left = area.x + width + 10.;
-        if right - left >= 164. && matches!(self.page, Page::Processes | Page::Details | Page::Users) {
+        if summary && right - left >= 140. {
+            let tip = if self.history.focus.is_some() {
+                tr("Esc로 그래프 접기", "Esc to collapse graph")
+            } else {
+                tr("그래프를 눌러 확대", "Click a graph to expand")
+            };
+            ui.canvas.text(
+                tip,
+                Rect::new(left, area.y, right - left, area.h),
+                Style::new(12., Weight::Regular),
+                ui.theme.ink_soft,
+            );
+        } else if !summary && right - left >= 164. && matches!(self.page, Page::Processes | Page::Details | Page::Users) {
             let memory = self
                 .sample
                 .memory
@@ -189,7 +213,9 @@ impl Tasks {
                 ui.canvas.round(rect, 5., t.hover);
             }
             let color = if table.sort == i { t.accent } else { t.ink_soft };
-            ui.canvas.text(&title, rect.inset(7., 0.), Style::new(12., Weight::Semibold), color);
+            let numeric = numeric(self.page, i);
+            let style = Style::new(12., Weight::Semibold).aligned(if numeric { Align::Right } else { Align::Left });
+            ui.canvas.text(&title, rect.inset(7., 0.), style, color);
             x += w;
         }
         let top = area.y + HEIGHT + 3.;
@@ -197,21 +223,57 @@ impl Tasks {
         table.visible = (((area.bottom() - top) / HEIGHT).floor().max(1.)) as usize;
         table.first = table.first.min(table.rows.len().saturating_sub(table.visible));
         let mut hits = HashMap::new();
-        for (slot, row) in table.rows.iter().skip(table.first).take(table.visible).enumerate() {
+        let rows = &table.rows[table.first..table.rows.len().min(table.first + table.visible)];
+        self.icons.visible(ui.hwnd, rows);
+        for (slot, row) in rows.iter().enumerate() {
             let rect = Rect::new(area.x, top + slot as f32 * HEIGHT, width, HEIGHT - 1.);
             let id = table.hits.iter().find_map(|(&id, k)| (*k == row.key).then_some(id)).unwrap_or_else(|| {
                 table.next_id += 1;
                 ROW + table.next_id
             });
             hits.insert(id, row.key.clone());
-            let mut strings: Vec<String> = layout.iter().map(|(i, _)| row.cells[*i].format()).collect();
-            if matches!(row.key, Key::Group(..)) {
-                strings[0].insert_str(0, if table.expanded.contains(&row.key) { "⌄  " } else { "›  " });
-            } else if row.nested {
-                strings[0].insert_str(0, "      ");
+            let strings: Vec<String> = layout.iter().map(|(i, _)| row.cells[*i].format()).collect();
+            let selected = table.selected.as_ref() == Some(&row.key);
+            let ink = ui.row_surface(rect, id, &strings.join(", "), selected);
+            let group = matches!(row.key, Key::Group(..));
+            let mut x = rect.x;
+            for (&(i, width), text) in layout.iter().zip(&strings) {
+                let mut cell = Rect::new(x, rect.y, width, rect.h).inset(7., 0.);
+                x += width;
+                if i == 0
+                    && let Some(source) = &row.icon
+                {
+                    if self.page == Page::Processes && !table.flat {
+                        if group {
+                            let arrow = if table.expanded.contains(&row.key) { Icon::Down } else { Icon::Right };
+                            ui.canvas.icon(arrow, Rect::new(cell.x - 3., cell.y + 6., 16., 16.), 1.5, ink);
+                        }
+                        let indent = if row.nested { 29. } else { 14. };
+                        cell.x += indent;
+                        cell.w -= indent;
+                    }
+                    let icon = Rect::new(cell.x, cell.y + 4., 20., 20.);
+                    if let Some(image) = self.icons.get(source) {
+                        ui.canvas.app_icon(image, icon);
+                    } else {
+                        ui.canvas.icon(Icon::App, icon.inset(1., 1.), 1.4, ui.theme.ink_soft);
+                    }
+                    cell.x += 27.;
+                    cell.w -= 27.;
+                }
+                let number = numeric(self.page, i);
+                if !selected && let Some(value) = heat(&row.cells[i], self.sample.memory) {
+                    ui.canvas.round(cell.inset(-4., 2.), 4., ui.theme.accent.alpha(value));
+                }
+                let style = if number {
+                    Style::new(12.5, Weight::Regular).aligned(Align::Right).tabular()
+                } else {
+                    Style::new(13., if group && i == 0 { Weight::Semibold } else { Weight::Regular })
+                };
+                if !cell.is_empty() {
+                    ui.canvas.text(text, cell, style, ink);
+                }
             }
-            let cells = strings.iter().zip(&layout).map(|(s, (_, w))| (s.as_str(), *w)).collect::<Vec<_>>();
-            ui.columns(rect, id, &cells, table.selected.as_ref() == Some(&row.key));
         }
         table.hits = hits;
         if table.rows.is_empty() {
@@ -268,12 +330,24 @@ impl Tasks {
             )
             .to_owned()
         } else if self.page == Page::Processes {
-            let note = if area.w < 470. {
+            let note = if self.table.flat {
+                tr("개별 프로세스  ·  Ctrl+G로 그룹 전환", "Individual processes  ·  Ctrl+G to group")
+            } else if area.w < 470. {
                 tr("이름과 세션별 그룹", "Grouped by name and session")
             } else {
                 tr("이름과 세션별 그룹  ·  GPU는 그룹 내 최댓값", "Grouped by name and session  ·  Peak GPU within each group")
             };
-            format!("{} {}    ·    {}", tr("프로세스", "Processes"), self.sample.rows.len(), note)
+            let total = self.sample.rows.len();
+            if self.table.search.trim().is_empty() {
+                format!("{} {total}    ·    {note}", tr("프로세스", "Processes"))
+            } else {
+                format!(
+                    "{} {}    ·    {} {total}",
+                    tr("표시 행", "Shown rows"),
+                    self.table.rows.len(),
+                    tr("전체 프로세스", "All processes")
+                )
+            }
         } else if self.page == Page::Startup && !self.complete {
             tr("일부 패키지 앱을 읽지 못했어요.", "Some packaged apps could not be read.").into()
         } else {
@@ -299,12 +373,42 @@ impl Tasks {
         if self.page == Page::Performance {
             self.history.draw(ui, inner, &self.sample);
         } else {
-            self.toolbar(ui, Rect::new(inner.x, inner.y, inner.w, 30.));
+            let summary = self.page == Page::Processes && inner.w >= 640. && inner.h >= 305.;
+            self.toolbar(ui, Rect::new(inner.x, inner.y, inner.w, 30.), summary);
             inner.y += 36.;
             inner.h -= 36.;
+            if summary {
+                let height = if self.history.focus.is_some() { 136. } else { 58. };
+                let strip = Rect::new(inner.x, inner.y, inner.w, height);
+                if self.history.focus.is_some() {
+                    self.history.draw(ui, strip, &self.sample);
+                } else {
+                    self.history.summary(ui, strip);
+                }
+                inner.y += height + 5.;
+                inner.h -= height + 5.;
+            }
             more = self.list(ui, inner);
         }
         let all = self.page == Page::Performance && self.history.focus.is_some() && !History::compact(inner);
         self.footer(ui, footer, more, all);
     }
+}
+
+fn numeric(page: Page, column: usize) -> bool {
+    match page {
+        Page::Processes | Page::Details => column > 0,
+        Page::Users => column >= 2,
+        Page::Services => column == 3,
+        Page::Performance | Page::Startup => false,
+    }
+}
+
+fn heat(cell: &Cell, memory: Option<(u64, u64)>) -> Option<f32> {
+    let share = match *cell {
+        Cell::Percent(Some(value)) => value,
+        Cell::Memory(bytes) => bytes as f32 / memory?.1.max(1) as f32,
+        _ => return None,
+    };
+    (share > 0.).then(|| 0.028 + 0.26 * share.min(1.).sqrt())
 }

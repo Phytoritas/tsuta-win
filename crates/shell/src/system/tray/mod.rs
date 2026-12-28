@@ -643,7 +643,13 @@ impl Keeper {
             }
             TrayWish::Look => {
                 if self.read_at.is_none_or(|before| before.elapsed() > OLD) {
-                    self.read();
+                    // Entering the bar often precedes a press. A full UIA
+                    // inventory must not run ahead of that press on this STA.
+                    if self.known.is_empty() {
+                        self.read();
+                    } else {
+                        self.read_after(ANSWER);
+                    }
                 }
                 return;
             }

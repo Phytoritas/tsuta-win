@@ -23,8 +23,8 @@ macro_rules! windows {
 }
 
 pub(crate) const ENTRIES: &[Entry] = windows! {
-    Page(""), Gear, "츠타 설정", "Tsuta Settings", "설정", "설정 열기", "settings", "츠타설정", "Win+I";
-    NativePage(""), Windows, "Windows 설정 열기", "Open Windows Settings", "Windows 설정", "Windows Settings", "ms-settings:";
+    Page(""), Gear, "츠타 설정", "Tsuta Settings", "설정", "설정 열기", "settings", "츠타설정", "Win+I", "ms-settings:";
+    NativePage(""), Windows, "Windows 설정 열기", "Open Windows Settings", "Windows 설정", "Windows Settings";
     Page("display"), Monitor, "디스플레이", "Display", "디스플레이 설정", "화면 설정", "화면 해상도", "배율", "모니터", "display settings", "resolution", "scaling", "brightness", "밝기", "control display", "control.exe display";
     Page("nightlight"), Moon, "야간 모드", "Night light", "야간 조명", "블루라이트", "blue light";
     Page("display-advancedgraphics"), Monitor, "그래픽 설정", "Graphics settings", "GPU";
@@ -33,6 +33,7 @@ pub(crate) const ENTRIES: &[Entry] = windows! {
     Page("sound-devices"), Headphones, "모든 사운드 장치", "Sound devices", "오디오 장치", "audio devices";
     Page("bluetooth"), Bluetooth, "Bluetooth", "Bluetooth", "블루투스", "블루투스 설정", "bluetooth settings", "bt";
     Page("connecteddevices"), Computer, "장치", "Devices", "연결된 장치", "connected devices";
+    Page("connectabledevices"), Monitor, "무선 디스플레이 연결", "Connect a wireless display", "화면 전송", "Win+K", "cast";
     Page("printers"), Page, "프린터 및 스캐너", "Printers and scanners", "프린터", "스캐너", "인쇄", "printer", "scanner";
     Page("mousetouchpad"), Mouse, "마우스", "Mouse", "마우스 설정", "포인터", "mouse settings", "pointer", "마우스 속성", "Mouse Properties", "control mouse", "control.exe mouse";
     Page("devices-touchpad"), Mouse, "터치패드", "Touchpad", "트랙패드", "trackpad";
@@ -189,11 +190,12 @@ pub(crate) const ENTRIES: &[Entry] = windows! {
     Tool("services.msc"), Gear, "서비스", "Services", "services.msc";
     Tool("regedit.exe"), Group, "레지스트리 편집기", "Registry Editor", "레지스트리", "regedit", "registry";
     Tool("control.exe"), Gear, "제어판", "Control Panel", "control", "control.exe";
-    Applet(""), Windows, "기존 Windows 제어판 열기", "Open the Windows Control Panel", "Windows 제어판", "Windows Control Panel";
-    Applet("Microsoft.PowerOptions"), Battery, "Windows 전원 옵션 열기", "Open Windows Power Options", "powercfg.cpl";
-    Applet("Microsoft.Sound"), Speaker, "Windows 소리 제어판 열기", "Open Windows Sound control panel", "mmsys.cpl";
-    Applet("Microsoft.Mouse"), Mouse, "Windows 마우스 속성 열기", "Open Windows Mouse Properties", "main.cpl";
-    Applet("Microsoft.Keyboard"), Keyboard, "Windows 키보드 속성 열기", "Open Windows Keyboard Properties";
+    NativeApplet(""), Windows, "기존 Windows 제어판 열기", "Open the Windows Control Panel", "Windows 제어판", "Windows Control Panel";
+    Tool("UserAccountControlSettings.exe"), Lock, "사용자 계정 컨트롤 설정", "User Account Control settings", "UAC", "UserAccountControlSettings", "관리자 승인 설정";
+    Applet("Microsoft.PowerOptions"), Battery, "전원 옵션", "Power options", "powercfg.cpl", "Windows 전원 옵션 열기", "Open Windows Power Options";
+    Applet("Microsoft.Sound"), Speaker, "소리 장치", "Sound devices", "mmsys.cpl", "Windows 소리 제어판 열기", "Open Windows Sound control panel";
+    Applet("Microsoft.Mouse"), Mouse, "마우스 속성", "Mouse properties", "main.cpl", "Windows 마우스 속성 열기", "Open Windows Mouse Properties";
+    Applet("Microsoft.Keyboard"), Keyboard, "키보드 속성", "Keyboard properties", "Windows 키보드 속성 열기", "Open Windows Keyboard Properties";
     Applet("Microsoft.DevicesAndPrinters"), Computer, "장치 및 프린터", "Devices and Printers";
     Applet("Microsoft.AutoPlay"), Play, "자동 실행 제어판", "AutoPlay Control Panel";
     Applet("Microsoft.PhoneAndModem"), Phone, "전화 및 모뎀", "Phone and Modem";
@@ -241,7 +243,16 @@ pub(crate) const ENTRIES: &[Entry] = windows! {
 
 pub(super) fn add(commands: &mut Commands) {
     for (i, entry) in ENTRIES.iter().enumerate() {
-        commands.suggest(FIRST + i as CommandId, entry.names);
+        let id = FIRST + i as CommandId;
+        commands.suggest(id, entry.names);
+        if let Tool(file) = entry.action {
+            let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+            for alias in [file, stem] {
+                if !entry.names.iter().any(|name| name.eq_ignore_ascii_case(alias)) {
+                    commands.suggest(id, &[alias]);
+                }
+            }
+        }
     }
 }
 

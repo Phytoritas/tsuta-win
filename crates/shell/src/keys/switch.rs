@@ -57,7 +57,22 @@ pub(super) struct Modifiers {
     pub win: bool,
 }
 
+impl Modifiers {
+    pub fn starts_switch(self, key: VIRTUAL_KEY) -> bool {
+        !self.win && self.alt && (key == VK_TAB || (key == VK_OEM_3 && !self.ctrl))
+    }
+}
+
 impl Press {
+    /// After a switch ends we still own the matching key releases.
+    pub fn watches(&self, key: VIRTUAL_KEY) -> bool {
+        self.active != 0
+            || self
+                .taken
+                .get(usize::from(key.0 / 64))
+                .is_some_and(|bits| bits & (1 << (key.0 % 64)) != 0)
+    }
+
     pub fn pass(&mut self, key: VIRTUAL_KEY) -> u32 {
         if let Some(bits) = self.taken.get_mut(usize::from(key.0 / 64)) {
             *bits &= !(1 << (key.0 % 64));
@@ -118,7 +133,7 @@ impl Press {
             }
             return false;
         } else if self.active == 0 {
-            if !held.alt || !(key == VK_TAB || (key == VK_OEM_3 && !held.ctrl)) {
+            if !held.starts_switch(key) {
                 return false;
             }
             self.active = next();

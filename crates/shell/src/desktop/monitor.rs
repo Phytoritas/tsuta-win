@@ -171,6 +171,7 @@ impl Desktop {
             return Err(E_FAIL.into());
         }
         let root = Root::new(area)?;
+        super::root_opened();
         let window = root.window;
         let browser: IShellBrowser = Browser {
             window: window.into(),
@@ -515,6 +516,9 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         match message {
             WM_COPYDATA => {
                 if let Some(uri) = tsuta_takeover::settings::request(l) {
+                    if super::keys::offer_settings(&uri) {
+                        return LRESULT(1);
+                    }
                     let started = std::env::current_exe().and_then(|exe| {
                         std::process::Command::new(exe)
                             .args(["--windows-settings", &uri])

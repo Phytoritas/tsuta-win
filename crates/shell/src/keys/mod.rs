@@ -1,5 +1,6 @@
 //! Follows the bar settings and the choices Trellis announces with SHCNE_ASSOCCHANGED.
 mod alt;
+mod front;
 mod hook;
 mod press;
 mod switch;
@@ -15,6 +16,8 @@ use crate::pump::{Ear, Listener, Pump, WM_OWN, WM_SEEN};
 use crate::windows::{Windows, trellis_path};
 use crate::workspace::link::{Owned, TrellisLink};
 use crate::{Event, Service, Sink, Trouble};
+use front::Modifier;
+pub(crate) use front::capture_allowed;
 use hook::Hook;
 pub(crate) use hook::OWN;
 pub(crate) use hook::{come_forward, menu_focus};
@@ -32,7 +35,20 @@ const OPEN: u32 = WM_OWN;
 const CHANGED: u32 = WM_OWN + 1;
 const LEAVE: u32 = WM_OWN + 2;
 const OPENED: u32 = WM_OWN + 3;
+const CAPTURE: u32 = WM_OWN + 4;
+const SHOW_TASKS: u32 = WM_OWN + 5;
+const CHECK_WIN: u32 = WM_OWN + 6;
+const CHECK_ALT: u32 = WM_OWN + 7;
+const SETTINGS_RECEIVER: PCWSTR = w!("Tsuta.Win.SettingsReceiver");
 static TASKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Both shortcut routes arrive here after foreground activation, off the input hook.
+/// Recheck the foreground in case it changed while the request was in the queue.
+pub(crate) fn capture_shortcut() {
+    if capture_allowed() && !crate::capture::start() {
+        crate::desktop::open_tool("ms-screenclip://capture/image?rectangle&user-agent=TsutaWin");
+    }
+}
 
 pub(crate) struct Keys {
     pump: Pump<Keeper>,
@@ -80,6 +96,8 @@ impl Keys {
             Ok(keeper)
         };
         let pump = Pump::start("folder shortcuts", Ear::Broadcasts, make, trouble)?;
+        // Publish only after the listener is installed and can answer WM_COPYDATA.
+        pump.run(|keeper| keeper.publish_settings());
         Ok(Keys { pump, folders })
     }
 
@@ -99,6 +117,7 @@ impl Keys {
     pub fn set_mode(&self, mode: Mode) {
         self.pump.run(move |keeper| {
             keeper.mode = mode;
+            keeper.publish_settings();
             keeper.read();
         });
     }
@@ -131,6 +150,26 @@ struct Keeper {
 }
 
 impl Keeper {
+    fn replaces_bar(&self) -> bool {
+        self.mode == Mode::Instead || crate::desktop::active()
+    }
+
+    // Trials do not start Keys. When Tsuta owns the desktop, Progman answers instead.
+    fn receives_settings(&self) -> bool {
+        self.mode == Mode::Instead && !crate::desktop::active()
+    }
+
+    fn publish_settings(&self) {
+        unsafe {
+            if self.receives_settings() {
+                let flag = Some(HANDLE(std::ptr::dangling_mut()));
+                let _ = SetPropW(self.window, SETTINGS_RECEIVER, flag);
+            } else {
+                let _ = RemovePropW(self.window, SETTINGS_RECEIVER);
+            }
+        }
+    }
+
     fn begin(&mut self) {
         if crate::desktop::active() {
             use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -177,12 +216,11 @@ impl Keeper {
     fn read(&mut self) {
         let tasks = tsuta_takeover::tool_enabled(tsuta_takeover::Tool::Tasks);
         TASKS.store(tasks, Ordering::Release);
+        let start = self.replaces_bar();
         let mut take = Take {
-            start: self.mode == Mode::Instead || crate::desktop::active(),
-            snap: false,
-            panels: (self.mode == Mode::Instead || crate::desktop::active()) && self.panels,
-            trellis: false,
-            folders: false,
+            start,
+            panels: start && self.panels,
+            ..Take::default()
         };
         self.trellis = None;
         if let Some(program) = trellis_path()
@@ -232,6 +270,15 @@ impl Keeper {
 impl Listener for Keeper {
     fn message(&mut self, _: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         match message {
+            WM_COPYDATA if self.receives_settings() => {
+                // Copy the request while Windows still owns the buffer.
+                let uri = unsafe { tsuta_takeover::settings::request(l) }?;
+                return Some(LRESULT(crate::desktop::offer_settings(&uri) as isize));
+            }
+            CAPTURE if self.replaces_bar() => capture_shortcut(),
+            CHECK_WIN if self.replaces_bar() => Modifier::Win.answer(self.hook.as_ref()?, w.0),
+            CHECK_ALT if self.replaces_bar() => Modifier::Alt.answer(self.hook.as_ref()?, w.0),
+            SHOW_TASKS => crate::desktop::open_tool("taskmgr.exe"),
             WM_HOTKEY if w.0 == 1 && crate::desktop::active() => (self.sink)(Event::TaskView),
             WM_HOTKEY if w.0 == 2 && crate::desktop::active() => (self.sink)(Event::SystemMenu),
             // Even with bar shortcuts off, the replacement desktop owns Win+I.
@@ -296,6 +343,7 @@ impl Listener for Keeper {
 impl Drop for Keeper {
     fn drop(&mut self) {
         use windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey;
+        let _ = unsafe { RemovePropW(self.window, SETTINGS_RECEIVER) };
         for id in &self.registered {
             let _ = unsafe { UnregisterHotKey(Some(self.window), *id) };
         }
@@ -317,8 +365,12 @@ fn choices(program: &str, read: impl Fn(&str, &str) -> Option<String>) -> (bool,
             && read(&format!(r"{verb}\command"), "") == Some(format!("\"{program}\" \"%1\""))
     });
     let e = r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command";
-    let shortcut = read(e, "") == Some(format!("\"{program}\" --new-tab"))
-        && read(e, "DelegateExecute").as_deref() == Some("");
+    // Recognize installations made before Win+E began opening a new window.
+    let shortcut = read(e, "").is_some_and(|command| {
+        ["--new-window", "--new-tab"]
+            .iter()
+            .any(|argument| command == format!("\"{program}\" {argument}"))
+    }) && read(e, "DelegateExecute").as_deref() == Some("");
     (folders, shortcut)
 }
 
@@ -376,5 +428,31 @@ fn the_switches_belong_to_this_copy_and_work_apart() {
         };
         assert_eq!(choices(program, read), (folders, e));
         assert_eq!(choices(r"D:\Test\tsuta-trellis.exe", read), (false, false));
+    }
+}
+
+#[test]
+fn win_e_accepts_both_exact_trellis_bindings_only() {
+    let program = r"C:\Program Files\Tsuta\tsuta-trellis.exe";
+    let enabled = |args: &str, delegate: Option<&str>| {
+        choices(program, |path, name| {
+            if !path.contains("CLSID") {
+                return None;
+            }
+            match name {
+                "" => Some(format!("\"{program}\" {args}")),
+                "DelegateExecute" => delegate.map(str::to_owned),
+                _ => None,
+            }
+        })
+        .1
+    };
+    for args in ["--new-window", "--new-tab"] {
+        assert!(enabled(args, Some("")));
+        assert!(!enabled(args, None));
+        assert!(!enabled(args, Some("another handler")));
+    }
+    for args in ["", "--new-window --tray", "--new-tab-extra", "--new"] {
+        assert!(!enabled(args, Some("")));
     }
 }

@@ -106,6 +106,9 @@ const ROOM: usize = 16 * 1024;
 pub(crate) enum Reach {
     /// Everything at any depth.
     Below,
+    /// Program directories receive many unrelated writes. Watch arrivals,
+    /// removals and renames without waking up for every log append.
+    Programs,
     /// A complete drive also tracks changes of visibility and permissions.
     Drive,
     /// Only what lies in the folder itself.
@@ -116,7 +119,7 @@ pub(crate) enum Reach {
 
 impl Reach {
     pub fn recursive(self) -> bool {
-        matches!(self, Self::Below | Self::Drive)
+        matches!(self, Self::Below | Self::Drive | Self::Programs)
     }
 }
 
@@ -167,6 +170,7 @@ impl Watch {
         }
         let mut changes = match self.reach {
             Reach::Folders => FILE_NOTIFY_CHANGE_DIR_NAME,
+            Reach::Programs => FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_FILE_NAME,
             _ => {
                 FILE_NOTIFY_CHANGE_FILE_NAME
                     | FILE_NOTIFY_CHANGE_DIR_NAME

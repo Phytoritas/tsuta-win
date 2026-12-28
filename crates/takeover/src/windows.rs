@@ -12,7 +12,7 @@ use windows::Win32::System::RemoteDesktop::*;
 use windows::Win32::System::SystemInformation::GetWindowsDirectoryW;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::*;
-use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
+use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, SW_HIDE, SW_SHOWNORMAL};
 use windows::core::{GUID, HSTRING, PCWSTR, PWSTR, w};
 
 pub(crate) fn windows() -> io::Result<PathBuf> {
@@ -95,10 +95,14 @@ pub(crate) fn interactive_user() -> io::Result<String> {
 
 /// Only the installer is waited on. The caller deciding whether to fall back needs to distinguish Cancel.
 pub(crate) fn open(file: &OsStr, args: &OsStr, folder: Option<&Path>, admin: bool, wait: bool) -> io::Result<()> {
+    // A replacement started by a keyboard hook has no foreground parent
+    // window. Pass the current user gesture to that one tool, never to
+    // arbitrary shell targets, background installers or other processes.
+    let interactive_tool = !wait && Path::new(file).file_name().is_some_and(|n| n.eq_ignore_ascii_case("tsuta-tools.exe"));
     let (file, args, folder) = (HSTRING::from(file), HSTRING::from(args), folder.map(HSTRING::from));
     let mut call = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI | if wait { SEE_MASK_NOCLOSEPROCESS } else { 0 },
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI | if wait || interactive_tool { SEE_MASK_NOCLOSEPROCESS } else { 0 },
         lpVerb: if admin { w!("runas") } else { PCWSTR::null() },
         lpFile: PCWSTR(file.as_ptr()),
         lpParameters: PCWSTR(args.as_ptr()),
@@ -110,6 +114,13 @@ pub(crate) fn open(file: &OsStr, args: &OsStr, folder: Option<&Path>, admin: boo
         // Some callers are already in a different COM apartment.
         let entered = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
         let started = ShellExecuteExW(&mut call);
+        if interactive_tool && !call.hProcess.is_invalid() {
+            let pid = GetProcessId(call.hProcess);
+            if started.is_ok() && pid != 0 {
+                let _ = AllowSetForegroundWindow(pid);
+            }
+            let _ = CloseHandle(call.hProcess);
+        }
         if entered {
             CoUninitialize();
         }
