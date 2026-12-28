@@ -2,7 +2,15 @@
 
 ## 0.3.13
 
+### Improved
+
+- Programs and Features, Uninstall or change a program and Installed apps now open the same Tsuta screen. Search and sort desktop apps, expand an entry for its details, and choose the action Windows offers. Tsuta asks first and checks the selected app again before handing it to its installer.
+- Settings and Control Panel now show more device, accessibility, privacy, network and system information within the current theme. Additional mouse, keyboard and visual effects controls work in place. Device and software inventories load when you visit the relevant page. Explicit Windows links remain available for tasks that require Windows.
+
 ### Fixed
+
+- Exact settings commands in Start and Run now lead to the corresponding Tsuta page, including control appwiz.cpl. Repeated requests reuse the settings panel. An explicit startup-app link no longer sends you back to the same page.
+- Status icons can appear even when their app does not handle clicks. When the Tsuta desktop regains the notification area, it asks apps with missing registrations to restore their icons without repeatedly notifying apps already present.
 
 - On high-DPI desktops, a two-line filename could cover the top of the icon below it. Tsuta Win now asks Windows to size the grid for the current display and icon size. Aligned icons stay on their own monitor, with space for their names. Windows display settings are unchanged.
 
