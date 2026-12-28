@@ -156,16 +156,16 @@ fn a_lost_win_release_does_not_force_every_future_letter_through_shortcuts() {
         Act::Pass
     );
     assert!(!press.idle());
-    let mut polls = 0;
+    let polls = Cell::new(0);
     assert_eq!(
         press.key(state.take, VK_S, true, 1600, |key| {
             assert_eq!(key, VK_LWIN);
-            polls += 1;
+            polls.set(polls.get() + 1);
             false
         }),
         Act::Pass
     );
-    assert_eq!(polls, 1);
+    assert_eq!(polls.get(), 1);
     remember(Some(state));
     assert_eq!(plain(VK_S, true), Route::Pass);
     assert_eq!(plain(VK_LWIN, false), FULL);

@@ -179,7 +179,6 @@ impl Desktop {
         let browser: IShellBrowser = Browser {
             window: window.into(),
             state: home.join("desktop-view.dat"),
-            folder,
         }
         .into();
         let flags = FWF_DESKTOP
@@ -194,7 +193,7 @@ impl Desktop {
             ViewMode: FVM_ICON.0 as u32,
             fFlags: flags.0 as u32,
         };
-        let shared = Shared::register(&view);
+        let shared = Shared::register(&view, folder);
         let client = Rect::new(0, 0, area.width(), area.height());
         let surface = unsafe { view.CreateViewWindow(None, &settings, &browser, &client.into())? };
         let icons: IFolderView2 = view.cast()?;

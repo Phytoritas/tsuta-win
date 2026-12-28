@@ -18,6 +18,9 @@ use windows::core::*;
 static COOKIE: AtomicU32 = AtomicU32::new(0);
 thread_local! {
     static LOCAL: RefCell<Option<IShellView>> = const { RefCell::new(None) };
+    // IncludeObject is called for each item. Reuse the folder only in the
+    // apartment that created the desktop. Other callers obtain their own.
+    static NAMESPACE: RefCell<Option<IShellFolder>> = const { RefCell::new(None) };
 }
 
 fn table() -> Result<IGlobalInterfaceTable> {
@@ -46,7 +49,8 @@ pub(crate) fn current() -> Result<IShellView> {
 pub(super) struct Shared(Option<IGlobalInterfaceTable>);
 
 impl Shared {
-    pub fn register(view: &IShellView) -> Self {
+    pub fn register(view: &IShellView, folder: IShellFolder) -> Self {
+        NAMESPACE.replace(Some(folder));
         LOCAL.replace(Some(view.clone()));
         // A build without a proxy for IShellView can still use the native
         // desktop and its own menu on this STA.
@@ -62,6 +66,7 @@ impl Shared {
 impl Drop for Shared {
     fn drop(&mut self) {
         LOCAL.take();
+        NAMESPACE.take();
         let cookie = COOKIE.swap(0, Ordering::AcqRel);
         if let Some(table) = &self.0 {
             let _ = unsafe { table.RevokeInterfaceFromGlobal(cookie) };
@@ -73,9 +78,6 @@ impl Drop for Shared {
 pub(super) struct Browser {
     pub window: WindowId,
     pub state: PathBuf,
-    // Keep the view's own namespace on this apartment. IncludeObject can
-    // run once per desktop item, including every refresh and batch.
-    pub folder: IShellFolder,
 }
 
 impl IOleWindow_Impl for Browser_Impl {
@@ -99,7 +101,10 @@ fn visit(path: PathBuf) -> bool {
 
 impl ICommDlgBrowser_Impl for Browser_Impl {
     fn IncludeObject(&self, _: Ref<IShellView>, item: *const Common::ITEMIDLIST) -> Result<()> {
-        if super::visibility::include(&self.folder, item) {
+        let folder = NAMESPACE
+            .with_borrow(Clone::clone)
+            .or_else(|| unsafe { SHGetDesktopFolder().ok() });
+        if super::visibility::include(folder.as_ref(), item) {
             Ok(())
         } else {
             Err(Error::from_hresult(S_FALSE))

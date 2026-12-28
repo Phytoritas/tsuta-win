@@ -92,8 +92,12 @@ fn route(event: &KBDLLHOOKSTRUCT, alt_held: impl FnOnce() -> bool) -> Route {
         return Route::Shortcut { alt_down };
     }
     match key {
-        VK_TAB | VK_OEM_3 if !event.flags.contains(LLKHF_UP) && (alt_down || alt_held()) => {
-            Route::Shortcut { alt_down: true }
+        VK_TAB | VK_OEM_3 => {
+            if !event.flags.contains(LLKHF_UP) && (alt_down || alt_held()) {
+                Route::Shortcut { alt_down: true }
+            } else {
+                Route::Pass
+            }
         }
         // system::input::hear handles Win and Alt through the shortcut path above.
         VK_HANGUL | VK_SPACE | VK_SHIFT | VK_LSHIFT | VK_RSHIFT | VK_CONTROL | VK_LCONTROL
