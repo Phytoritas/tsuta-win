@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.13
+
+### Fixed
+
+- On high-DPI desktops, a two-line filename could cover the top of the icon below it. Tsuta Win now asks Windows to size the grid for the current display and icon size. Aligned icons stay on their own monitor, with space for their names. Windows display settings are unchanged.
+
 ## 0.3.12
 
 ### Improved
