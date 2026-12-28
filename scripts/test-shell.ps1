@@ -113,10 +113,18 @@ public static class ShellProbe {
     public static int Shell() {return Owner(GetShellWindow());}
     public static int Tray() {return Owner(Child(IntPtr.Zero,"Shell_TrayWnd"));}
     public static int[] TrayOwners() {
+        // The relay and Explorer can trade z-order while a full-screen snip opens.
+        // A FindWindowEx cursor can then skip or repeat a tray. Enumerate both
+        // hidden and visible windows together and keep duplicate owners detectable.
+        const string tray="Shell_TrayWnd";
         var owners=new System.Collections.Generic.List<int>();
-        var hwnd=IntPtr.Zero;
-        while ((hwnd=FindWindowEx(IntPtr.Zero,hwnd,"Shell_TrayWnd",null))!=IntPtr.Zero)
-            owners.Add(Owner(hwnd));
+        var name=new System.Text.StringBuilder(256);
+        if (!EnumWindows(delegate(IntPtr hwnd, IntPtr unused) {
+            if (GetClassName(hwnd,name,name.Capacity)==tray.Length &&
+                String.Equals(name.ToString(),tray,StringComparison.OrdinalIgnoreCase))
+                owners.Add(Owner(hwnd));
+            return true;
+        },IntPtr.Zero)) return Array.Empty<int>();
         return owners.ToArray();
     }
     public static uint Value(string name) {return unchecked((uint)GetProp(GetShellWindow(),"Tsuta.Win."+name).ToInt64());}
