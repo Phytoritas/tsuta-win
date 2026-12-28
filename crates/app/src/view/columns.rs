@@ -64,8 +64,8 @@ fn name_start(pictures: bool) -> f32 {
 impl App {
     pub(super) fn paint_panes(&mut self, canvas: &mut Canvas, frame: &Frame) {
         let split = self.tab().split;
-        for pane in 0..if split { 2 } else { 1 } {
-            let area = frame.panes[pane];
+        let visible = if split { 2 } else { 1 };
+        for (pane, &area) in frame.panes.iter().take(visible).enumerate() {
             if self.find.as_ref().is_some_and(|find| find.pane == pane) {
                 self.paint_found(canvas, area);
             } else if self.tab().panes[pane].computer.is_some() {
