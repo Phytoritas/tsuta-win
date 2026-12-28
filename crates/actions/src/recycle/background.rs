@@ -195,12 +195,20 @@ impl Shell {
             .spawn(move || {
                 let _worker = worker;
                 let _permit = permit;
-                let signal = Arc::new(Signal {
-                    pending: AtomicUsize::new(owned.len()),
-                    queue: Mutex::default(),
-                    reply: tx.clone(),
-                });
-                let results = process(&owned, Some(signal), |batch, _| batch.run());
+                // PostMoveItem can precede the shell's final change to the
+                // restored file. Do not issue an undo receipt until the whole
+                // move has returned. Plain deletes can still reply early.
+                let signal = owned
+                    .iter()
+                    .all(|task| matches!(task, Task::Delete(..)))
+                    .then(|| {
+                        Arc::new(Signal {
+                            pending: AtomicUsize::new(owned.len()),
+                            queue: Mutex::default(),
+                            reply: tx.clone(),
+                        })
+                    });
+                let results = process(&owned, signal, |batch, _| batch.run());
                 if !results.is_empty() {
                     let _ = tx.send(Reply::Finished(results));
                 }

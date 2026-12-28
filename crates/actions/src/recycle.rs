@@ -587,6 +587,7 @@ fn process(
         {
             return Vec::new();
         }
+        drop(batch);
         let prior = remaining.len();
         remaining.clear();
         for (index, slot, receipt) in queued {
