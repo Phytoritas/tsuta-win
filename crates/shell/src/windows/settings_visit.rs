@@ -28,6 +28,20 @@ impl Frame {
     fn same_window(self, other: Self) -> bool {
         self.window == other.window && self.owner == other.owner && self.settings == other.settings
     }
+
+    // SystemSettings can spend longer than the arrival interval as a top-level
+    // window. Follow that exact client into its new frame, never a replacement
+    // client, another settings process, or a frame visible before activation.
+    fn reparented(self, before: &[HWND], roots: &[Frame]) -> Option<Self> {
+        let host = new_frame(before, roots)?;
+        (self.owner == self.settings
+            && self.window == self.content
+            && host.owner != self.owner
+            && host.settings == self.settings
+            && host.content == self.content
+            && host.window != self.window)
+            .then_some(host)
+    }
 }
 
 fn visible(window: HWND) -> bool {
@@ -216,6 +230,7 @@ impl Arrival {
 pub struct SettingsVisit {
     images: Option<Images>,
     frame: Option<Frame>,
+    before: Vec<HWND>,
 }
 
 impl SettingsVisit {
@@ -225,6 +240,7 @@ impl SettingsVisit {
         let mut visit = Self {
             images: Images::system(),
             frame: None,
+            before: Vec::new(),
         };
         let before = visit.images.as_ref().and_then(|images| {
             // The companion bar and Explorer can reorder windows while a
@@ -254,6 +270,7 @@ impl SettingsVisit {
                     match arrival.observe(&before, &frames, Instant::now()) {
                         Ok(Some(frame)) => {
                             visit.frame = Some(frame);
+                            visit.before = before;
                             break;
                         }
                         Ok(None) => {}
@@ -280,7 +297,11 @@ impl SettingsVisit {
 
     /// Even if the app detached, its host frame can still be on screen.
     pub fn disappeared(&self) -> bool {
-        self.frame.is_some_and(|frame| !visible(frame.window))
+        self.frame.is_some_and(|frame| {
+            !visible(frame.window)
+                || (frame.owner == frame.settings
+                    && !visible(unsafe { GetAncestor(frame.window, GA_ROOT) }))
+        })
     }
 
     pub fn clear(&self) -> bool {
@@ -296,6 +317,16 @@ impl SettingsVisit {
         let (Some(images), Some(frame)) = (&self.images, self.frame) else {
             return false;
         };
+        let reparented = unsafe { GetAncestor(frame.window, GA_ROOT) } != frame.window;
+        let frame = if reparented {
+            let Some(roots) = windows() else { return false };
+            let Some(host) = frame.reparented(&self.before, &images.frames(&roots)) else {
+                return false;
+            };
+            host
+        } else {
+            frame
+        };
         let window = frame.window;
         // Pin both PIDs across the last identity check and the post.
         let (Some(_host), Some(_app)) = (
@@ -305,7 +336,9 @@ impl SettingsVisit {
             return false;
         };
         let current = images.frame(window);
-        let Some(live) = current.filter(|live| frame.same_window(*live)) else {
+        let Some(live) = current.filter(|live| {
+            frame.same_window(*live) && (!reparented || live.content == frame.content)
+        }) else {
             note(format_args!("Settings frame changed {current:?}"));
             return false;
         };
@@ -391,6 +424,16 @@ mod tests {
             content: HWND(3usize as _),
             ..host
         };
+        assert_eq!(core.reparented(&[], &[host]), Some(host));
+        assert_eq!(core.reparented(&[host.window], &[host]), None);
+        assert_eq!(core.reparented(&[], &[host, core]), None);
+        assert_eq!(core.reparented(&[], &[refreshed]), None);
+        assert_eq!(host.reparented(&[], &[core]), None);
+        let reused = Frame {
+            settings: Id { started: 81, ..app },
+            ..host
+        };
+        assert_eq!(core.reparented(&[], &[reused]), None);
         let mut seen = Arrival::default();
         for (ms, current) in [
             (0, &[core][..]),

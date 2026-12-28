@@ -88,7 +88,8 @@ fn lookup(owner: &str) -> io::Result<Reader> {
 pub(crate) fn applied(owner: &str, expected: &Path) -> io::Result<bool> {
     let reader = lookup(owner)?;
     let Some(task) = &reader.existing else { return Ok(false) };
-    Ok(executable(task, owner)?.as_deref() == Some(expected) && unsafe { task.Enabled()?.as_bool() })
+    Ok(executable(task, owner)?.as_deref() == Some(expected)
+        && unsafe { task.Enabled()?.as_bool() && matches!(task.State()?, TASK_STATE_RUNNING | TASK_STATE_QUEUED) })
 }
 
 /// Check the name before saving any intent to take ownership. A foreign replacement
@@ -140,6 +141,47 @@ fn stop(task: &IRegisteredTask) -> io::Result<()> {
 }
 
 impl Reader {
+    // Run only acknowledges the scheduling request. During a live upgrade the
+    // replacement can exit before the previous reader's resources are released.
+    // Confirm a sustained start here, never on the taskbar or at normal login.
+    fn start(&self, owner: &str, exe: &Path) -> io::Result<()> {
+        let mut last_result = 0;
+        for attempt in 0..3 {
+            let task = unsafe { self.root.GetTask(&self.name)? };
+            if executable(&task, owner)?.as_deref() != Some(exe) || !unsafe { task.Enabled()?.as_bool() } {
+                return Err(io::Error::other("The file reader registration changed"));
+            }
+            if !active(&task)? {
+                unsafe { task.Run(&VARIANT::default())? };
+            }
+            let started = Instant::now();
+            let mut running = None;
+            loop {
+                let state = unsafe { task.State()? };
+                if state == TASK_STATE_RUNNING {
+                    let since = running.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= Duration::from_millis(750) {
+                        return Ok(());
+                    }
+                } else {
+                    running = None;
+                    if state == TASK_STATE_READY && started.elapsed() >= Duration::from_secs(1) && !active(&task)? {
+                        last_result = unsafe { task.LastTaskResult()? };
+                        break;
+                    }
+                }
+                if started.elapsed() >= Duration::from_secs(12) {
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, "The file reader did not start"));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if attempt < 2 {
+                std::thread::sleep(Duration::from_millis(250 << attempt));
+            }
+        }
+        Err(io::Error::other(format!("The file reader exited during startup ({last_result})")))
+    }
+
     pub(crate) fn set(&self, owner: &str, wanted: Option<&Path>) -> io::Result<()> {
         unsafe {
             let flags = if let Some(task) = &self.existing {
@@ -161,16 +203,8 @@ impl Reader {
                 // Let the pane inspect the task without granting the account start, stop or write access.
                 let rights = VARIANT::from(format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;{owner})").as_str());
                 let empty = VARIANT::default();
-                let task = self.root.RegisterTask(
-                    &self.name,
-                    &definition,
-                    flags.0,
-                    &system,
-                    &empty,
-                    TASK_LOGON_SERVICE_ACCOUNT,
-                    &rights,
-                )?;
-                task.Run(&empty)?;
+                self.root.RegisterTask(&self.name, &definition, flags.0, &system, &empty, TASK_LOGON_SERVICE_ACCOUNT, &rights)?;
+                self.start(owner, exe)?;
             }
             Ok(())
         }
