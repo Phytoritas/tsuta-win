@@ -222,44 +222,43 @@ fn write_columns(
 fn write_packed(out: &mut File, index: &Index, pause: impl Fn()) -> std::io::Result<Place> {
     let shape = index.packed_shape();
     let place = Place::for_shape(shape, 0);
-    let mut cursor = place.columns().map(|(begin, _)| begin);
-    let table = index.packed_blocks(|batch| {
-        pause();
-        for (pos, bytes) in cursor.iter_mut().zip(columns(batch)) {
-            if !bytes.is_empty() {
-                out.seek(SeekFrom::Start(*pos))?;
-                out.write_all(bytes)?;
-                *pos += bytes.len() as u64;
-            }
+    let layout = place.columns();
+    let mut column = 0;
+    let mut written = 0;
+    let mut sum = 0;
+    let mut state = lanes(sum);
+    // Version 6 chains each column into the next. Write in that same
+    // order so the filesystem need not fill large gaps or reread the data.
+    let invalid = std::io::ErrorKind::InvalidData;
+    index.packed_columns(|bytes, last| {
+        let &(start, size) = layout.get(column).ok_or(invalid)?;
+        if written == 0 {
+            out.seek(SeekFrom::Start(start))?;
+        }
+        written += bytes.len() as u64;
+        if written > size || (last && written != size) {
+            return Err(invalid.into());
+        }
+        let mut rest = &[][..];
+        for part in bytes.chunks(1 << 20) {
+            pause();
+            out.write_all(part)?;
+            let (blocks, trailing) = part.as_chunks::<32>();
+            mix(&mut state, blocks);
+            rest = trailing;
+        }
+        if last {
+            sum = finish(state, rest, size as usize);
+            state = lanes(sum);
+            written = 0;
+            column += 1;
+        } else if !rest.is_empty() {
+            return Err(invalid.into());
         }
         Ok(())
     })?;
-    out.seek(SeekFrom::Start(cursor[6]))?;
-    out.write_all(table.as_bytes())?;
-    cursor[6] += table.as_bytes().len() as u64;
-    drop(table);
-
-    // Version 6 chains the check of each column into the following one.
-    // Read sequentially through a fixed buffer, not a second resident copy.
-    let mut buffer = vec![0; 1 << 20];
-    let mut sum = 0;
-    for ((start, bytes), end) in place.columns().into_iter().zip(cursor) {
-        if end != start + bytes {
-            return Err(std::io::ErrorKind::InvalidData.into());
-        }
-        out.seek(SeekFrom::Start(start))?;
-        let mut state = lanes(sum);
-        let mut left = bytes as usize;
-        while left > buffer.len() {
-            pause();
-            out.read_exact(&mut buffer)?;
-            mix(&mut state, buffer.as_chunks::<32>().0);
-            left -= buffer.len();
-        }
-        out.read_exact(&mut buffer[..left])?;
-        let (blocks, rest) = buffer[..left].as_chunks::<32>();
-        mix(&mut state, blocks);
-        sum = finish(state, rest, bytes as usize);
+    if column != layout.len() || written != 0 {
+        return Err(invalid.into());
     }
     Ok(Place::for_shape(shape, sum))
 }
@@ -560,7 +559,7 @@ mod tests {
             let name = if id == 32767 {
                 "경로".repeat(130)
             } else {
-                format!("Series-{id}.tif")
+                format!("Series-field-{id}.tif")
             };
             let n = index.put(parent, &wide(&name), is_dir, id, id as i64).0;
             if is_dir {
@@ -573,7 +572,8 @@ mod tests {
         let clean = index.compact();
         let tail = tail(&Recent::default(), &[(1, vec![7; 11])]);
         let packed = save(&reference, &clean, &tail, None).unwrap();
-        // Exactly two full blocks, then a short last block after one more entry.
+        // A full scalar buffer, multiple spelling and feature buffers, then
+        // a short last block in every column after one more entry.
         for short in [false, true] {
             if short {
                 index.put(parent, &wide("final.txt"), false, 0, 0);

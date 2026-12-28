@@ -5,7 +5,7 @@
 //! pass from the front carries anything from folders down to their entries.
 
 use crate::{
-    column::Column,
+    column::{Column, Plain},
     keys::{self, Coded, NEXT_NAME, Rest},
     kind::Kind,
     matching::{self, Name, PAD},
@@ -519,8 +519,8 @@ impl Index {
         // to make the same pages private again would waste disk traffic.
     }
 
-    fn append_to(&self, id: usize, fresh: &mut Index, parent: u32, offset: u32) {
-        fresh.begin.push(offset + fresh.names.len() as u32);
+    fn append_to(&self, id: usize, fresh: &mut Index, parent: u32) {
+        fresh.begin.push(fresh.names.len() as u32);
         fresh.names.extend(&self.names[self.extent(id)]);
         fresh.length.push(self.length[id]);
         fresh.about.push(self.about[id]);
@@ -556,10 +556,27 @@ impl Index {
         (self.count(), names, self.table_size())
     }
 
-    pub(crate) fn packed_blocks(
+    // Complete one column at a time in file order. Only the last part may
+    // end between checksum blocks. The caller never needs to reread the file.
+    pub(crate) fn packed_columns(
         &self,
-        mut write: impl FnMut(&Index) -> std::io::Result<()>,
-    ) -> std::io::Result<Column<u32>> {
+        mut part: impl FnMut(&[u8], bool) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        fn values<T: Plain>(
+            entries: impl Iterator<Item = T>,
+            part: &mut impl FnMut(&[u8], bool) -> std::io::Result<()>,
+        ) -> std::io::Result<()> {
+            let mut buffer = Column::default();
+            for entry in entries {
+                buffer.push(entry);
+                if buffer.len() == 65_536 {
+                    part(buffer.as_bytes(), false)?;
+                    buffer.truncate(0);
+                }
+            }
+            part(buffer.as_bytes(), true)
+        }
+
         let numbers = PackedNumbers::new(self);
         let lookup = || {
             let mut table = Column::filled(self.table_size(), NONE);
@@ -569,8 +586,6 @@ impl Index {
             }
             table
         };
-        // One background helper builds the reverse lookup while the writer
-        // packs the data. On constrained hosts the same work runs inline.
         std::thread::scope(|scope| {
             let helper = std::thread::Builder::new()
                 .name("index lookup".into())
@@ -578,38 +593,57 @@ impl Index {
                     crate::scan::below_normal();
                     lookup()
                 });
-            let mut batch = Index::default();
-            let mut offset = 0;
+            // Spellings are variable-length. Keep at most 31 bytes across
+            // writes, even when the next long name crosses the boundary.
+            let mut names = Vec::with_capacity((1 << 20) + 4096);
             for id in self.survivors() {
-                let at = batch.len();
-                self.append_to(id, &mut batch, numbers.get(self.parent[id]), offset);
-                self.append_features(id, &mut batch, at);
-                // Only a full sieve block can be flushed before the final block.
-                if batch.len().is_multiple_of(crate::sieve::BLOCK)
-                    && (batch.len() >= 32_768 || batch.names.len() >= 4 << 20)
-                {
-                    write(&batch)?;
-                    offset += batch.names.len() as u32;
-                    batch.names.truncate(0);
-                    batch.begin.truncate(0);
-                    batch.length.truncate(0);
-                    batch.about.truncate(0);
-                    batch.parent.truncate(0);
-                    batch.size.truncate(0);
-                    batch.time.truncate(0);
-                    batch.bits.truncate(0);
-                    batch.rows.truncate(0);
+                names.extend_from_slice(&self.names[self.extent(id)]);
+                if names.len() >= 1 << 20 {
+                    let end = names.len() & !31;
+                    part(&names[..end], false)?;
+                    names.drain(..end);
                 }
             }
-            batch.names.extend(&[0; PAD]);
-            write(&batch)?;
-            match helper {
+            names.extend_from_slice(&[0; PAD]);
+            part(&names, true)?;
+            drop(names);
+            let mut offset = 0u32;
+            values(
+                self.survivors().map(|id| {
+                    let begin = offset;
+                    offset += self.extent(id).len() as u32;
+                    begin
+                }),
+                &mut part,
+            )?;
+            values(
+                self.survivors().map(|id| numbers.get(self.parent[id])),
+                &mut part,
+            )?;
+            values(self.survivors().map(|id| self.size[id]), &mut part)?;
+            values(self.survivors().map(|id| self.time[id]), &mut part)?;
+            values(self.survivors().map(|id| self.bits[id]), &mut part)?;
+            let table = match helper {
                 Ok(worker) => worker
                     .join()
-                    .map_err(|_| std::io::Error::other("index lookup failed")),
-                Err(_) => Ok(lookup()),
+                    .map_err(|_| std::io::Error::other("index lookup failed"))?,
+                Err(_) => lookup(),
+            };
+            part(table.as_bytes(), true)
+        })?;
+        drop(numbers);
+        values(self.survivors().map(|id| self.length[id]), &mut part)?;
+        values(self.survivors().map(|id| self.about[id]), &mut part)?;
+        let mut batch = Index::default();
+        const GROUP: usize = 16 * crate::sieve::BLOCK;
+        for (new, id) in self.survivors().enumerate() {
+            self.append_features(id, &mut batch, new % GROUP);
+            if (new + 1).is_multiple_of(GROUP) {
+                part(batch.rows.as_bytes(), false)?;
+                batch.rows.truncate(0);
             }
-        })
+        }
+        part(batch.rows.as_bytes(), true)
     }
 
     /// A copy without gaps in the smallest memory.
@@ -618,7 +652,7 @@ impl Index {
         fresh.names.truncate(0);
         let numbers = PackedNumbers::new(self);
         for (new, id) in self.survivors().enumerate() {
-            self.append_to(id, &mut fresh, numbers.get(self.parent[id]), 0);
+            self.append_to(id, &mut fresh, numbers.get(self.parent[id]));
             self.append_features(id, &mut fresh, new);
         }
         fresh.names.extend(&[0; PAD]);
