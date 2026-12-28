@@ -477,8 +477,19 @@ mod tests {
         let original = unsafe { SHAppBarMessage(ABM_GETTASKBARPOS, &mut data) };
         let area_before = data.rc;
         let started = std::time::Instant::now();
-        let host = Window::new(link.clone()).unwrap();
-        let ours = unsafe { FindWindowW(CLASS, None) }.ok() == Some(host.handle);
+        // Use the same separate listener as real clients. A same-thread
+        // SendMessage looks posted to InSendMessage and cannot test a reply.
+        let host = Host::start(link.clone()).unwrap();
+        let on_host = |work: fn(&Window)| {
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            host._pump.run(move |window| {
+                work(window);
+                let _ = tx.send(window.handle.0 as isize);
+            });
+            rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap()
+        };
+        let handle = on_host(|_| {});
+        let ours = unsafe { FindWindowW(CLASS, None) }.is_ok_and(|w| w.0 as isize == handle);
         if !ours {
             drop(host);
             panic!("the temporary host did not take first place");
@@ -487,14 +498,9 @@ mod tests {
         data.rc = RECT::default();
         let through = appbar(ABM_GETTASKBARPOS, &mut data);
         let through_area = data.rc;
-        assert_ne!(
-            unsafe { SHQueryUserNotificationState() }.map(|state| state.0),
-            Ok(0)
-        );
-        assert_eq!(
-            super::super::bounds(host.handle.0 as isize),
-            Some(area_before.into())
-        );
+        let state = unsafe { SHQueryUserNotificationState() }.unwrap();
+        assert_ne!(state.0, 0);
+        assert_eq!(super::super::bounds(handle), Some(area_before.into()));
         let state = unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data) };
         let call =
             |message, item: &NOTIFYICONDATAW| unsafe { Shell_NotifyIconW(message, item) }.as_bool();
@@ -514,7 +520,11 @@ mod tests {
         icon.hIcon = next;
         assert!(call(NIM_MODIFY, &icon));
         // The picture comes with the timer, at the latest after these rounds.
-        (0..late::ROUNDS_BEHIND_ARROW).for_each(|_| host.relay.next_round(host.handle));
+        on_host(|window| {
+            for _ in 0..late::ROUNDS_BEHIND_ARROW {
+                window.relay.next_round(window.handle);
+            }
+        });
         buttons.clear();
         link.merge(&mut buttons);
         let changed = buttons.iter().find(|button| button.id == id).unwrap();
