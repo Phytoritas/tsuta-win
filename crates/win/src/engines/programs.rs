@@ -129,7 +129,8 @@ impl Engines {
                     return;
                 };
                 if entry.settings {
-                    reply.commands.push(Command::System(crate::session::Action::Page("startupapps")));
+                    // Only this row explicitly promises the Windows-only switch.
+                    reply.commands.push(Command::System(crate::session::Action::NativePage("startupapps")));
                 } else if state.programs.busy.is_none() {
                     state.programs.busy = Some(key.clone());
                     reply.change(What::Programs);

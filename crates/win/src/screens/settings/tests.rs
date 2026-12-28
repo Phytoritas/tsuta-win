@@ -268,7 +268,11 @@ fn installed_desktop_apps_filter_locally_by_name_and_publisher_and_keep_the_wind
     let mut walk = Walk::new(Page::Apps, 1100., 800.);
     walk.click("Installed desktop apps");
     assert_eq!(Page::Software.parent(), Page::Apps);
-    let listed = |walk: &Walk, app: &str| walk.named().iter().any(|n| n.role == Role::Text && n.name.starts_with(app));
+    // The rail has an entry called Tsuta Win as well, without a publisher.
+    let listed = |walk: &Walk, app: &str| {
+        let start = format!("{app} · ");
+        walk.named().iter().any(|n| n.role == Role::Entry(false) && n.name.starts_with(&start))
+    };
     let field =
         |walk: &Walk| walk.named().iter().any(|n| n.name == "Search by app or publisher" && matches!(n.role, Role::Field(_)));
     assert!(field(&walk));
@@ -289,6 +293,56 @@ fn installed_desktop_apps_filter_locally_by_name_and_publisher_and_keep_the_wind
     walk.click("Installed apps");
     assert!(matches!(walk.shown.orders.commands.pop(), Some(Command::System(Action::NativePage("appsfeatures")))));
     assert!(walk.shown.orders.close);
+}
+
+#[test]
+fn an_app_unfolds_and_asks_first_and_the_preview_never_opens_its_setup() {
+    let _turn = words::speak(Language::English);
+    let mut walk = Walk::new(Page::Apps, 1100., 800.);
+    walk.click("Installed desktop apps");
+    let shows = |walk: &Walk, name: &str, role: Role| walk.named().iter().any(|n| n.name.starts_with(name) && n.role == role);
+    let asks = |walk: &Walk| shows(walk, "Cancel", Role::Button) && !shows(walk, "Back", Role::Button);
+    walk.click("By size");
+    assert!(shows(&walk, "By size", Role::Entry(true)) && shows(&walk, "By name", Role::Entry(false)));
+    walk.click("Paint");
+    assert!(shows(&walk, "Paint", Role::Entry(true)));
+    assert!(shows(&walk, "Publisher · Microsoft", Role::Text) && shows(&walk, "Size · 24.0 MB", Role::Text));
+    assert!(!shows(&walk, "Change", Role::Button) && !shows(&walk, "Repair", Role::Button));
+    // The question begins on Cancel, and Escape answers it in the same way.
+    for key in [Key::Enter, Key::Escape] {
+        walk.click("Uninstall · Paint");
+        assert!(asks(&walk) && !shows(&walk, "Tsuta Win", Role::Entry(false)));
+        walk.key(key);
+        assert!(!asks(&walk) && shows(&walk, "Paint", Role::Entry(true)));
+        assert!(walk.shown.orders.commands.is_empty());
+    }
+    walk.click("Uninstall · Paint");
+    walk.key(Key::Right);
+    walk.key(Key::Enter);
+    assert!(matches!(walk.shown.orders.commands.pop(), Some(Command::Say(_))));
+    assert!(!asks(&walk) && walk.shown.orders.jobs.is_empty() && !walk.shown.orders.close);
+    // An app without a safe way to change it leads to Windows instead.
+    walk.click("Studio Fonts");
+    assert!(shows(&walk, "Paint", Role::Entry(false)) && !shows(&walk, "Uninstall", Role::Button));
+    assert!(shows(&walk, "Version · Not provided", Role::Text) && shows(&walk, "Manage in Windows Settings", Role::Button));
+    assert!(!shows(&walk, "Installed apps", Role::Button) && shows(&walk, "Programs and Features", Role::Button));
+    walk.key(Key::Escape);
+    assert!(shows(&walk, "Studio Fonts", Role::Entry(false)));
+    assert!(shows(&walk, "Installed apps", Role::Button));
+    // A search that hides the selection ends it, so one Escape clears the search.
+    walk.click("Paint");
+    let ctrl = Mods { ctrl: true, ..Mods::default() };
+    assert_eq!(walk.shown.key(&walk.state, &mut walk.canvas, Key::Letter('F'), ctrl), Pressed::Done);
+    assert!(walk.shown.letters(&walk.state, &mut walk.canvas, "phytoritas"));
+    assert!(!shows(&walk, "Paint", Role::Entry(true)) && shows(&walk, "Clear search", Role::Button));
+    walk.key(Key::Escape);
+    assert!(shows(&walk, "Paint", Role::Entry(false)) && !shows(&walk, "Clear search", Role::Button));
+    // Another page forgets the selection.
+    walk.click("Tsuta Win · ");
+    walk.click("Parent settings");
+    walk.click("Installed desktop apps");
+    assert!(shows(&walk, "Tsuta Win · ", Role::Entry(false)) && !shows(&walk, "Uninstall", Role::Button));
+    assert!(walk.shown.orders.commands.is_empty() && walk.shown.orders.jobs.is_empty());
 }
 
 #[test]

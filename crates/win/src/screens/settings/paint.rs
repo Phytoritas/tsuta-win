@@ -54,7 +54,39 @@ impl Pane {
             c.text(&row.name, area.inset(4., 0.), parts::bold(13.).aligned(Align::Center), d.ink_soft);
             return;
         }
-        let chosen = matches!(row.face, Face::Choice(true));
+        match row.face {
+            Face::Chip(on) => {
+                c.round(area, 8., if on { d.theme.side_chosen } else { d.fill });
+                if on {
+                    c.outline(area, 8., 1., d.accent);
+                }
+                self.touch(c, spot, v);
+                let style = if on { parts::bold(13.) } else { parts::text(13.) };
+                c.text(&row.name, area.inset(4., 0.), style.aligned(Align::Center), if on { d.ink } else { d.ink_soft });
+                return;
+            }
+            Face::Fact => {
+                c.round(area, 8., d.fill);
+                let line = |dy, h| Rect::new(area.x + 6., area.y + dy, (area.w - 12.).max(1.), h);
+                c.text(&row.name, line(8., 18.), parts::fact(dark).aligned(Align::Center), d.ink_soft);
+                c.text(&row.note, line(27., 21.), parts::bold(13.).aligned(Align::Center), d.ink);
+                return;
+            }
+            Face::Button(removes) => {
+                let ink = if removes { d.theme.danger } else { d.ink };
+                c.round(area, 8., d.fill_strong);
+                c.outline(area, 8., 1., d.line);
+                self.touch(c, spot, v);
+                let style = parts::bold(13.5);
+                let width = (c.width(&row.name, style) + 2.).min((area.w - 40.).max(1.));
+                let left = area.center().x - (width + 24.) / 2.;
+                parts::sign(c, row.icon, Rect::new(left, area.center().y - 8., 16., 16.), ink);
+                c.text(&row.name, Rect::new(left + 24., area.y, width, area.h), style, ink);
+                return;
+            }
+            _ => {}
+        }
+        let chosen = matches!(row.face, Face::Choice(true) | Face::Entry(true));
         c.round(area, 8., if chosen { d.band } else { d.fill });
         if chosen {
             c.outline(area, 8., 1., d.accent);
@@ -122,6 +154,11 @@ impl Pane {
                     c.round(Rect { w: value * width, ..bar }, 2., if value >= 0.9 { d.warm } else { d.accent });
                 }
             }
+            Face::Entry(open) => {
+                end -= 24.;
+                let sign = if open { Icon::Up } else { Icon::Down };
+                parts::sign(c, sign, Rect::new(end + 8., y - 8., 16., 16.), d.ink_soft);
+            }
             _ if row.enabled() => {
                 end -= 24.;
                 let sign = if row.external() { Icon::Sharing } else { Icon::Right };
@@ -188,7 +225,7 @@ impl Pane {
             (Spot::Back, Icon::Back, self.can_back() && !self.modal()),
             (Spot::Parent, Icon::Up, self.page != Page::Home && !self.modal()),
             (Spot::Forward, Icon::Forward, !self.future.is_empty() && !self.modal()),
-            (Spot::Refresh, Icon::Refresh, !self.loading && !self.modal()),
+            (Spot::Refresh, Icon::Refresh, self.can_refresh()),
             (Spot::Close, Icon::Close, true),
         ] {
             if enabled {
@@ -230,6 +267,8 @@ impl Pane {
         let body = self.body();
         let heading = if self.preview.is_some() {
             either("이 화면을 유지할까요?", "Keep these display settings?")
+        } else if let Some(title) = self.software.title() {
+            title
         } else if !self.field.text().trim().is_empty() {
             either("검색 결과", "Search results")
         } else {
@@ -258,16 +297,23 @@ impl Pane {
             Spot::Row(i) => self.rows.get(i),
             _ => None,
         };
+        // Parts of an unfolded app stand for the app itself.
+        let row = row.filter(|row| !matches!(row.face, Face::Chip(_) | Face::Fact | Face::Button(_)));
+        let app = match row {
+            Some(row) => row.app(),
+            None => self.software.chosen(),
+        };
         let searching = !self.field.text().trim().is_empty();
         let selected = match row.map(|r| &r.act) {
             Some(Act::Go(page)) => *page,
             _ => self.page,
         };
-        let (icon, title) = match row {
-            Some(row) => (row.icon, row.name.as_str()),
-            None if searching => (Icon::Search, either("검색 결과", "Search results")),
-            None if selected == Page::Home => (Icon::Computer, either("내 PC", "This PC")),
-            None => (selected.info().0, selected.name()),
+        let (icon, title) = match (row, app) {
+            (Some(row), _) => (row.icon, row.name.as_str()),
+            (None, Some(app)) => (Icon::App, app.name.as_str()),
+            _ if searching => (Icon::Search, either("검색 결과", "Search results")),
+            _ if selected == Page::Home => (Icon::Computer, either("내 PC", "This PC")),
+            _ => (selected.info().0, selected.name()),
         };
         let image = Rect::new(area.x, area.y + 4., area.w, (area.h * 0.25).clamp(68., 132.));
         c.clipped(area, |c| {
@@ -292,6 +338,12 @@ impl Pane {
             let status = either("현재 상태", "Status");
             let on_off = |on| if on { either("켜짐", "On") } else { either("꺼짐", "Off") };
             let volume = || format!("{}%", words::percent(state.sounds.volume));
+            if let Some(app) = app {
+                for (name, value) in software::facts(app) {
+                    pair(name, &value);
+                }
+                return;
+            }
             if let Some(r) = row {
                 if r.external() {
                     pair(either("열리는 위치", "Opens in"), "Windows");
@@ -370,11 +422,17 @@ impl Pane {
                     }
                 }
                 Page::Software => {
-                    if let Some(apps) = &self.software {
+                    let apps = self.software.list();
+                    if !apps.is_empty() {
                         pair(either("데스크톱 앱", "Desktop apps"), &apps.len().to_string());
                         if searching {
-                            pair(either("검색 결과", "Matches"), &self.rows.len().saturating_sub(1).to_string());
+                            let found = self.rows.iter().filter(|row| row.app().is_some()).count();
+                            pair(either("검색 결과", "Matches"), &found.to_string());
                         }
+                        pair(
+                            either("확인된 크기 합계", "Total of known sizes"),
+                            self.software.known_size().as_deref().unwrap_or_default(),
+                        );
                     }
                 }
                 _ => {
@@ -458,7 +516,7 @@ impl Pane {
             if self.can_back() {
                 push(Spot::Back, either("뒤로", "Back").into(), Role::Button);
             }
-            if !self.loading {
+            if self.can_refresh() {
                 push(Spot::Refresh, either("새로 고침", "Refresh").into(), Role::Button);
             }
             if self.page != Page::Home {
@@ -483,7 +541,7 @@ impl Pane {
         push(Spot::Close, either("닫기", "Close").into(), Role::Button);
         for (i, row) in self.rows.iter().enumerate() {
             let role = match row.face {
-                Face::Choice(on) => Role::Entry(on),
+                Face::Choice(on) | Face::Entry(on) | Face::Chip(on) => Role::Entry(on),
                 Face::Switch(on) => Role::Switch(on),
                 Face::Level(n) => Role::Slider(f32::from(n) / 100.),
                 _ if !row.enabled() => Role::Text,

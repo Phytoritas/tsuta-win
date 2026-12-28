@@ -9,7 +9,7 @@ pub(super) fn append(rows: &mut Vec<Row>) {
         &[Mouse, Keyboard],
         &[Sound, Display],
         &[Network],
-        &[Software, Apps],
+        &[Apps, Detail("defaultapps"), Detail("optionalfeatures"), Detail("startupapps"), Detail("windowsupdate-history")],
         &[Storage],
         &[Accounts],
         &[Time, Access],
@@ -25,6 +25,7 @@ pub(super) fn append(rows: &mut Vec<Row>) {
         either("시간 및 접근성", "Time & access"),
     ];
     let mut sections = pages.map(|group| group.iter().map(|&p| Row::page(p, "")).collect::<Vec<_>>());
+    sections[4].insert(0, catalog::programs_and_features());
     let mut links = Vec::new();
     catalog::links(&mut links, Control);
     let mut rest = Vec::new();
@@ -42,7 +43,7 @@ pub(super) fn append(rows: &mut Vec<Row>) {
                 | "Microsoft.InternetOptions"
                 | "Microsoft.RemoteAppAndDesktopConnections"
                 | "Microsoft.PhoneAndModem" => Some(3),
-                "Microsoft.ProgramsAndFeatures" | "Microsoft.IndexingOptions" => Some(4),
+                "Microsoft.IndexingOptions" => Some(4),
                 "Microsoft.FolderOptions"
                 | "Microsoft.FileHistory"
                 | "Microsoft.StorageSpaces"

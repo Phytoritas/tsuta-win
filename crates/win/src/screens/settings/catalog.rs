@@ -1,7 +1,7 @@
 //! Tsuta's own destinations and explicit exits. Windows links deliberately
 //! bypass destination(), even when a native screen exists for the same URI.
 use super::*;
-use crate::deeds::windows::{ENTRIES, Entry};
+use crate::deeds::windows::{ENTRIES, Entry, applet, settings_command, shared_page};
 use crate::session::Action;
 use std::sync::LazyLock;
 use tsuta_shell::system::links;
@@ -152,7 +152,10 @@ pub(crate) fn destination(command: &Command) -> Option<Page> {
 }
 
 pub(super) fn target(action: Action) -> Option<Page> {
-    if !matches!(action, Action::Page(_) | Action::Applet(_) | Action::Tool("control.exe")) {
+    if let Action::Applet(id) = action {
+        return local(applet(id)?);
+    }
+    if !matches!(action, Action::Page(_) | Action::Tool("control.exe")) {
         return None;
     }
     let entry = ENTRIES.iter().find(|entry| entry.action == action)?;
@@ -161,13 +164,9 @@ pub(super) fn target(action: Action) -> Option<Page> {
 
 fn local(entry: &Entry) -> Option<Page> {
     use Page::*;
-    Some(match entry.action {
+    Some(match shared_page(entry.action) {
         Action::Tool("control.exe") => Control,
         Action::Applet("") => return None,
-        Action::Applet("Microsoft.Mouse") => Mouse,
-        Action::Applet("Microsoft.Keyboard") => Keyboard,
-        Action::Applet("Microsoft.Sound") => Sound,
-        Action::Applet("Microsoft.PowerOptions") => Power,
         Action::Applet(item) => Panel(item),
         Action::Page(name) => match name {
             "" => Home,
@@ -194,12 +193,8 @@ fn local(entry: &Entry) -> Option<Page> {
 /// corresponding Windows command is available only inside that destination.
 pub(super) fn group(action: Action) -> Option<Page> {
     use Page::*;
-    match action {
+    match shared_page(action) {
         Action::Applet("") => None,
-        Action::Applet("Microsoft.Mouse") => Some(Mouse),
-        Action::Applet("Microsoft.Keyboard") => Some(Keyboard),
-        Action::Applet("Microsoft.Sound") => Some(Sound),
-        Action::Applet("Microsoft.PowerOptions") => Some(Power),
         Action::Applet(_) => Some(Control),
         Action::Tool("control.exe") => None,
         Action::Tool(_) => Some(Control),
@@ -210,6 +205,7 @@ pub(super) fn group(action: Action) -> Option<Page> {
             | "nightlight"
             | "display-advancedgraphics"
             | "display-advancedgraphics-default"
+            | "connectabledevices"
             | "project" => Display,
             "sound" | "apps-volume" | "sound-devices" | "sound-defaultinputproperties" | "sound-defaultoutputproperties" => Sound,
             "powersleep" | "energyrecommendations" | "batterysaver" | "batterysaver-usagedetails" => Power,
@@ -291,10 +287,26 @@ fn score(term: &str, i: usize, name: &str) -> Option<(bool, bool, bool, usize)> 
 }
 
 pub(super) fn search(query: &str) -> Vec<Row> {
-    if let Some((scheme, _)) = query.trim().split_once(':')
-        && scheme.eq_ignore_ascii_case("ms-settings")
+    if let Some(action) = settings_command(query)
+        && let Some(page) = target(action)
     {
-        return action_for_uri(query.trim()).and_then(target).map(|page| Row::page(page, words::hub())).into_iter().collect();
+        if action == Action::Applet("Microsoft.ProgramsAndFeatures") {
+            return vec![programs_and_features().note(either("프로그램 제거 또는 변경", "Uninstall or change a program"))];
+        }
+        let note = entry_info(action).map(|(_, ko, en)| either(ko, en)).filter(|name| *name != page.name());
+        return vec![Row::page(page, note.unwrap_or_else(words::hub))];
+    }
+    // A malformed command must not turn into a real result after clean()
+    // discards punctuation (for example an applet's trailing comma).
+    if query.to_ascii_lowercase().contains(".cpl") {
+        return Vec::new();
+    }
+    if query
+        .trim()
+        .split_once(':')
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("ms-settings") || scheme.eq_ignore_ascii_case("shell"))
+    {
+        return Vec::new();
     }
     let term = clean(query);
     if term.is_empty() {
@@ -358,6 +370,12 @@ pub(super) fn search(query: &str) -> Vec<Row> {
         .collect()
 }
 
+pub(super) fn programs_and_features() -> Row {
+    let action = Action::Applet("Microsoft.ProgramsAndFeatures");
+    let (icon, ko, en) = entry_info(action).unwrap_or_else(|| Page::Software.info());
+    Row::new(icon, either(ko, en), Act::Go(Page::Software))
+}
+
 pub(super) fn label(entry: &Entry) -> &'static str {
     either(entry.names[0], entry.names[1])
 }
@@ -413,5 +431,148 @@ pub(super) fn links(rows: &mut Vec<Row>, page: Page) {
             rows.push(Row::caption(either("Windows에서 열기", "Open in Windows")));
         }
         rows.extend(advanced);
+    }
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+    use crate::deeds;
+    use trellis_words::Language;
+    use tsuta_index::{Date, Moment, Reader};
+
+    #[test]
+    fn programs_and_features_has_one_card_one_local_result_and_two_deliberate_exits() {
+        for (language, card) in [(Language::Korean, "프로그램 및 기능"), (Language::English, "Programs and Features")] {
+            let _turn = words::speak(language);
+            let mut rows = Vec::new();
+            control::append(&mut rows);
+            let mut cards = rows.iter().filter(|row| matches!(row.act, Act::Go(Page::Software)));
+            let programs = cards.next().expect("Programs card");
+            assert!(programs.face == Face::Item && programs.name == card && cards.next().is_none());
+            assert!(!rows.iter().any(|row| matches!(row.act, Act::Go(Page::Panel("Microsoft.ProgramsAndFeatures")))));
+            let mut exits = Vec::new();
+            links(&mut exits, Page::Software);
+            for action in [Action::Page("appsfeatures"), Action::Applet("Microsoft.ProgramsAndFeatures")] {
+                assert_eq!(target(action), Some(Page::Software));
+                assert_eq!(group(action), Some(Page::Software));
+                let native = match action {
+                    Action::Page(key) => Action::NativePage(key),
+                    Action::Applet(key) => Action::NativeApplet(key),
+                    _ => unreachable!(),
+                };
+                assert!(target(native).is_none());
+                let matches = exits
+                    .iter()
+                    .filter(|row| matches!(&row.act, Act::Send(cmd) if matches!(**cmd, Command::System(id) if id == native)));
+                assert_eq!(matches.count(), 1, "{native:?}");
+            }
+            for query in [
+                card,
+                "프로그램 제거 또는 변경",
+                "프로그램 추가/제거",
+                "Uninstall or change a program",
+                "Installed apps",
+                "앱 및 기능",
+                "appsfeatures",
+                "ms-settings:APPSFEATURES",
+                "Microsoft.ProgramsAndFeatures",
+                "appwiz.CPL",
+                " control.exe   APPWIZ.cpl ",
+                r#""control.exe" /NAME "Microsoft.ProgramsAndFeatures""#,
+                "control Programs and Features",
+                "shell:::{7B81BE6A-CE2B-4676-A29E-EB907A5126C5}",
+                "::{7b81be6a-ce2b-4676-a29e-eb907a5126c5}",
+            ] {
+                assert_eq!(settings_command(query).and_then(target), Some(Page::Software), "{query}");
+                let results = search(query);
+                assert!(matches!(results.as_slice(), [Row { act: Act::Go(Page::Software), .. }]), "{query}");
+            }
+        }
+    }
+
+    #[test]
+    fn start_search_offers_the_same_page_for_modern_classic_and_localized_names() {
+        let commands = deeds::commands();
+        let now = Moment { date: Date { year: 2026, month: 12, day: 28 }, minute: 100 };
+        let reader = Reader { now, folder: &|_| None, commands: &commands };
+        for query in [
+            "프로그램 및 기능",
+            "프로그램 제거 또는 변경",
+            "Programs and Features",
+            "Uninstall or change a program",
+            "control appwiz.cpl",
+            "control.exe /name Microsoft.ProgramsAndFeatures",
+            "appwiz.cpl",
+            "ms-settings:appsfeatures",
+        ] {
+            let deed = reader.read(query).commands.first().and_then(|hit| deeds::deed(hit.id));
+            assert_eq!(deed.and_then(|d| destination(&d.command)), Some(Page::Software), "{query}");
+        }
+    }
+
+    #[test]
+    fn every_registered_uri_applet_and_cpl_uses_the_catalog_without_an_external_launch() {
+        for entry in ENTRIES {
+            let command = match entry.action {
+                Action::Page(key) => format!("MS-SETTINGS:{key}"),
+                Action::Applet(key) => format!("control.exe /NAME {key}"),
+                _ => continue,
+            };
+            assert_eq!(settings_command(&command), Some(entry.action), "{command}");
+            let page = target(entry.action).expect("native destination");
+            let deed = deeds::windows::id_for_action(entry.action).and_then(deeds::deed);
+            assert_eq!(deed.and_then(|d| destination(&d.command)), Some(page), "{command}");
+            assert!(matches!(search(&command).as_slice(), [Row { act: Act::Go(p), .. }] if *p == page), "{command}");
+            for &file in entry.names.iter().filter(|name| name.ends_with(".cpl")) {
+                for line in [file.to_uppercase(), format!("control {file}"), format!("CONTROL.EXE \"{file}\"")] {
+                    assert_eq!(settings_command(&line), Some(entry.action), "{line}");
+                }
+                assert_eq!(target(Action::Applet(file)), Some(page));
+                let system = crate::session::tool_location(file).expect("Windows system directory");
+                assert_eq!(crate::session::known_tool(&system), Some(entry.action));
+                assert_eq!(crate::session::known_tool(&system.with_file_name("Other").join(file)), None);
+            }
+        }
+        assert_eq!(Page::Detail("connectabledevices").parent(), Page::Display);
+        assert_eq!(target(Action::Applet("appwiz.cpl")), Some(Page::Software));
+        assert_eq!(target(Action::NativeApplet("appwiz.cpl")), None);
+    }
+
+    #[test]
+    fn shell_roots_are_exact_and_extra_parameters_never_become_local_commands() {
+        for root in [
+            "shell:ControlPanelFolder",
+            r"shell:AppsFolder\Microsoft.Windows.ControlPanel",
+            "shell:::{26ee0668-a00a-44d7-9371-beb064c98683}",
+            "::{21EC2020-3AEA-1069-A2DD-08002B30309D}",
+            "::{5399E694-6CE5-4D6C-8FCE-1D8870FDCBA0}",
+        ] {
+            assert_eq!(settings_command(root).and_then(target), Some(Page::Control), "{root}");
+            assert_eq!(settings_command(&format!(r"{root}\child")), None);
+        }
+        for invalid in [
+            "ms-settings:appsfeatures?app=one",
+            "ms-settings:appsfeatures#app",
+            "appwiz.cpl,0",
+            "appwiz.cpl\0",
+            "appwiz.cpl /quiet",
+            r#""appwiz.cpl" /quiet"#,
+            "control appwiz.cpl,,2",
+            "control.exe /name Microsoft.ProgramsAndFeatures /page 1",
+            "control /name Microsoft.ProgramsAndFeatures\n",
+            "control /name Microsoft.Unknown",
+            r"control C:\other\appwiz.cpl",
+            r"C:\Windows\System32\appwiz.cpl",
+            r#""C:\Windows\System32\control.exe" appwiz.cpl"#,
+            "control appwiz.cpl & another",
+            "uninstall",
+            "shell:::{7B81BE6A-CE2B-4676-A29E-EB907A5126C5}extra",
+        ] {
+            assert_eq!(settings_command(invalid), None, "{invalid:?}");
+        }
+        for invalid in ["appwiz.cpl,", "APPWIZ.CPL,,2", "ms-settings:appsfeatures?", "shell:ControlPanelFolder#"] {
+            assert!(search(invalid).is_empty(), "{invalid}");
+        }
     }
 }

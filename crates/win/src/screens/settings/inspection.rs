@@ -1,6 +1,10 @@
 //! Slow, read-only information belongs to a specific visit. Never enumerate
 //! devices, contact the spooler or read permission choices on Win+I itself.
+mod inventory;
+mod saved;
 use super::*;
+use inventory::Inventory;
+use saved::Saved;
 use windows::{
     Devices::Enumeration::{DeviceClass, DeviceInformation},
     Win32::{
@@ -35,20 +39,33 @@ enum Query {
     Devices(DeviceClass),
     Input,
     Permission(&'static str),
+    Inventory(Inventory),
+    Saved(Saved),
+}
+
+#[cfg(test)]
+pub(super) fn reads_status(page: Page) -> bool {
+    Query::for_page(page).is_some()
 }
 
 impl Query {
     fn for_page(page: Page) -> Option<Self> {
         use Page::*;
+        if let Some(list) = Inventory::for_page(page) {
+            return Some(Self::Inventory(list));
+        }
+        if let Some(saved) = Saved::for_page(page) {
+            return Some(Self::Saved(saved));
+        }
         Some(match page {
-            Detail(
-                "dateandtime" | "regionlanguage" | "regionformatting" | "windowsupdate-activehours" | "quietmomentsscheduled",
-            )
+            Detail("dateandtime" | "regionlanguage" | "regionformatting" | "quietmomentsscheduled")
             | Panel("Microsoft.DateAndTime" | "Microsoft.RegionAndLanguage") => Self::Clock,
             Detail("printers") | Panel("Microsoft.DevicesAndPrinters") => Self::Printers,
-            Detail("sound-defaultinputproperties" | "sound-devices") => Self::Devices(DeviceClass::AudioCapture),
+            Detail(
+                "sound-defaultinputproperties" | "sound-devices" | "privacy-voiceactivation" | "easeofaccess-speechrecognition",
+            ) => Self::Devices(DeviceClass::AudioCapture),
             Detail("camera") => Self::Devices(DeviceClass::VideoCapture),
-            Detail("usb") => Self::Devices(DeviceClass::PortableStorageDevice),
+            Detail("usb" | "privacy-customdevices") => Self::Devices(DeviceClass::PortableStorageDevice),
             Detail("pen" | "devices-touch" | "easeofaccess-mousepointer") => Self::Input,
             Detail(name) => Self::Permission(capability(name)?),
             _ => return None,
@@ -56,6 +73,25 @@ impl Query {
     }
 
     fn read(self, korean: bool) -> Vec<(String, String)> {
+        let fallback = if korean { "확인할 수 없음" } else { "Unavailable" };
+        let mut rows = match self {
+            Self::Inventory(list) => list.read(korean).unwrap_or_else(|| vec![(list.title(korean).into(), fallback.into())]),
+            Self::Saved(saved) => {
+                let mut rows = saved.read(korean);
+                if matches!(saved, Saved::ActiveHours) {
+                    rows.extend(Self::Clock.details(korean));
+                }
+                rows
+            }
+            _ => self.details(korean),
+        };
+        if rows.is_empty() {
+            rows.push(((if korean { "현재 정보" } else { "Current information" }).into(), fallback.into()));
+        }
+        rows
+    }
+
+    fn details(self, korean: bool) -> Vec<(String, String)> {
         let mut rows = Vec::new();
         let word = |ko, en| if korean { ko } else { en };
         let mut add = |ko: &str, en: &str, value: String| {
@@ -64,6 +100,7 @@ impl Query {
             }
         };
         match self {
+            Self::Inventory(_) | Self::Saved(_) => unreachable!(),
             Self::Clock => {
                 let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
                 let result = unsafe { GetDynamicTimeZoneInformation(&mut zone) };
@@ -94,26 +131,43 @@ impl Query {
                     _ => word("확인할 수 없음", "Unavailable"),
                 };
                 add("이 계정에 저장된 기본 선택", "Saved account preference", value.to_string());
+                if let Some(path) = saved::library(name) {
+                    add("내 폴더", "My folder", path);
+                }
             }
             Self::Printers | Self::Devices(_) => {
                 let class = match self {
                     Self::Devices(class) => class,
                     _ => {
-                        let mut buffer = [0u16; 1024];
-                        let mut n = buffer.len() as u32;
-                        if unsafe { GetDefaultPrinterW(Some(PWSTR(buffer.as_mut_ptr())), &mut n) }.as_bool() {
-                            add("기본 프린터", "Default printer", text(&buffer));
+                        if let Some(printers) = Inventory::Printers.read(korean) {
+                            for (printer, driver) in printers {
+                                add(
+                                    "프린터",
+                                    "Printer",
+                                    if driver.is_empty() { printer } else { format!("{printer} · {driver}") },
+                                );
+                            }
+                        } else {
+                            let mut buffer = [0u16; 1024];
+                            let mut n = buffer.len() as u32;
+                            if unsafe { GetDefaultPrinterW(Some(PWSTR(buffer.as_mut_ptr())), &mut n) }.as_bool() {
+                                add("기본 프린터", "Default printer", text(&buffer));
+                            }
+                            add("프린터 목록", "Printer list", word("확인할 수 없음", "Unavailable").into());
                         }
                         DeviceClass::ImageScanner
                     }
                 };
+                let (ko, en) = match class {
+                    DeviceClass::AudioCapture => ("입력 장치", "Input device"),
+                    DeviceClass::VideoCapture => ("카메라", "Camera"),
+                    DeviceClass::ImageScanner => ("스캐너", "Scanner"),
+                    _ => ("이동식 저장 장치", "Portable storage device"),
+                };
                 if let Some(devices) = devices(class) {
-                    let (ko, en) = match class {
-                        DeviceClass::AudioCapture => ("입력 장치", "Input device"),
-                        DeviceClass::VideoCapture => ("카메라", "Camera"),
-                        DeviceClass::ImageScanner => ("스캐너", "Scanner"),
-                        _ => ("이동식 저장 장치", "Portable storage device"),
-                    };
+                    if devices.is_empty() {
+                        add(ko, en, word("감지되지 않음", "None detected").into());
+                    }
                     for (name, default) in devices {
                         if default {
                             add(ko, en, format!("{} · {name}", word("기본", "Default")));
@@ -121,6 +175,8 @@ impl Query {
                             add(ko, en, name);
                         }
                     }
+                } else {
+                    add(ko, en, word("확인할 수 없음", "Unavailable").into());
                 }
             }
         }
@@ -165,6 +221,32 @@ impl Inspection {
         let Some(page) = self.page else { return };
         if self.pending {
             rows.push(Row::caption(either("정보를 확인하고 있어요", "Checking details…")));
+        }
+        if self.rows.len() <= 6 {
+            self.show(rows, page);
+        }
+    }
+
+    /// Keep controls reachable without scrolling through an inventory.
+    pub(super) fn append_list(&self, rows: &mut Vec<Row>, page: Page) {
+        if self.page == Some(page) && self.rows.len() > 6 {
+            self.show(rows, page);
+        }
+    }
+
+    fn show(&self, rows: &mut Vec<Row>, page: Page) {
+        if self.rows.is_empty() {
+            return;
+        }
+        if let Some(list) = Inventory::for_page(page) {
+            let title = list.title(words::is_korean());
+            if self.rows.len() > 1 || self.rows[0].0 != title {
+                rows.push(Row::caption(title));
+            }
+        } else if matches!(page, Page::Detail("defaultapps" | "appsforwebsites")) {
+            rows.push(Row::caption(either("현재 기본 연결", "Current default associations")));
+        } else if page == Page::Detail("savelocations") {
+            rows.push(Row::caption(either("내 폴더 위치", "My folder locations")));
         }
         for (label, value) in &self.rows {
             rows.push(Row::new(page.info().0, label, Act::None).note(value));
@@ -249,6 +331,78 @@ fn capability(name: &str) -> Option<&'static str> {
 mod tests {
     use super::*;
     use crate::session::Action;
+    use trellis_words::Language;
+
+    #[test]
+    fn long_inventory_is_rendered_once_on_both_kinds_of_page() {
+        let _language = words::speak(Language::English);
+        let state = crate::demo::state(false);
+        for page in [Page::Detail("printers"), Page::Panel("Microsoft.DevicesAndPrinters"), Page::Panel("ncpa.cpl")] {
+            for count in [6, 7] {
+                let inspection = Inspection {
+                    page: Some(page),
+                    rows: (0..count).map(|id| (format!("Inventory {id}"), "device".into())).collect(),
+                    ..Inspection::default()
+                };
+                let pane = Pane { page, inspection, ..Pane::default() };
+                let rows = pane.contents(&state);
+                for id in 0..count {
+                    assert_eq!(rows.iter().filter(|r| r.name == format!("Inventory {id}")).count(), 1, "{page:?}");
+                }
+                if count > 6 {
+                    let first = rows.iter().position(Row::enabled).unwrap();
+                    let list = rows.iter().position(|r| r.name == "Inventory 0").unwrap();
+                    assert!(first < list, "{page:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn optional_features_and_privacy_have_targeted_readers_without_background_scans() {
+        use Page::*;
+        for page in [Home, Apps, System, Software, Control] {
+            assert!(Query::for_page(page).is_none());
+        }
+        assert!(matches!(Query::for_page(Detail("optionalfeatures")), Some(Query::Inventory(Inventory::Features))));
+        assert!(matches!(Query::for_page(Detail("windowsupdate-history")), Some(Query::Inventory(Inventory::Hotfixes))));
+        assert!(matches!(Query::for_page(Detail("network-advancedsettings")), Some(Query::Inventory(Inventory::Adapters))));
+        for page in [
+            Detail("search-permissions"),
+            Detail("privacy-speechtyping"),
+            Detail("autoplay"),
+            Panel("Microsoft.AutoPlay"),
+            Panel("Microsoft.FolderOptions"),
+        ] {
+            assert!(matches!(Query::for_page(page), Some(Query::Saved(Saved::Values(_)))), "{page:?}");
+        }
+        assert!(matches!(Query::for_page(Detail("appsforwebsites")), Some(Query::Saved(Saved::Associations(true)))));
+        assert!(matches!(Query::for_page(Detail("privacy-documents")), Some(Query::Permission("documentsLibrary"))));
+    }
+
+    #[test]
+    fn every_registered_detail_has_a_control_dynamic_value_or_targeted_visit_query() {
+        let _language = words::speak(Language::English);
+        let state = crate::demo::state(false);
+        for entry in crate::deeds::windows::ENTRIES {
+            let Some(page @ (Page::Detail(_) | Page::Panel(_))) = catalog::target(entry.action) else { continue };
+            let pane = Pane {
+                page,
+                snapshot: pc::Snapshot::sample(false),
+                preferences: preferences::Values::sample(),
+                ..Pane::default()
+            };
+            let rows = pane.contents(&state);
+            let local = rows.iter().any(|r| match &r.act {
+                Act::Go(Page::Choose(_) | Page::Modes(_)) => true,
+                Act::Go(_) => false,
+                Act::None => !r.note.is_empty() || matches!(r.face, Face::Gauge(_)),
+                Act::Send(command) => !matches!(**command, Command::Open(..) | Command::System(_) | Command::OpenTrellis),
+                _ => true,
+            });
+            assert!(local || reads_status(page), "Only navigation on {page:?}");
+        }
+    }
 
     #[test]
     fn only_registered_pages_request_data_and_late_readings_are_discarded() {

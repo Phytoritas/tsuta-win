@@ -151,6 +151,23 @@ fn is_system_app(hit: &Hit, tool: &str) -> bool {
         && crate::session::tool_location(tool).is_some_and(|path| hit.path.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
 }
 
+/// Only complete catalog requests outrank files. A normal filename, a
+/// fuzzy match or a type filter still selects the best file first.
+fn exact_setting(text: &str, hits: &[Hit], state: &State) -> Option<CommandId> {
+    use deeds::windows::{id_for_action, settings_command};
+    let id = id_for_action(settings_command(text)?)?;
+    offer_command(id, hits, state).then_some(id)
+}
+
+// Programs and Features and Installed apps have different explicit Windows
+// exits, but the same Tsuta screen. List it once without dropping any files.
+fn different_setting(id: CommandId, first: Option<CommandId>) -> bool {
+    use deeds::windows::{ENTRIES, FIRST, shared_page};
+    let Some(first) = first else { return true };
+    let Some(entry) = id.checked_sub(FIRST).and_then(|n| ENTRIES.get(n as usize)) else { return true };
+    shared_page(entry.action) != shared_page(ENTRIES[(first - FIRST) as usize].action)
+}
+
 /// The list for a line. Without an answer there is only what the program knows by itself.
 pub fn read(text: &str, answer: Option<&Answer>, state: &State) -> Vec<Row> {
     if text.trim().is_empty() {
@@ -163,14 +180,22 @@ pub fn read(text: &str, answer: Option<&Answer>, state: &State) -> Vec<Row> {
     let mut rows = match &answer.line.reading {
         Reading::Empty => return at_first(Some(answer), state),
         Reading::Files(_) => return files(text, answer, state),
-        Reading::Command => answer
-            .line
-            .commands
-            .iter()
-            .filter(|called| offer_command(called.id, &answer.hits, state))
-            .take(2 * BESIDE)
-            .map(|called| Row::Deed(called.id))
-            .collect(),
+        Reading::Command => {
+            let first = exact_setting(text, &answer.hits, state);
+            first
+                .into_iter()
+                .chain(
+                    answer
+                        .line
+                        .commands
+                        .iter()
+                        .map(|called| called.id)
+                        .filter(|&id| different_setting(id, first) && offer_command(id, &answer.hits, state)),
+                )
+                .take(2 * BESIDE)
+                .map(Row::Deed)
+                .collect()
+        }
         reading => told(text, reading),
     };
     if !answer.hits.is_empty() {
@@ -258,7 +283,7 @@ fn section(name: &str, entries: impl Iterator<Item = Row>, rows: &mut Vec<Row>) 
     }
 }
 
-/// The best hit comes first. Open windows and deeds with the same words stand below it, then all other hits.
+/// Keep every file and its context menu, including when a setting comes first.
 fn files(text: &str, answer: &Answer, state: &State) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut beside = Vec::new();
@@ -272,10 +297,12 @@ fn files(text: &str, answer: &Answer, state: &State) -> Vec<Row> {
     // Pictures permission. Keep the shortcut for explicit permission searches.
     let by_kind =
         !answer.hits.is_empty() && answer.line.files().is_some_and(|files| !files.kinds.is_empty() && files.words.is_empty());
+    let first = if by_kind { None } else { exact_setting(text, &answer.hits, state) };
     let deeds = answer
         .line
         .commands
         .iter()
+        .filter(|called| different_setting(called.id, first))
         .filter(|called| {
             !by_kind
                 || !matches!(
@@ -290,6 +317,16 @@ fn files(text: &str, answer: &Answer, state: &State) -> Vec<Row> {
     let also = told(text, meant(answer)).into_iter().take(BESIDE);
     section(either("이런 뜻일 수도 있어요", "It can also mean"), also, &mut beside);
     let hits = answer.hits.len();
+    if let Some(id) = first {
+        rows.push(Row::Head(either("가장 가까운 것", "Best match").to_owned()));
+        rows.push(Row::Deed(id));
+        rows.append(&mut beside);
+        if hits > 0 {
+            rows.push(Row::Head(count(answer)));
+            rows.extend((0..hits).map(Row::Hit));
+        }
+        return rows;
+    }
     match (hits, beside.is_empty()) {
         (0, true) => nothing(text, answer, state, &mut rows),
         (0, false) => rows = beside,
@@ -644,6 +681,39 @@ pub fn address(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn programs_and_features_is_one_exact_match_not_a_fuzzy_file_override() {
+        let _turn = words::speak(Language::Korean);
+        let state = crate::demo::state(false);
+        let file = Hit {
+            name: "appwiz.cpl".into(),
+            path: r"D:\Backup\appwiz.cpl".into(),
+            kind: Kind::Program,
+            modified: 0,
+            size: 0,
+            points: 0,
+        };
+        let hits = &[file];
+        let installed = exact_setting("ms-settings:appsfeatures", hits, &state).unwrap();
+        for text in [
+            "프로그램 및 기능",
+            "프로그램 제거 또는 변경",
+            "설치된 앱",
+            "control appwiz.cpl",
+            "appwiz.cpl",
+            "Uninstall or change a program",
+        ] {
+            let id = exact_setting(text, hits, &state).expect(text);
+            assert!(!different_setting(id, Some(installed)), "{text}");
+            assert!(different_setting(id, exact_setting("control.exe", hits, &state)));
+        }
+        for text in
+            ["사진", "프로그램", "앱 제", "uninstall", "ms-settings:appsfeatures?a", r"D:\Backup\appwiz.cpl", "appwiz.cpl /other"]
+        {
+            assert_eq!(exact_setting(text, hits, &state), None, "{text}");
+        }
+    }
 
     #[test]
     fn only_the_exact_installed_app_suppresses_a_duplicate_uac_command() {

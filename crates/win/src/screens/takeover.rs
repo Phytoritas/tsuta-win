@@ -166,7 +166,7 @@ impl Pane {
         match spot {
             Spot::Choice(i) => choice(PARTS[i]).1,
             Spot::Defaults => either("기본 앱", "Default apps"),
-            Spot::NotepadDefaults => either("메모장 기본 앱", "Notepad defaults"),
+            Spot::NotepadDefaults => either("Windows에서 연결", "Set in Windows"),
             Spot::Restore => either("모두 끄기", "Turn all off"),
             Spot::Apply if self.confirm => either("확인", "Confirm"),
             Spot::Apply => either("적용", "Apply"),
@@ -224,7 +224,7 @@ impl Pane {
         match spot {
             Spot::Choice(index) => self.on[index] = !self.on[index],
             Spot::Close => cx.orders.close(),
-            Spot::Defaults => cx.send(Command::System(crate::session::Action::NativePage("defaultapps"))),
+            Spot::Defaults => cx.send(Command::System(crate::session::Action::Page("defaultapps"))),
             Spot::NotepadDefaults => cx.send(Command::System(crate::session::Action::NativePage(NOTEPAD_PAGE))),
             Spot::Restore => self.on.fill(false),
             Spot::Apply if !confirmed => self.confirm = true,

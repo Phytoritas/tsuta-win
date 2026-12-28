@@ -15,6 +15,7 @@ use tsuta_win::settings;
 /// tsuta-win.exe --quit | --forget
 /// tsuta-win.exe --shell | --shell-live | --leave-shell
 /// tsuta-win.exe --open-settings ms-settings:display
+/// tsuta-win.exe --open-settings appwiz.cpl
 ///
 /// A trial bar lies above the other windows and changes nothing of Windows. It is the usual way as long as
 /// TaskbarGlass runs or TSUTA_HOME is set. Monitors count from 1. The program ends with 2 when another one runs

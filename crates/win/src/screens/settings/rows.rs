@@ -55,6 +55,12 @@ impl Row {
         matches!(&self.act, Act::Send(cmd) if matches!(**cmd,
             Command::Link(Wish::Wifi(_) | Wish::Bluetooth(_) | Wish::Hotspot(_) | Wish::Airplane(_))))
     }
+    pub(super) fn app(&self) -> Option<&pc::Software> {
+        match &self.act {
+            Act::App(app) => Some(app),
+            _ => None,
+        }
+    }
     pub(super) fn enabled(&self) -> bool {
         !matches!(self.act, Act::None)
     }
@@ -319,6 +325,9 @@ impl Pane {
         }
         if self.busy {
             return vec![Row::caption(either("변경 중이에요", "Applying changes…"))];
+        }
+        if let Some(rows) = self.software.question() {
+            return rows;
         }
         if self.page != Software && !self.field.text().trim().is_empty() {
             return catalog::search(self.field.text());
@@ -622,30 +631,19 @@ impl Pane {
             }
             Software => {
                 let query = self.field.text().trim().to_lowercase();
+                self.software.append(r, &query, s.session.real);
                 if query.is_empty() {
-                    catalog::links(r, Software);
+                    // An app that only Windows can change offers the same way out beside its name.
+                    let settings = |row: &Row| {
+                        matches!(&row.act, Act::Send(command)
+                            if matches!(**command, Command::System(Action::NativePage("appsfeatures"))))
+                    };
+                    let offered = r.iter().any(settings);
+                    let mut exits = Vec::new();
+                    catalog::links(&mut exits, Software);
+                    exits.retain(|row| !(offered && settings(row)));
+                    r.append(&mut exits);
                 }
-                let Some(entries) = &self.software else {
-                    if self.reading_software {
-                        r.push(Row::caption(either("앱 목록을 읽고 있어요", "Reading installed apps…")));
-                    }
-                    return;
-                };
-                let start = r.len();
-                for (app, info) in entries {
-                    if query.is_empty() || app.to_lowercase().contains(&query) || info.to_lowercase().contains(&query) {
-                        r.push(Row::new(Icon::App, app, Act::None).note(info));
-                    }
-                }
-                let count = r.len() - start;
-                let heading = if count == 0 {
-                    either("표시할 앱이 없어요", "No matching apps").to_owned()
-                } else if words::is_korean() {
-                    format!("데스크톱 앱 {count}개")
-                } else {
-                    format!("Desktop apps · {count}")
-                };
-                r.insert(start, Row::caption(heading));
             }
         }
     }

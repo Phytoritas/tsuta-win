@@ -198,6 +198,14 @@ fn open_folder(rows: &mut Vec<Row>, path: &std::path::Path) {
 
 fn selection(menu: &Menu, items: &[Entry], files: bool) -> Vec<Row> {
     let open = standard(items, "open", either("열기", "Open"), Icon::Sharing, 'O');
+    if let [one] = menu.items.as_slice()
+        && one.virtual_item
+        && open.enabled()
+        && let Some(path) = one.path.to_str()
+        && let Some(action) = crate::engines::virtual_settings(path)
+    {
+        return vec![Row::run(either("열기", "Open"), Icon::Gear, 'O', Command::System(action))];
+    }
     if menu.items.iter().any(|item| item.virtual_item) {
         return vec![open];
     }

@@ -44,8 +44,16 @@ impl Pane {
                 continue;
             }
             let radio = row.radio();
-            let tile = row.face == Face::Tile;
-            if !tile && !radio {
+            // The least width, the most columns and the height of what stands side by side.
+            let cell = match row.face {
+                _ if radio => Some((138., 4, 124.)),
+                Face::Tile => Some((193., 3, 98.)),
+                Face::Chip(_) => Some((100., 4, 34.)),
+                Face::Fact => Some((112., 4, 56.)),
+                Face::Button(_) => Some((112., 3, 42.)),
+                _ => None,
+            };
+            let Some((min_width, cap, h)) = cell else {
                 let step = match row.face {
                     Face::Caption => 38.,
                     _ if row.note.is_empty() => 45.,
@@ -55,16 +63,14 @@ impl Pane {
                 y += step;
                 start += 1;
                 continue;
-            }
-            let same = |r: &&Row| if radio { r.radio() } else { r.face == Face::Tile };
+            };
+            let kind = std::mem::discriminant(&row.face);
+            let same = |r: &&Row| if radio { r.radio() } else { std::mem::discriminant(&r.face) == kind };
             let count = self.rows[start..].iter().take_while(same).count();
-            let min_width = if radio { 138. } else { 193. };
-            let cap = if radio { 4 } else { 3 };
             let capacity = ((body.w / min_width) as usize).clamp(1, cap);
             let columns = count.div_ceil(count.div_ceil(capacity));
             let gap = 10.;
             let w = (body.w + gap) / columns as f32 - gap;
-            let h = if radio { 124. } else { 98. };
             for line in self.rows[start..start + count].chunks_mut(columns) {
                 let offset = (columns - line.len()) as f32 * (w + gap) * 0.5;
                 for (i, row) in line.iter_mut().enumerate() {
@@ -147,6 +153,12 @@ impl Pane {
         !self.field.text().is_empty() || !self.history.is_empty() || self.page != Page::Home
     }
 
+    /// The list of apps is read apart from the devices.
+    pub(super) fn can_refresh(&self) -> bool {
+        let reading = if self.page == Page::Software { self.software.reading() } else { self.loading };
+        !reading && !self.modal()
+    }
+
     fn spots(&self) -> Vec<Spot> {
         let mut spots = vec![];
         if !self.modal() {
@@ -169,7 +181,7 @@ impl Pane {
             spots.extend(Page::NAV.into_iter().map(Spot::Nav));
         }
         spots.extend(self.rows.iter().enumerate().filter(|(_, row)| row.enabled()).map(|(i, _)| Spot::Row(i)));
-        if !self.modal() && !self.loading {
+        if self.can_refresh() {
             spots.push(Spot::Refresh);
         }
         spots.push(Spot::Close);
@@ -177,7 +189,16 @@ impl Pane {
     }
 
     pub(super) fn first(&self) -> Option<Spot> {
-        self.rows.iter().position(Row::enabled).map(Spot::Row)
+        let app = self.rows.iter().position(|row| row.app().is_some());
+        app.or_else(|| self.rows.iter().position(Row::enabled)).map(Spot::Row)
+    }
+
+    /// The next choice or button on the same line.
+    fn beside(&self, back: bool) -> Option<Spot> {
+        let Spot::Row(i) = self.focus else { return None };
+        let next = if back { i.checked_sub(1)? } else { i + 1 };
+        let faces = (self.rows.get(i)?.face, self.rows.get(next)?.face);
+        matches!(faces, (Face::Chip(_), Face::Chip(_)) | (Face::Button(_), Face::Button(_))).then_some(Spot::Row(next))
     }
 
     pub(super) fn show_nav(&mut self, page: Page) {
@@ -187,7 +208,7 @@ impl Pane {
             (self.rail_scroll + (item.bottom() - rail.bottom()).max(0.) + (item.y - rail.y).min(0.)).clamp(0., self.rail_limit());
     }
 
-    fn select(&mut self, spot: Spot) {
+    pub(super) fn select(&mut self, spot: Spot) {
         self.focus = spot;
         if let Spot::Row(i) = spot
             && let Some(row) = self.rows.get(i)
@@ -217,7 +238,11 @@ impl Pane {
         if line.is_empty() {
             return;
         }
-        let i = line.iter().position(|&spot| spot == self.focus).map_or(0, |at| (at + 1) % line.len());
+        let i = match line.iter().position(|&spot| spot == self.focus) {
+            Some(at) => (at + 1) % line.len(),
+            None if loop_all || back => 0,
+            None => line.iter().position(|&spot| Some(spot) == self.first()).unwrap_or(0),
+        };
         self.select(line[i]);
     }
 
@@ -285,7 +310,8 @@ impl Pane {
             Spot::Search => {
                 if let Some(first) = self.first() {
                     self.select(first);
-                    if !self.field.text().trim().is_empty() {
+                    let open = matches!(first, Spot::Row(i) if self.rows[i].face == Face::Entry(true));
+                    if !self.field.text().trim().is_empty() && !open {
                         self.activate(first, cx)
                     }
                 }
@@ -295,8 +321,7 @@ impl Pane {
             Spot::Refresh => {
                 self.error = false;
                 if self.page == Page::Software {
-                    self.software = None;
-                    self.load_software(cx);
+                    self.load_software(true, cx);
                 } else {
                     self.inspection.reset();
                     self.inspection.visit(self.page, cx);
@@ -333,6 +358,10 @@ impl Pane {
                         cx.send(*command);
                     }
                     Act::Confirm(keep) => self.confirm(keep, cx),
+                    Act::App(app) => self.choose(*app, cx),
+                    Act::Sort(order) => self.sort(order, cx),
+                    Act::Ask(task) => self.ask(task, cx),
+                    Act::Answer(go) => self.answer(go, cx),
                     Act::Plan(_) | Act::TryMode(_) | Act::Set(..) if self.loading || self.busy => {}
                     Act::Plan(_) | Act::TryMode(_) | Act::Set(..) if !cx.state.session.real || cx.window.0 == 0 => {
                         cx.send(Command::Say(
@@ -369,7 +398,13 @@ impl Pane {
         if self.modal() {
             match key {
                 Key::Escape if self.preview.is_some() => self.confirm(false, cx),
+                Key::Escape if self.software.can_dismiss() => self.answer(false, cx),
                 Key::Escape => cx.orders.close(),
+                Key::Left | Key::Right => {
+                    if let Some(next) = self.beside(key == Key::Left) {
+                        self.select(next)
+                    }
+                }
                 Key::Tab | Key::Down | Key::Up => self.step(key == Key::Up || mods.shift, true),
                 Key::Enter | Key::Space if self.focus != Spot::Search => self.activate(self.focus, cx),
                 _ => {}
@@ -382,6 +417,7 @@ impl Pane {
                 self.field.compose("");
                 self.edited(cx);
             }
+            Key::Escape if self.software.chosen().is_some() => self.fold(cx),
             Key::Escape => self.back(cx),
             Key::Left if mods.alt => self.back(cx),
             Key::Right if mods.alt => self.activate(Spot::Forward, cx),
@@ -390,7 +426,7 @@ impl Pane {
                 self.focus = Spot::Search;
                 self.field.select_all();
             }
-            Key::Function(5) if !self.loading => self.activate(Spot::Refresh, cx),
+            Key::Function(5) if self.can_refresh() => self.activate(Spot::Refresh, cx),
             Key::Function(6) => {
                 let next = match self.focus {
                     Spot::Search => Spot::Nav(self.category()),
@@ -414,7 +450,11 @@ impl Pane {
             Key::Space => self.activate(self.focus, cx),
             Key::Backspace => self.back(cx),
             Key::Left | Key::Right | Key::Home | Key::End => {
-                if let Spot::Row(i) = self.focus
+                if matches!(key, Key::Left | Key::Right)
+                    && let Some(next) = self.beside(key == Key::Left)
+                {
+                    self.select(next);
+                } else if let Spot::Row(i) = self.focus
                     && let Some(row) = self.rows.get(i)
                     && let (Some(slider), Face::Level(now)) = (row.slider(), row.face)
                 {
@@ -529,6 +569,37 @@ impl Pane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installed_apps_stay_centered_reachable_and_apart_at_every_width() {
+        let state = crate::demo::state(false);
+        for width in [356., 490., 820., 861., 1101., 1360.] {
+            let mut pane = Pane { area: Rect::new(9., 20., width, 686.), page: Page::Software, ..Pane::default() };
+            pane.software.accept(software::samples());
+            for app in software::samples() {
+                pane.software.unfold(app);
+                pane.rows = pane.contents(&state);
+                pane.layout();
+                let body = pane.body();
+                for (i, row) in pane.rows.iter().enumerate() {
+                    let line = pane.rows.iter().filter(|other| other.area.y == row.area.y);
+                    let (left, right) =
+                        line.fold((f32::MAX, 0f32), |(l, r), other| (l.min(other.area.x), r.max(other.area.right())));
+                    assert!((left + right - body.w).abs() < 0.1, "{width} {}", row.name);
+                    assert!(
+                        pane.rows[i + 1..].iter().all(|other| row.area.overlap(other.area).is_empty()),
+                        "{width} {}",
+                        row.name
+                    );
+                }
+                for i in (0..pane.rows.len()).filter(|&i| pane.rows[i].enabled()).collect::<Vec<_>>() {
+                    let spot = Spot::Row(i);
+                    pane.select(spot);
+                    assert_eq!(pane.hit(pane.visible(spot).center()), Some(spot));
+                }
+            }
+        }
+    }
 
     #[test]
     fn settings_keep_the_two_sides_aligned_and_hit_only_visible_controls() {

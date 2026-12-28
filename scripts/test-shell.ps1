@@ -141,6 +141,7 @@ public static class ShellProbe {
     }
     public static IntPtr SettingsHub(int pid) => SinglePanel(pid,"TsutaWin","Tsuta.Win.SettingsHub");
     public static bool Display(IntPtr hub) => GetProp(hub,"Tsuta.Win.SettingsDisplay").ToInt64()==1;
+    public static bool Software(IntPtr hub) => GetProp(hub,"Tsuta.Win.SettingsSoftware").ToInt64()==1;
     public static IntPtr Capture(int pid) => SinglePanel(pid,"Tsuta.Win.Capture",null);
     public static bool SettingsReceiver(int pid) {
         var hwnd=IntPtr.Zero;
@@ -1011,23 +1012,24 @@ function Test-SettingsHub([int]$Shell, [string]$Uri, [switch]$Relay) {
         throw 'Settings already visible before this request.'
     }
     $display = $Uri -eq 'ms-settings:display'
+    $software = $Uri -in 'ms-settings:appsfeatures','control appwiz.cpl','control /name Microsoft.ProgramsAndFeatures'
     $folders = @([ShellProbe]::Windows() | Where-Object cls -in 'CabinetWClass','ExploreWClass' | Select-Object -ExpandProperty hwnd)
     try {
         Invoke-SettingsRequest $Shell $Uri -Relay:$Relay
         if (!(Wait-Probe {
             $panel = [ShellProbe]::SettingsHub($Shell)
             $panel -ne [IntPtr]::Zero -and $panel -eq [ShellProbe]::GetForegroundWindow() -and
-                [ShellProbe]::Display($panel) -eq $display
+                [ShellProbe]::Display($panel) -eq $display -and [ShellProbe]::Software($panel) -eq $software
         } 8)) { throw 'The requested Tsuta Settings page did not take focus.' }
         $hub = [ShellProbe]::SettingsHub($Shell)
-        if ($display) {
+        if ($display -or $software) {
             # A second request to an already open page must reuse that pane.
             Invoke-SettingsRequest $Shell $Uri -Relay:$Relay
         }
         Start-Sleep -Milliseconds 350
         Assert-ShellOwner
         if ([ShellProbe]::SettingsHub($Shell) -ne $hub -or [ShellProbe]::GetForegroundWindow() -ne $hub -or
-            [ShellProbe]::Display($hub) -ne $display -or
+            [ShellProbe]::Display($hub) -ne $display -or [ShellProbe]::Software($hub) -ne $software -or
             [ShellProbe]::SettingsDialog(101,0) -ne [IntPtr]::Zero -or (Get-SettingsWindow)) {
             throw 'Settings lost focus, changed page or opened a Windows prompt.'
         }
@@ -1067,6 +1069,9 @@ function Test-SettingsVisit([switch]$CloseWindow) {
             Test-Feature $record 'displayCommand' { Test-SettingsHub $child.Id 'ms-settings:display' }
             Test-Feature $record 'mouseLink' { Test-SettingsHub $child.Id 'ms-settings:mousetouchpad' -Relay }
             Test-Feature $record 'soundCommand' { Test-SettingsHub $child.Id 'ms-settings:sound' }
+            Test-Feature $record 'softwareLink' { Test-SettingsHub $child.Id 'ms-settings:appsfeatures' -Relay }
+            Test-Feature $record 'softwareCommand' { Test-SettingsHub $child.Id 'control appwiz.cpl' }
+            Test-Feature $record 'softwareName' { Test-SettingsHub $child.Id 'control /name Microsoft.ProgramsAndFeatures' }
             Test-Feature $record 'cancel' {
                 $cancel = Get-VisitPrompt -Unmapped
                 try {
