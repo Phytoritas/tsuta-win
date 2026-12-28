@@ -5,6 +5,8 @@ use crate::{
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
+    sync::Mutex,
+    thread::{self, ThreadId},
 };
 use windows::{
     Win32::{
@@ -83,27 +85,49 @@ struct ProcessReference {
 }
 impl IAgileObject_Impl for ProcessReference_Impl {}
 
+// The Explorer reference is process-wide, not per apartment. Serialize only
+// getting, publishing and withdrawing it, never the menu command itself.
+// Each concurrent host owns a reference. The pointer is compared, never used
+// to reconstruct one, and only the last host withdraws our registration.
+static HOSTS: Mutex<Vec<(ThreadId, usize)>> = Mutex::new(Vec::new());
+
 pub(crate) struct Host {
-    _reference: IAgileObject,
+    reference: IUnknown,
+    thread: ThreadId,
 }
 impl Host {
     pub(crate) fn install() -> Option<Self> {
-        if unsafe { SHGetInstanceExplorer() }.is_ok() {
+        let mut hosts = HOSTS.lock().unwrap_or_else(|e| e.into_inner());
+        let thread = thread::current().id();
+        if hosts.iter().any(|&(id, _)| id == thread) {
             return None;
         }
-        let reference: IAgileObject = ProcessReference {
-            _guard: crate::recycle::External::begin()?,
-        }
-        .into();
-        unsafe { SHSetInstanceExplorer(&reference) };
-        Some(Self {
-            _reference: reference,
-        })
+        let reference = match (hosts.first(), unsafe { SHGetInstanceExplorer() }) {
+            (None, Err(_)) => {
+                let reference: IUnknown = ProcessReference {
+                    _guard: crate::recycle::External::begin()?,
+                }
+                .into();
+                unsafe { SHSetInstanceExplorer(&reference) };
+                reference
+            }
+            (Some(&(_, ours)), Ok(current)) if current.as_raw() as usize == ours => current,
+            _ => return None,
+        };
+        hosts.push((thread, reference.as_raw() as usize));
+        Some(Self { reference, thread })
     }
 }
 impl Drop for Host {
     fn drop(&mut self) {
-        unsafe { SHSetInstanceExplorer(None) };
+        let mut hosts = HOSTS.lock().unwrap_or_else(|e| e.into_inner());
+        hosts.retain(|&(thread, _)| thread != self.thread);
+        if hosts.is_empty()
+            && unsafe { SHGetInstanceExplorer() }
+                .is_ok_and(|r| r.as_raw() == self.reference.as_raw())
+        {
+            unsafe { SHSetInstanceExplorer(None) };
+        }
     }
 }
 
@@ -212,6 +236,25 @@ fn a_command_can_hold_the_process_after_the_menu_is_gone() {
     let _apt = crate::shell::Apartment::enter().unwrap();
     let host = Host::install().unwrap();
     assert!(Host::install().is_none());
+    // A different apartment can enter before the first menu returns, then
+    // finish last. The process reference must survive that first return.
+    let (entered, active) = mpsc::channel();
+    let (proceed, resume) = mpsc::channel();
+    let second = thread::spawn(move || {
+        let _apt = crate::shell::Apartment::enter().unwrap();
+        let other = Host::install().unwrap();
+        entered.send(()).unwrap();
+        resume.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(unsafe { SHGetInstanceExplorer() }.is_ok());
+        drop(other);
+    });
+    active.recv_timeout(Duration::from_secs(5)).unwrap();
+    drop(host);
+    assert!(unsafe { SHGetInstanceExplorer() }.is_ok());
+    proceed.send(()).unwrap();
+    second.join().unwrap();
+    assert!(unsafe { SHGetInstanceExplorer() }.is_err());
+    let host = Host::install().unwrap();
     let (ready, rx) = mpsc::channel();
     let (finished, done) = mpsc::channel();
     let worker = thread::spawn(move || {

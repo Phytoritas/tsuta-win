@@ -10,6 +10,7 @@
 - The weather display keeps its width as readings change, so nearby taskbar controls stay in place.
 - Upgrades check that the file index reader stays running and retry a failed start without waiting for another sign-in.
 - Returning from Windows Settings follows the window opened by Tsuta Win if Windows moves it into a new frame during startup.
+- Concurrent shell menu commands share the process reference until the last command has finished.
 
 ## 0.3.7
 
