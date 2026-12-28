@@ -264,7 +264,7 @@ impl Receipt {
         })
     }
     fn finish(&self, path: &Path, ticket: &Ticket) -> Outcome {
-        let arrived = native::retry_lock(|| Stamp::of(path))?;
+        let arrived = native::retry_lock(|| Stamp::shell_destination(path, &self.stamp))?;
         if !self.stamp.same_id(&arrived) || native::entry(&self.content)?.is_some() {
             return Err(native::fail(path, Reason::InUse, 1006));
         }
@@ -744,11 +744,14 @@ impl IFileOperationProgressSink_Impl for Guard_Impl {
             let bytes = unsafe {
                 std::slice::from_raw_parts(id.0.cast::<u8>(), ILGetSize(Some(id.0)) as usize)
             };
+            let expected = watch.stamp.ok_or(E_ABORT)?;
             Ok(Ticket {
                 id: bytes.to_vec(),
                 original: path,
-                expected: watch.stamp.ok_or(E_ABORT)?,
-                recycled: content_path(item).ok().and_then(|p| Stamp::of(&p).ok()),
+                expected,
+                recycled: content_path(item)
+                    .ok()
+                    .and_then(|p| Stamp::shell_destination(&p, &expected).ok()),
             })
         };
         let done = ticket()

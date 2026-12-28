@@ -2038,6 +2038,22 @@ fn undo_repeated_destination_preserves_both_move_versions() {
 
 #[test]
 fn undo_replacement_after_recycle_updates_only_the_verified_copy() {
+    undo_after_recycle(Reader::Absent);
+}
+
+#[test]
+fn a_shared_reader_closing_after_recycle_or_restore_is_not_an_edit() {
+    undo_after_recycle(Reader::UntilRecycled);
+    undo_after_recycle(Reader::UntilRestored);
+}
+
+enum Reader {
+    Absent,
+    UntilRecycled,
+    UntilRestored,
+}
+
+fn undo_after_recycle(hold: Reader) {
     let tmp = Temp::new();
     let src = tmp.0.join("name");
     let into = dir(tmp.0.join("target"));
@@ -2050,13 +2066,20 @@ fn undo_replacement_after_recycle_updates_only_the_verified_copy() {
     );
     let client = Client::new();
     client.success(copy(&src, &into), Some(Choice::Replace));
+    // A previewer can keep a shared handle until after the shell has
+    // returned. Move the last close to either side of the first undo.
+    let mut reader = (!matches!(hold, Reader::Absent)).then(|| fs::File::open(&dest).unwrap());
     client.success(
         Request::Recycle {
             paths: vec![dest.clone()],
         },
         None,
     );
+    if matches!(hold, Reader::UntilRecycled) {
+        drop(reader.take());
+    }
     client.undo();
+    drop(reader);
     assert_eq!(fs::read(&dest).unwrap(), b"new");
     let result = client.finish(client.actions.undo_latest().unwrap(), None);
     restore_test_copies(&tmp);

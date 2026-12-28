@@ -478,6 +478,35 @@ impl Stamp {
         }
         Ok(stamp)
     }
+    /// Finish the shell's rename in the file journal before saving the undo
+    /// receipt. If another program still has this file open for reading,
+    /// NTFS may otherwise append CLOSE when that unrelated reader exits.
+    /// Never request a record for a lookup, directory, or cloud placeholder.
+    pub fn shell_destination(path: &Path, source: &Self) -> Result<Self> {
+        use windows::Win32::System::Ioctl::FSCTL_WRITE_USN_CLOSE_RECORD;
+        let file = handle(path, FILE_READ_ATTRIBUTES.0, SHARE)?;
+        let mut stamp = Self::read(path, &file)?;
+        if stamp.revision != 0 && stamp.same_data(source) {
+            let mut usn = 0i64;
+            let mut returned = 0;
+            let closed = unsafe {
+                DeviceIoControl(
+                    raw(&file),
+                    FSCTL_WRITE_USN_CLOSE_RECORD,
+                    None,
+                    0,
+                    Some((&mut usn as *mut i64).cast()),
+                    size_of_val(&usn) as u32,
+                    Some(&mut returned),
+                    None,
+                )
+            };
+            if closed.is_ok() && returned == size_of_val(&usn) as u32 && usn >= stamp.revision {
+                stamp.revision = usn;
+            }
+        }
+        Ok(stamp)
+    }
     pub fn of(path: &Path) -> Result<Self> {
         Self::read(path, &handle(path, FILE_READ_ATTRIBUTES.0, SHARE)?)
     }
