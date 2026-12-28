@@ -4,7 +4,10 @@ use std::{
     fs,
     os::windows::{ffi::OsStringExt, fs::symlink_dir},
     path::PathBuf,
-    sync::mpsc::{self, Receiver},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc::{self, Receiver},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use windows::{Win32::Storage::FileSystem::*, core::PCWSTR};
@@ -12,9 +15,12 @@ use windows::{Win32::Storage::FileSystem::*, core::PCWSTR};
 struct Temp(PathBuf);
 impl Temp {
     fn new() -> Self {
+        // Parallel tests can start on the same Windows clock tick.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
-            "trellis-files-{}-{}",
+            "trellis-files-{}-{}-{}",
             std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
