@@ -19,6 +19,7 @@ use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::System::WinRT::Composition::{ICompositionDrawingSurfaceInterop, ICompositorInterop};
+use windows::Win32::System::WinRT::IActivationFactory;
 use windows::core::{HSTRING, Interface, Result, h};
 use windows_numerics::{Matrix3x2, Vector2, Vector3};
 
@@ -116,7 +117,10 @@ pub(crate) fn compositor() -> Result<Compositor> {
         if let Some(works) = works.get() {
             return Ok(works.compositor.clone());
         }
-        let compositor = Compositor::new()?;
+        // A process-wide activation factory can outlive the last COM apartment.
+        // Acquire it once per window thread and keep only that thread's compositor.
+        let factory = windows_core::factory::<Compositor, IActivationFactory>()?;
+        let compositor: Compositor = unsafe { factory.ActivateInstance()? }.cast()?;
         let _ = works.set(ManuallyDrop::new(Works { compositor: compositor.clone(), graphics: RefCell::default() }));
         Ok(compositor)
     })
@@ -866,6 +870,21 @@ mod tests {
         let motion = Motion::new(200, Curve::STEADY);
         track.go(1.0, start, motion.forever());
         assert!((track.at(after(start, 500)) - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn composition_restarts_on_a_new_window_thread() -> Result<()> {
+        // Run this test alone to let the first thread close the last COM apartment.
+        for _ in 0..2 {
+            std::thread::spawn(|| -> Result<()> {
+                let _apartment = windows_core::init_sta()?;
+                compositor()?.CreateContainerVisual()?;
+                Ok(())
+            })
+            .join()
+            .unwrap()?;
+        }
+        Ok(())
     }
 
     #[test]
