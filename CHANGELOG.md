@@ -11,7 +11,7 @@
 
 - Exact settings commands in Start and Run now lead to the corresponding Tsuta page, including control appwiz.cpl. Repeated requests reuse the settings panel. An explicit startup-app link no longer sends you back to the same page.
 - Status icons can appear even when their app does not handle clicks. When the Tsuta desktop regains the notification area, it asks apps with missing registrations to restore their icons without repeatedly notifying apps already present.
-
+- When opening a download's location, Trellis now covers a verified Explorer window earlier and retries a frame that was not ready. A file picker also keeps its cover if Windows resets the frame during layout.
 - On high-DPI desktops, a two-line filename could cover the top of the icon below it. Tsuta Win now asks Windows to size the grid for the current display and icon size. Aligned icons stay on their own monitor, with space for their names. Windows display settings are unchanged.
 
 ## 0.3.12

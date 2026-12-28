@@ -168,6 +168,9 @@ fn cover(id: WindowId, owner: Owner, began: Instant) -> Option<Sender<Cover>> {
                 return;
             }
             let mut clip = Clip::new(id);
+            // CREATE may precede a usable frame. Limit retries to this
+            // one verified window while SHOW can still interrupt the wait.
+            let mut retries = [8, 16, 32, 48].into_iter().map(Duration::from_millis);
             let mut deadline = until;
             let mut closing = false;
             while Instant::now() < deadline {
@@ -188,13 +191,13 @@ fn cover(id: WindowId, owner: Owner, began: Instant) -> Option<Sender<Cover>> {
                     std::thread::sleep(step);
                     continue;
                 }
-                // If the window was not ready for a region, sleep until
-                // SHOW rather than spinning on a missing or custom frame.
+                let remaining = deadline.saturating_duration_since(Instant::now());
                 let wait = if clip.is_some() {
                     step
                 } else {
-                    deadline.saturating_duration_since(Instant::now())
-                };
+                    retries.next().unwrap_or(remaining)
+                }
+                .min(remaining);
                 match result.recv_timeout(wait) {
                     Ok(Cover::Shown(end)) => {
                         deadline = end;
@@ -208,6 +211,15 @@ fn cover(id: WindowId, owner: Owner, began: Instant) -> Option<Sender<Cover>> {
                         }
                         closing = true;
                         deadline = Instant::now() + Duration::from_millis(1200);
+                    }
+                    Err(RecvTimeoutError::Timeout) if clip.is_none() => {
+                        if Instant::now() >= deadline
+                            || !owner.still_owns(w)
+                            || lock(&EXPECTED).iter().any(|(_, end)| *end > began)
+                        {
+                            return;
+                        }
+                        clip = Clip::new(id);
                     }
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return,

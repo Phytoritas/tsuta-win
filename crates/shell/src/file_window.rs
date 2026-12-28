@@ -189,12 +189,10 @@ impl Clip {
         if !crate::desktop::active() && !crate::bars::taskbar::watcher_alive() {
             return None;
         }
-        let clip = Self::claim(id, *OWNER.get()?)?;
-        soften(id.handle(), clip.tag);
-        Some(clip)
+        Self::claim(id, *OWNER.get()?, true)
     }
 
-    fn claim(id: WindowId, tag: usize) -> Option<Self> {
+    fn claim(id: WindowId, tag: usize, opacity: bool) -> Option<Self> {
         let w = id.handle();
         unsafe {
             if GetAncestor(w, GA_ROOT) != w
@@ -206,7 +204,7 @@ impl Clip {
             }
             SetPropW(w, MARK, Some(HANDLE(tag as *mut _))).ok()?;
             let clip = Self { id, tag };
-            clip.ensure().then_some(clip)
+            clip.apply(opacity).then_some(clip)
         }
     }
 
@@ -214,6 +212,10 @@ impl Clip {
     /// initial layout. Repair only a default frame on our marked HWND,
     /// never another app's shape or a reused window.
     pub fn ensure(&self) -> bool {
+        self.apply(false)
+    }
+
+    fn apply(&self, opacity: bool) -> bool {
         let w = self.id.handle();
         let tag = self.tag;
         if !marked(w, tag) {
@@ -221,25 +223,31 @@ impl Clip {
         }
         match region(w) {
             Some(NULLREGION) => return true,
-            _ if transparent(w, tag) => return true,
+            // Repair a reset even if opacity still guards the pixels. A
+            // subsequent style reset must not expose a clickable frame.
             Some(RGN_ERROR) => {}
-            _ => return false,
+            _ => return transparent(w, tag),
         }
         unsafe {
             let rgn = CreateRectRgn(0, 0, 0, 0);
             if rgn.is_invalid() {
-                return false;
+                return transparent(w, tag);
             }
             if !marked(w, tag) || SetWindowRgn(w, Some(rgn), IsWindowVisible(w).as_bool()) == 0 {
                 let _ = DeleteObject(rgn.into());
-                return false;
+                return marked(w, tag) && transparent(w, tag);
+            }
+            // The target may not process the queued region until after its
+            // first paint. Guard that interval, not just later repaints.
+            if opacity {
+                soften(w, tag);
             }
             if !settled(w, tag, true) {
                 // Undo a still-queued request as well.
                 if marked(w, tag) && region(w) == Some(RGN_ERROR) {
                     SetWindowRgn(w, None, IsWindowVisible(w).as_bool());
                 }
-                return false;
+                return marked(w, tag) && transparent(w, tag);
             }
             true
         }
@@ -267,8 +275,7 @@ mod tests {
         let window = TestWindow::unframed("temporary frame");
         let w = window.id.handle();
         let initial = unsafe { GetWindowLongW(w, GWL_EXSTYLE) };
-        let clip = Clip::claim(window.id, 70).unwrap();
-        soften(w, 70);
+        let clip = Clip::claim(window.id, 70, true).unwrap();
         restore(w, 69);
         let mut alpha = 255;
         unsafe { GetLayeredWindowAttributes(w, None, Some(&mut alpha), None) }.unwrap();
@@ -281,6 +288,8 @@ mod tests {
         assert_eq!(alpha, 0);
         assert!(clip.ensure());
         assert!(clip.active());
+        assert!(empty(w));
+        assert!(transparent(w, 70));
         assert!(!transparent(w, 69));
         restore(w, 70);
         assert_eq!(unsafe { GetWindowLongW(w, GWL_EXSTYLE) }, initial);
@@ -292,8 +301,7 @@ mod tests {
     fn a_layer_changed_by_the_owner_no_longer_covers_the_window() {
         let window = TestWindow::unframed("owner took the layer");
         let w = window.id.handle();
-        let clip = Clip::claim(window.id, 74).unwrap();
-        soften(w, 74);
+        let clip = Clip::claim(window.id, 74, true).unwrap();
         window.reset_frame();
         unsafe { SetLayeredWindowAttributes(w, Default::default(), 178, LWA_ALPHA) }.unwrap();
         assert!(!transparent(w, 74));
@@ -313,8 +321,7 @@ mod tests {
             SetWindowLongW(w, GWL_EXSTYLE, style | WS_EX_LAYERED.0 as i32);
             SetLayeredWindowAttributes(w, Default::default(), 178, LWA_ALPHA).unwrap();
         }
-        let clip = Clip::claim(window.id, 73).unwrap();
-        soften(w, 73);
+        let clip = Clip::claim(window.id, 73, true).unwrap();
         drop(clip);
         let mut alpha = 0;
         unsafe { GetLayeredWindowAttributes(w, None, Some(&mut alpha), None) }.unwrap();
@@ -325,9 +332,9 @@ mod tests {
     fn clip_keeps_the_owner_visible_and_is_reversible_only_by_its_owner() {
         let window = TestWindow::unframed("clip lifetime");
         let w = window.id.handle();
-        let clip = Clip::claim(window.id, 71).unwrap();
+        let clip = Clip::claim(window.id, 71, false).unwrap();
         assert!(unsafe { IsWindowVisible(w) }.as_bool());
-        assert!(Clip::claim(window.id, 72).is_none());
+        assert!(Clip::claim(window.id, 72, false).is_none());
         restore(w, 72);
         assert!(clip.active());
         drop(clip);
@@ -340,7 +347,7 @@ mod tests {
         let window = TestWindow::unframed("clip frame reset");
         let w = window.id.handle();
         let tag = token(72, 17);
-        let clip = Clip::claim(window.id, tag).unwrap();
+        let clip = Clip::claim(window.id, tag, false).unwrap();
         window.reset_frame();
         assert_eq!(region(w), Some(RGN_ERROR));
         assert!(clip.ensure());
@@ -355,8 +362,7 @@ mod tests {
         let window = TestWindow::unframed("changing frame");
         let w = window.id.handle();
         let tag = token(73, 12);
-        let clip = Clip::claim(window.id, tag).unwrap();
-        soften(w, tag);
+        let clip = Clip::claim(window.id, tag, true).unwrap();
         // Simulate a non-rectangular frame installed after the first paint.
         unsafe {
             assert_ne!(
@@ -379,7 +385,7 @@ mod tests {
         let window = TestWindow::unframed("clip custom");
         let w = window.id.handle();
         let tag = token(72, 16);
-        let clip = Clip::claim(window.id, tag).unwrap();
+        let clip = Clip::claim(window.id, tag, false).unwrap();
         unsafe {
             assert_ne!(SetWindowRgn(w, Some(CreateRectRgn(0, 0, 55, 55)), true), 0);
         }
@@ -387,7 +393,7 @@ mod tests {
         assert!(!clip.ensure());
         restore(w, tag);
         drop(clip);
-        assert!(Clip::claim(window.id, tag).is_none());
+        assert!(Clip::claim(window.id, tag, true).is_none());
         assert_eq!(region(w), Some(SIMPLEREGION));
     }
 }
