@@ -643,7 +643,7 @@ mod tests {
         let idle = session(r"C:\a\Player.exe", 10, 1.0);
         let other = session(r"C:\b\Player.exe", 11, 0.4);
         let mut voices = vec![idle.clone(); 102];
-        assert_eq!(by_app(voices.iter()), [idle.clone()]);
+        assert_eq!(by_app(voices.iter()), std::slice::from_ref(&idle));
         voices.push(other.clone());
         let mut playing = session(r"c:\A\player.exe", 12, 0.2);
         playing.sounding = true;
