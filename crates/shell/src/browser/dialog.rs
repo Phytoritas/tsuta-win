@@ -1,5 +1,5 @@
 //! Recognize visible, native common item dialogs by their actual controls.
-//! An unknown layout, including an arbitrary Edit in a browser, is a no-op.
+//! An unknown layout, including an arbitrary Edit in an app, is a no-op.
 use super::Decision;
 use crate::WindowId;
 use crate::text::wide;
@@ -23,6 +23,7 @@ pub(super) struct Dialog {
     pub kind: Kind,
     pub original: String,
     pub directory: Option<PathBuf>,
+    pub file_type: Option<String>,
     thread: u32,
     pub process: u32,
     edit: WindowId,
@@ -90,6 +91,10 @@ struct Parts {
     view: Option<HWND>,
     address: Option<HWND>,
     ambiguous: bool,
+    filter: Option<HWND>,
+    old_files: Option<HWND>,
+    old_directories: bool,
+    old_drive: bool,
 }
 
 fn parent(w: HWND) -> HWND {
@@ -99,7 +104,11 @@ fn parent(w: HWND) -> HWND {
 fn field(w: HWND, id: i32) -> Option<Kind> {
     let outer = parent(w);
     match id {
-        1148 if class(outer, "ComboBox") && class(parent(outer), "ComboBoxEx32") => {
+        1148 | 1001
+            if class(outer, "ComboBox")
+                && class(parent(outer), "ComboBoxEx32")
+                && (id == 1148 || unsafe { GetDlgCtrlID(parent(outer)) } == 1148) =>
+        {
             Some(Kind::Files)
         }
         1001 if class(outer, "ComboBox") && class(parent(outer), "FloatNotifySink") => {
@@ -127,6 +136,15 @@ unsafe extern "system" fn inspect(window: HWND, param: LPARAM) -> BOOL {
         let id = unsafe { GetDlgCtrlID(window) };
         if id == 1121 && class(window, "SHELLDLL_DefView") {
             parts.ambiguous |= parts.view.replace(window).is_some();
+        } else if visible && id == 1136 && class(window, "ComboBox") {
+            // cmb1 is the file type. A custom options combo is not the filter.
+            parts.ambiguous |= parts.filter.replace(window).is_some();
+        } else if visible && id == 1120 && class(window, "ListBox") {
+            parts.old_files = Some(window);
+        } else if visible && id == 1121 && class(window, "ListBox") {
+            parts.old_directories = true;
+        } else if visible && id == 1137 && class(window, "ComboBox") {
+            parts.old_drive = true;
         } else if id == 1001
             && class(window, "ToolbarWindow32")
             && class(parent(window), "Breadcrumb Parent")
@@ -229,6 +247,7 @@ struct Controls {
     kind: Kind,
     view: Option<HWND>,
     address: Option<HWND>,
+    filter: Option<HWND>,
     ok: WindowId,
     cancel: WindowId,
 }
@@ -262,7 +281,19 @@ impl Controls {
         let same = |child| unsafe {
             GetAncestor(child, GA_ROOT) == w && GetWindowThreadProcessId(child, None) == thread
         };
-        let view = parts.view.filter(|v| same(*v));
+        let filter = parts.filter.filter(|v| same(*v));
+        // A classic non-Explorer OPENFILENAME template has no shell view.
+        // Require the complete list, directory, drive, file type and edt1
+        // signature. A lone edit or a message box is never a file picker.
+        let legacy = kind == Kind::Folder
+            && parts.old_directories
+            && parts.old_drive
+            && filter.is_some()
+            && parts.old_files.is_some_and(|v| parent(v) == w);
+        let view = parts
+            .view
+            .or(if legacy { parts.old_files } else { None })
+            .filter(|v| same(*v));
         let address = parts.address.filter(|a| same(*a));
         if parts.ambiguous
             || !same(edit)
@@ -282,16 +313,69 @@ impl Controls {
             kind,
             view,
             address,
+            filter,
             ok,
             cancel,
         })
     }
 }
 
+// Open and Save can share a file-name edit in legacy Win32 and Office
+// templates. Only use an exact localised action after validating the entire
+// file dialog. Never infer Save from a suggested name or a window title.
+fn purpose(layout: Kind, has_filter: bool, action: &str) -> Kind {
+    if layout == Kind::Folder && !has_filter {
+        return Kind::Folder;
+    }
+    let plain = action.trim().replace('&', "");
+    let verb = plain
+        .split_once('(')
+        .map_or(plain.as_str(), |(v, _)| v)
+        .trim();
+    match verb.to_ascii_lowercase().as_str() {
+        "save"
+        | "save as"
+        | "저장"
+        | "다른 이름으로 저장"
+        | "保存"
+        | "另存为"
+        | "名前を付けて保存"
+        | "speichern"
+        | "enregistrer"
+        | "guardar"
+        | "salva"
+        | "salvar" => Kind::Save,
+        "open" | "열기" | "불러오기" | "開く" | "打开" | "öffnen" | "ouvrir" | "abrir" | "apri" => {
+            Kind::Files
+        }
+        _ if layout == Kind::Folder => Kind::Files,
+        _ => layout,
+    }
+}
+
+fn useful_type(text: &str) -> bool {
+    !text.trim().is_empty()
+        && text.encode_utf16().count() <= 256
+        && !text.chars().any(char::is_control)
+}
+
+#[test]
+fn file_kind_needs_structure_and_does_not_confuse_a_folder_with_open() {
+    assert_eq!(purpose(Kind::Folder, false, "열기(&O)"), Kind::Folder);
+    assert_eq!(purpose(Kind::Folder, true, "저장(&S)"), Kind::Save);
+    assert_eq!(purpose(Kind::Files, true, "&Save"), Kind::Save);
+    assert_eq!(purpose(Kind::Save, true, "불러오기(&O)"), Kind::Files);
+    assert_eq!(purpose(Kind::Save, true, "Save a copy"), Kind::Save);
+    assert_eq!(purpose(Kind::Files, true, "Download and save"), Kind::Files);
+    assert!(useful_type("한글 문서 (*.hwpx)"));
+    assert!(!useful_type("Fake\nlabel"));
+    assert!(!useful_type(&"a".repeat(257)));
+}
+
 impl Dialog {
-    /// Only the verified browser's file controls qualify for an early
+    /// Only the verified application's file controls qualify for an early
     /// cover. Never read text, choose a mode or submit from this hint.
-    pub fn preparing(window: WindowId, pid: u32, broker: Option<&super::BrowserOwner>) -> bool {
+    pub fn preparing(window: WindowId, pid: u32, broker: Option<&super::DialogOwner>) -> bool {
         let w = window.handle();
         if unsafe { IsIconic(w).as_bool() || !IsWindowEnabled(w).as_bool() } {
             return false;
@@ -322,11 +406,18 @@ impl Dialog {
             kind,
             view,
             address,
+            filter,
             ok,
             cancel,
         } = Controls::inspect(window, false)?;
         let view = view?;
         let original = read(edit)?;
+        let kind = purpose(
+            kind,
+            filter.is_some(),
+            read(ok.handle()).as_deref().unwrap_or_default(),
+        );
+        let file_type = filter.and_then(read).filter(|value| useful_type(value));
         let address = address.and_then(read);
         let directory = address.as_deref().and_then(directory);
         let owner = unsafe { GetWindow(w, GW_OWNER) }.unwrap_or_default().into();
@@ -335,6 +426,7 @@ impl Dialog {
             kind,
             original,
             directory,
+            file_type,
             thread,
             process,
             edit: edit.into(),

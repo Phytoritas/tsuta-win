@@ -1,4 +1,4 @@
-//! The browser retains its real common dialog, filters and overwrite prompts.
+//! The calling application keeps its common dialog, file types and overwrite prompts.
 //! Only a final, matching Trellis answer can activate its original button.
 mod dialog;
 mod registry;
@@ -120,7 +120,7 @@ impl Dialogs {
         // on the shortcut thread. Remember even a dismissal until the dialog
         // closes: returning from Trellis must not start another picker.
         if let Ok(worker) = thread::Builder::new()
-            .name("browser file choice".into())
+            .name("app file choice".into())
             .spawn(move || {
                 let _ = offer(id, pid, &program, &key, &registered);
             })
@@ -131,7 +131,7 @@ impl Dialogs {
 }
 
 /// The same lifetime signal as the folder chooser. Disabling the integration,
-/// losing the browser or shutting down must also dismiss its companion.
+/// losing the application or shutting down must also dismiss its companion.
 struct Visit {
     thread: u32,
     process: u32,
@@ -185,7 +185,7 @@ fn session(pid: u32) -> Option<u32> {
 /// Verify the image that actually created the dialog, not just the name or
 /// icon of the program in front of it. A browser may run this in a separate
 /// instance of its executable. Never trust an arbitrary app with a browser owner.
-fn browser(id: WindowId, pid: u32, registered: &OnceLock<Browsers>) -> Option<(Process, PathBuf)> {
+fn caller(id: WindowId, pid: u32) -> Option<(Process, PathBuf)> {
     if process_of(id.handle()) != pid || session(pid)? != session(std::process::id())? {
         return None;
     }
@@ -196,33 +196,28 @@ fn browser(id: WindowId, pid: u32, registered: &OnceLock<Browsers>) -> Option<(P
         return None;
     }
     let program = process.path()?;
-    if !registered.get_or_init(Browsers::read).contains(&program) {
+    if !program.is_absolute() {
         return None;
     }
     Some((process, program))
 }
 
-/// A browser can delegate Save As to a separate instance of its executable.
+/// An application can delegate Save As to a separate instance of its executable.
 /// Check both processes off the input thread and pin the owner's identity.
-struct BrowserOwner {
+struct DialogOwner {
     window: HWND,
     pid: u32,
     process: Process,
 }
 
-impl BrowserOwner {
-    fn verified(
-        id: WindowId,
-        dialog_pid: u32,
-        image: &Path,
-        registered: &OnceLock<Browsers>,
-    ) -> Option<Self> {
+impl DialogOwner {
+    fn verified(id: WindowId, dialog_pid: u32, image: &Path) -> Option<Self> {
         let window = dialog::front_owner(id)?;
         let pid = process_of(window);
         if pid == dialog_pid {
             return None;
         }
-        let (process, program) = browser(window.into(), pid, registered)?;
+        let (process, program) = caller(window.into(), pid)?;
         (program == image).then_some(Self {
             window,
             pid,
@@ -246,12 +241,15 @@ fn offer(
     let mut shown = unsafe { IsWindowVisible(id.handle()) }
         .as_bool()
         .then_some(began);
-    let (process, image) = browser(id, pid, registered)?;
+    let (process, image) = caller(id, pid)?;
+    if image == program {
+        return None;
+    }
     let born = process.started()?;
-    let broker = BrowserOwner::verified(id, pid, &image, registered);
+    let broker = DialogOwner::verified(id, pid, &image);
     let mut cover = None;
     let dialog = loop {
-        // A browser can change focus or finish decorating the window
+        // An app can change focus or finish decorating the window
         // during creation. Allow the original window to settle, but never
         // restart a chooser after it was actually offered.
         let now = Instant::now();
@@ -294,7 +292,10 @@ fn offer(
     if !dialog.present() || !clip.ensure() || Instant::now() >= handoff_deadline(began, shown) {
         return None;
     }
-    let decision = choose(program, &dialog, &signal)?;
+    // Registration controls the web upload warning only. Ordinary Windows
+    // file dialogs have the same ownership and confirmation requirements.
+    let web = registered.get_or_init(Browsers::read).contains(&image);
+    let decision = choose(program, &dialog, &signal, web)?;
     // The installed chooser has closed. If someone else has the foreground,
     // never pull it back or write into a background window.
     let end = Instant::now() + Duration::from_millis(160);
@@ -330,7 +331,7 @@ fn decode(kind: Kind, data: &[u8]) -> Option<Decision> {
     }
 }
 
-fn choose(program: &Path, dialog: &Dialog, signal: &str) -> Option<Decision> {
+fn choose(program: &Path, dialog: &Dialog, signal: &str, web: bool) -> Option<Decision> {
     let mut cmd = Command::new(program);
     cmd.arg("--browser-picker")
         .arg(match dialog.kind {
@@ -344,6 +345,12 @@ fn choose(program: &Path, dialog: &Dialog, signal: &str) -> Option<Decision> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    if !web {
+        cmd.args(["--context", "app"]);
+        if let Some(label) = &dialog.file_type {
+            cmd.arg("--file-type").arg(label);
+        }
+    }
     if let Some(folder) = &dialog.directory {
         cmd.arg("--start").arg(folder);
     }
@@ -365,8 +372,8 @@ fn choose(program: &Path, dialog: &Dialog, signal: &str) -> Option<Decision> {
     decode(dialog.kind, &data)
 }
 
-/// Windows treats quotes as separators when the site accepts several files.
-/// The browser itself decides whether that many files and those types are OK.
+/// Windows treats quotes as separators when the dialog accepts several files.
+/// The application itself decides whether that many files and those types are OK.
 fn answer(kind: Kind, paths: &[PathBuf]) -> Option<String> {
     let first = paths.first()?;
     if paths.len() > 1 && kind != Kind::Files {

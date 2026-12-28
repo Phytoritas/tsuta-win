@@ -3,7 +3,7 @@
 use super::*;
 use crate::aloud::Role;
 use crate::canvas::Keep;
-use crate::choosing::browser::{Mode, valid_name};
+use crate::choosing::browser::Mode;
 use std::path::Path;
 use trellis_words::{Language, words};
 
@@ -65,6 +65,7 @@ impl App {
         let theme = self.theme;
         let ko = Language::current() == Language::Korean;
         let folder = self.chosen_folder();
+        let valid = mode != Mode::Save || self.valid_save_name();
         let (caption, ready, opens) = match mode {
             Mode::Files => {
                 let count = self.found().map_or_else(
@@ -87,14 +88,26 @@ impl App {
             }
             Mode::Folder | Mode::Save => {
                 let ready = folder.as_ref().is_some_and(|folder| self.can_open(folder) != Some(false));
-                let path = folder.as_ref().map_or_else(|| words().computer.to_owned(), |path| path.display().to_string());
-                (path, ready && (mode != Mode::Save || valid_name(self.save_name())), false)
+                let path = match &folder {
+                    Some(path) if mode == Mode::Save && self.app_dialog().is_some() && valid => {
+                        let name = format!("{}{}", self.save_name(), self.missing_suffix().unwrap_or_default());
+                        path.join(name).display().to_string()
+                    }
+                    Some(path) => path.display().to_string(),
+                    None => words().computer.to_owned(),
+                };
+                (path, ready && valid, false)
             }
         };
         let y = area.y + if mode == Mode::Save { 30.0 } else { 11.0 };
         let row = Rect::new(area.x + 20.0, y, area.w - 38.0, 36.0);
         let next = if opens { words().open.to_owned() } else { self.choosing.as_ref().unwrap().button.clone() };
-        let back = if ko { "Windows로 전환" } else { "Use Windows" };
+        let back = match (self.app_dialog().is_some(), ko) {
+            (true, true) => "원본 창",
+            (true, false) => "Original dialog",
+            (false, true) => "Windows로 전환",
+            (false, false) => "Use Windows",
+        };
         let (colors, action) = if ready {
             ((theme.accent, theme.on_accent()), Target::Command(Command::GiveFolder))
         } else {
@@ -141,7 +154,44 @@ impl App {
             self.hint(label, &caption);
         }
         let below = Rect { y: row.bottom() + 3.0, h: 20.0, ..row };
-        let confirm = match (mode, ko) {
+        let (note, color) = if let Some(notice) = &self.notice {
+            (notice.text.clone(), if notice.bad { theme.danger } else { theme.ink_soft })
+        } else if !valid && (self.app_dialog().is_none() || !self.save_name().is_empty()) {
+            let note = if ko { "유효한 파일 이름을 입력하세요." } else { "Enter a valid file name." };
+            (note.to_owned(), theme.danger)
+        } else {
+            (self.picker_instruction(mode, ko, opens), theme.ink_soft)
+        };
+        if canvas.text(&note, below, SMALL.keeping(Keep::Ends), color) {
+            self.hint(below, &note);
+        }
+        self.speak(below, note, Role::Text, false);
+    }
+
+    fn picker_instruction(&self, mode: Mode, ko: bool, opens: bool) -> String {
+        if let Some(app) = self.app_dialog() {
+            if mode != Mode::Folder
+                && let Some(kind) = &app.file_type
+            {
+                return if ko {
+                    format!("파일 형식  {kind}   ·   원본 창에서 변경 (Alt+W)")
+                } else {
+                    format!("File type  {kind}   ·   Change in original dialog (Alt+W)")
+                };
+            }
+            return match (mode, ko) {
+                (Mode::Folder, true) => "선택한 폴더를 앱에 전달합니다.",
+                (Mode::Folder, false) => "The app will receive the selected folder.",
+                (Mode::Files, true) if opens => "폴더를 열어 파일을 선택하세요.",
+                (Mode::Files, false) if opens => "Open this folder to choose a file.",
+                (Mode::Files, true) => "선택한 파일을 앱에서 엽니다.",
+                (Mode::Files, false) => "Open the selected files in the app.",
+                (Mode::Save, true) => "파일 형식은 원본 창에서 바꿀 수 있습니다 (Alt+W).",
+                (Mode::Save, false) => "Change the file type in the original dialog (Alt+W).",
+            }
+            .to_owned();
+        }
+        match (mode, ko) {
             (Mode::Files, true) if opens => "폴더를 열어 업로드할 파일을 선택하세요.",
             (Mode::Files, false) if opens => "Open this folder to choose files to upload.",
             (Mode::Files, true) => "열기를 누르면 사이트에 파일이 바로 업로드될 수 있습니다.",
@@ -150,17 +200,8 @@ impl App {
             (Mode::Save, false) => "Windows will ask before replacing an existing file.",
             (Mode::Folder, true) => "선택한 폴더를 브라우저에 전달합니다.",
             (Mode::Folder, false) => "The browser will receive the selected folder.",
-        };
-        let (note, color) = if let Some(notice) = &self.notice {
-            (notice.text.as_str(), if notice.bad { theme.danger } else { theme.ink_soft })
-        } else if mode == Mode::Save && !valid_name(self.save_name()) {
-            let note = if ko { "유효한 파일 이름을 입력하세요." } else { "Enter a valid file name." };
-            (note, theme.danger)
-        } else {
-            (confirm, theme.ink_soft)
-        };
-        canvas.text(note, below, SMALL, color);
-        self.speak(below, note.into(), Role::Text, false);
+        }
+        .to_owned()
     }
 
     /// How the folder is called in the lists, and a drive by its name.

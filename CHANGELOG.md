@@ -6,6 +6,7 @@
 
 - In the Tsuta shell, use Win+Shift+S or Print Screen to copy a rectangle, window or monitor to the clipboard. Press Esc to cancel.
 - Trellis opens external folders and Win+E in separate windows by default. The main window keeps its saved tabs. Turn on **Open external requests in tabs** to use a single window instead.
+- Trellis handles standard Windows Open, Save As and folder dialogs in apps as well as browsers. Alt+W returns to the original dialog for format options.
 - Task Manager shows app icons, groups related processes and supports searches by process ID and session. Select a performance graph for a larger view.
 
 ### Improved

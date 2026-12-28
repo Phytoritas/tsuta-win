@@ -20,6 +20,31 @@ fn parse(args: &[&str]) -> Option<BrowserRequest> {
 }
 
 #[test]
+fn app_context_is_explicit_and_file_type_is_only_a_label() {
+    let kind = "한글 문서 (*.hwpx;*.hwp)";
+    for mode in ["open-confirm", "save-confirm", "folder-confirm"] {
+        assert!(parse(&[mode, "--owner", "1"]).unwrap().app.is_none());
+        let request = parse(&[mode, "--file-type", kind, "--owner", "1", "--context", "app"]).unwrap();
+        let app = request.app.unwrap();
+        assert_eq!(app.file_type.as_deref(), Some(kind));
+        assert_eq!(app.suffix, None);
+        assert!(parse(&[mode, "--context", "app", "--owner", "1"]).is_some());
+    }
+    for tail in [
+        &["--file-type", kind][..],
+        &["--context", "site"],
+        &["--context", "app", "--context", "app"],
+        &["--context", "app", "--file-type", kind, "--file-type", kind],
+        &["--context", "app", "--file-type", "name\nanother line"],
+        &["--context", "app", "--file-type"],
+    ] {
+        let mut args = vec!["save-confirm", "--owner", "1"];
+        args.extend_from_slice(tail);
+        assert!(parse(&args).is_none());
+    }
+}
+
+#[test]
 fn browser_cli_needs_an_owner_and_an_unambiguous_location() {
     let request = parse(&["save-confirm", "--start", ROOT, "--owner", "42", "--name", "한글 이름 🌱.txt"]).unwrap();
     assert_eq!(request.owner, 42);
@@ -84,9 +109,22 @@ fn browser_files_must_be_siblings_and_fit_the_native_field() {
 
 /// Only the synthetic listing below reaches the view. No files, history or settings are loaded.
 fn picker(mode: Mode, name: &str) -> App {
+    picker_for(mode, name, false)
+}
+
+fn picker_for(mode: Mode, name: &str, native: bool) -> App {
     let favorite = Favorite { path: ROOT.into(), name: "Test".into() };
     let settings = Settings { favorites: vec![favorite], ..Default::default() };
-    let request = BrowserRequest { owner: 1, mode, start: Some(ROOT.into()), name: name.into() };
+    let action = match mode {
+        Mode::Files => "open-confirm",
+        Mode::Save => "save-confirm",
+        Mode::Folder => "folder-confirm",
+    };
+    let mut args = vec![action, "--owner", "1", "--start", ROOT, "--name", name];
+    if native {
+        args.extend(["--context", "app", "--file-type", "문서 (*.docx;*.hwpx;*.txt)"]);
+    }
+    let request = parse(&args).unwrap();
     let mut app = App::for_browser(Engine::for_a_question(), settings, request, Instant::now());
     let entries = ["folder", "first.txt", "둘째 문서.txt", "last.exe"]
         .into_iter()
@@ -110,6 +148,34 @@ fn picker(mode: Mode, name: &str) -> App {
 
 fn take(app: &mut App) -> Option<BrowserReply> {
     app.choosing.take().unwrap().browser_reply()
+}
+
+#[test]
+fn app_save_keeps_the_suggested_extension_after_a_full_replacement_but_never_guesses_from_a_filter() {
+    for (name, typed, expected) in [
+        ("문서.hwpx", "수정본", "수정본.hwpx"),
+        ("Draft.DOCX", "Final", "Final.DOCX"),
+        ("Draft.docx", "Final.docx", "Final.docx"),
+        ("", "새 문서", "새 문서"),
+    ] {
+        let mut app = picker_for(Mode::Save, name, true);
+        assert!(matches!(app.choosing.as_ref().unwrap().title.as_str(), "다른 이름으로 저장" | "Save as"));
+        app.key(VK_A, CTRL, false);
+        for letter in typed.chars() {
+            app.character(letter);
+        }
+        app.key(VK_TAB, Mods::default(), false);
+        assert_eq!(app.save_name(), expected);
+        app.key(VK_RETURN, Mods::default(), false);
+        assert_eq!(take(&mut app), Some(BrowserReply::Save(Path::new(ROOT).join(expected))));
+    }
+    let mut app = picker_for(Mode::Save, "문서.hwpx", true);
+    app.key(VK_BACK, Mods::default(), false);
+    assert!(!app.valid_save_name());
+    app.key(VK_RETURN, Mods::default(), false);
+    assert!(!app.requests.contains(&Request::Close));
+    app.key(VK_W, Mods { alt: true, ..Mods::default() }, false);
+    assert_eq!(take(&mut app), None);
 }
 
 #[test]
@@ -303,54 +369,64 @@ fn browser_picker_draws_at_minimum_width_and_native_return_is_silent() {
     let size = D2D_SIZE_U { width: 640, height: 420 };
     let target = unsafe { context.CreateBitmap(size, None, 0, &about) }.unwrap();
     for mode in [Mode::Files, Mode::Save, Mode::Folder] {
-        let mut app = picker(mode, "새 문서.txt");
-        (app.width, app.height, app.scale) = (640.0, 420.0, 1.0);
-        if mode == Mode::Files {
-            app.key(VK_A, CTRL, false);
-            assert_eq!(app.context().unwrap().items.len(), 3);
-        }
-        unsafe {
-            context.SetTarget(&target);
-            context.BeginDraw();
-        }
-        canvas.begin(1.0);
-        app.paint(&mut canvas);
-        unsafe {
-            context.EndDraw(None, None).unwrap();
-            context.SetTarget(None);
-        }
-        let area = |key| app.areas.iter().find(|(_, target)| *target == key).map(|(area, _)| *area).unwrap();
-        let back = area(Target::UseWindows);
-        let cancel = area(Target::Command(Command::Quit));
-        let next = area(Target::Command(Command::GiveFolder));
-        assert!(back.right() < cancel.x && cancel.right() < next.x && next.right() <= app.width);
-        assert!(area(Target::Parent(0)).w > 0.0);
-        if mode == Mode::Save {
-            let field = area(Target::Field);
-            assert!(field.w > 100.0 && field.right() < back.x);
-        }
-        let primary = match mode {
-            Mode::Files => {
-                BrowserReply::Open(["first.txt", "둘째 문서.txt", "last.exe"].map(|name| Path::new(ROOT).join(name)).into())
-            }
-            Mode::Save => BrowserReply::Save(Path::new(ROOT).join("새 문서.txt")),
-            Mode::Folder => BrowserReply::Folder(ROOT.into()),
-        };
-        for (button, expected) in [
-            (back, None),
-            (cancel, Some(BrowserReply::Cancel)),
-            (area(Target::Close), Some(BrowserReply::Cancel)),
-            (next, Some(primary)),
-        ] {
-            let mut click = picker(mode, "새 문서.txt");
-            click.areas.clone_from(&app.areas);
+        for native in [false, true] {
+            let mut app = picker_for(mode, "새 문서.txt", native);
+            app.spoken = Some(Vec::new());
+            (app.width, app.height, app.scale) = (640.0, 420.0, 1.0);
             if mode == Mode::Files {
-                click.key(VK_A, CTRL, false);
+                app.key(VK_A, CTRL, false);
+                assert_eq!(app.context().unwrap().items.len(), 3);
             }
-            click.mouse_down(button.center(), Button::Left, Mods::default(), 1);
-            click.mouse_up(button.center(), Button::Left);
-            assert!(click.requests.contains(&Request::Close));
-            assert_eq!(take(&mut click), expected);
+            unsafe {
+                context.SetTarget(&target);
+                context.BeginDraw();
+            }
+            canvas.begin(1.0);
+            app.paint(&mut canvas);
+            unsafe {
+                context.EndDraw(None, None).unwrap();
+                context.SetTarget(None);
+            }
+            let area = |key| app.areas.iter().find(|(_, target)| *target == key).map(|(area, _)| *area).unwrap();
+            let spoken = app.spoken.as_ref().unwrap();
+            let upload = spoken.iter().any(|part| part.name.contains("업로드") || part.name.contains("upload"));
+            assert_eq!(upload, !native && mode == Mode::Files);
+            assert_eq!(
+                spoken.iter().any(|part| part.name.contains("문서 (*.docx;*.hwpx;*.txt)") && part.name.contains("Alt+W")),
+                native && mode != Mode::Folder
+            );
+            let back = area(Target::UseWindows);
+            let cancel = area(Target::Command(Command::Quit));
+            let next = area(Target::Command(Command::GiveFolder));
+            assert!(back.right() < cancel.x && cancel.right() < next.x && next.right() <= app.width);
+            assert!(area(Target::Parent(0)).w > 0.0);
+            if mode == Mode::Save {
+                let field = area(Target::Field);
+                assert!(field.w > 100.0 && field.right() < back.x);
+            }
+            let primary = match mode {
+                Mode::Files => {
+                    BrowserReply::Open(["first.txt", "둘째 문서.txt", "last.exe"].map(|name| Path::new(ROOT).join(name)).into())
+                }
+                Mode::Save => BrowserReply::Save(Path::new(ROOT).join("새 문서.txt")),
+                Mode::Folder => BrowserReply::Folder(ROOT.into()),
+            };
+            for (button, expected) in [
+                (back, None),
+                (cancel, Some(BrowserReply::Cancel)),
+                (area(Target::Close), Some(BrowserReply::Cancel)),
+                (next, Some(primary)),
+            ] {
+                let mut click = picker_for(mode, "새 문서.txt", native);
+                click.areas.clone_from(&app.areas);
+                if mode == Mode::Files {
+                    click.key(VK_A, CTRL, false);
+                }
+                click.mouse_down(button.center(), Button::Left, Mods::default(), 1);
+                click.mouse_up(button.center(), Button::Left);
+                assert!(click.requests.contains(&Request::Close));
+                assert_eq!(take(&mut click), expected);
+            }
         }
     }
 }

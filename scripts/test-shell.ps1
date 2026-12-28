@@ -112,6 +112,13 @@ public static class ShellProbe {
     public static IntPtr Child(IntPtr root, string cls) {return FindWindowEx(root,IntPtr.Zero,cls,null);}
     public static int Shell() {return Owner(GetShellWindow());}
     public static int Tray() {return Owner(Child(IntPtr.Zero,"Shell_TrayWnd"));}
+    public static int[] TrayOwners() {
+        var owners=new System.Collections.Generic.List<int>();
+        var hwnd=IntPtr.Zero;
+        while ((hwnd=FindWindowEx(IntPtr.Zero,hwnd,"Shell_TrayWnd",null))!=IntPtr.Zero)
+            owners.Add(Owner(hwnd));
+        return owners.ToArray();
+    }
     public static uint Value(string name) {return unchecked((uint)GetProp(GetShellWindow(),"Tsuta.Win."+name).ToInt64());}
     public static IntPtr SinglePanel(int pid, string cls, string marker) {
         var hwnd=IntPtr.Zero;
@@ -367,9 +374,22 @@ function Assert-ShellOwner {
     if (!$probe) { return }
     if ($probe.lost) { throw $probe.lost }
     $shell = [ShellProbe]::Shell()
-    $tray = [ShellProbe]::Tray()
-    $expected = if ($probe.explorer) { $probe.explorer } else { $probe.process.Id }
-    if ($expected -eq $shell -and $shell -eq $tray -and !$probe.process.HasExited) { return }
+    if ($probe.explorer) {
+        # --replace-bar hides Explorer's tray and adds a Shell_TrayWnd relay.
+        # Either can be first. Once the relay appears, neither may disappear.
+        $expected = $probe.explorer
+        $tray = [ShellProbe]::TrayOwners()
+        $validTray = $tray.Count -eq 1 -and $tray[0] -eq $expected -and !$probe.data.relay
+        if ($tray.Count -eq 2 -and $tray -contains $expected -and $tray -contains $probe.process.Id) {
+            $probe.data.relay = $probe.process.Id
+            $validTray = $true
+        }
+    } else {
+        $expected = $probe.process.Id
+        $tray = [ShellProbe]::Tray()
+        $validTray = $tray -eq $expected
+    }
+    if ($expected -eq $shell -and $validTray -and !$probe.process.HasExited) { return }
     $probe.lost = "Lost PID $($probe.process.Id) or desktop $expected during $($probe.stage), now shell=$shell tray=$tray."
     $probe.data.lost = $probe.lost
     $probe.data.lostAt = [DateTime]::UtcNow.ToString('o')

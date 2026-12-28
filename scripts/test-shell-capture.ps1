@@ -147,14 +147,15 @@ function Test-Capture($Data) {
 
 function Test-ReplacementBar {
     if (!(Test-Owner 'explorer') -or (Test-RunnerActive)) { throw 'Need Explorer alone before testing the bar.' }
-    $record = [ordered]@{ phase='replaceBar'; explorer=[ShellProbe]::Shell() }
+    $record = [ordered]@{ phase='replaceBar'; explorer=[ShellProbe]::Shell(); relay=$null }
     $child = [Diagnostics.Process]::Start((New-ProbeStart '--replace-bar'))
     $record.bar = $child.Id
     $script:activeProbe = @{ process=$child; stage='bar startup'; data=$record; explorer=$record.explorer }
     try {
         if (!(Wait-Probe {
-            [ShellProbe]::SettingsReceiver($child.Id) -and [ShellProbe]::AppWindow($child.Id) -ne [IntPtr]::Zero
-        } 20)) { throw 'No visible companion bar with a Settings listener.' }
+            $record.relay -eq $child.Id -and [ShellProbe]::SettingsReceiver($child.Id) -and
+                [ShellProbe]::AppWindow($child.Id) -ne [IntPtr]::Zero
+        } 20)) { throw 'No visible companion bar with a tray relay and Settings listener.' }
         Test-Feature $record 'displayCommand' { Test-SettingsHub $child.Id 'ms-settings:display' }
         Test-Capture $record
         Assert-ShellOwner

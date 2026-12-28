@@ -107,7 +107,7 @@ impl App {
             self.pick_files();
             return;
         }
-        if self.browser_mode() == Some(Mode::Save) && !browser::valid_name(self.save_name()) {
+        if self.browser_mode() == Some(Mode::Save) && !self.valid_save_name() {
             self.edit_save_name();
             return;
         }

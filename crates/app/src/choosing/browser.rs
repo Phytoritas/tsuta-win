@@ -1,5 +1,5 @@
-//! Only an explicit choice asks the browser's native dialog to finish. Returning
-//! to Windows or losing the caller leaves the dialog alone.
+//! Only an explicit choice asks the caller's native dialog to finish. Returning
+//! to that dialog or losing the caller leaves it alone.
 
 use super::{Choosing, Question};
 use crate::app::{App, Chosen, Purpose, Request};
@@ -30,6 +30,15 @@ pub struct BrowserRequest {
     mode: Mode,
     start: Option<PathBuf>,
     name: String,
+    app: Option<AppDialog>,
+}
+
+/// Only a native application can supply a display label. Never parse filter text as a path
+/// or derive the extension from a list of patterns. The application still owns the format.
+#[derive(Debug, PartialEq)]
+pub(crate) struct AppDialog {
+    pub file_type: Option<String>,
+    suffix: Option<String>,
 }
 
 impl BrowserRequest {
@@ -43,10 +52,20 @@ impl BrowserRequest {
             _ => return None,
         };
         let (mut owner, mut start, mut name) = (None, None, None);
+        let mut app = false;
+        let mut file_type = None;
         while let Some(key) = args.next() {
             let value = args.next()?;
             match key.to_str()? {
                 "--owner" if owner.is_none() => owner = Some(value.to_str()?.parse::<isize>().ok()?),
+                "--context" if !app && value == "app" => app = true,
+                "--file-type" if file_type.is_none() => {
+                    let label = value.to_str()?.trim();
+                    if label.is_empty() || label.chars().any(char::is_control) {
+                        return None;
+                    }
+                    file_type = Some(label.to_owned());
+                }
                 "--start" if start.is_none() && Path::new(&value).is_absolute() => start = Some(PathBuf::from(value)),
                 "--name" if name.is_none() => {
                     // A suggestion is not a path or a command. Leave the field open
@@ -56,13 +75,26 @@ impl BrowserRequest {
                 _ => return None,
             }
         }
-        Some(Self { owner: owner.filter(|handle| *handle != 0)?, mode, start, name: name.unwrap_or_default() })
+        if !app && file_type.is_some() {
+            return None;
+        }
+        let name = name.unwrap_or_default();
+        let app = app.then(|| {
+            let suffix = if mode == Mode::Save {
+                Path::new(&name).extension().and_then(|ext| ext.to_str()).map(|ext| format!(".{ext}"))
+            } else {
+                None
+            };
+            AppDialog { file_type, suffix }
+        });
+        Some(Self { owner: owner.filter(|handle| *handle != 0)?, mode, start, name, app })
     }
 }
 
 pub(crate) struct Browser {
     pub mode: Mode,
     name: String,
+    app: Option<AppDialog>,
     decision: Option<BrowserReply>,
 }
 
@@ -157,9 +189,13 @@ impl Choosing {
 
 impl App {
     pub(crate) fn for_browser(engine: Engine, settings: Settings, request: BrowserRequest, now: Instant) -> Self {
-        let BrowserRequest { mode, start, name, .. } = request;
+        let BrowserRequest { mode, start, name, app, .. } = request;
         let korean = settings.language.unwrap_or_else(Language::windows) == Language::Korean;
         let title = match (mode, korean) {
+            (Mode::Files, true) if app.is_some() => "파일 열기",
+            (Mode::Files, false) if app.is_some() => "Open file",
+            (Mode::Save, true) if app.is_some() => "다른 이름으로 저장",
+            (Mode::Save, false) if app.is_some() => "Save as",
             (Mode::Files, true) => "업로드할 파일 선택",
             (Mode::Files, false) => "Choose files to upload",
             (Mode::Folder, true) => "폴더 선택",
@@ -176,7 +212,7 @@ impl App {
             (Mode::Folder, false) => "Select folder",
         };
         let question = Question { start, title: Some(title.into()), button: Some(button.into()), ..Question::default() };
-        let browser = Browser { mode, name, decision: None };
+        let browser = Browser { mode, name, app, decision: None };
         let mut app = Self::picker(engine, settings, question, Some(browser), now);
         if mode == Mode::Save {
             app.edit_save_name();
@@ -186,6 +222,10 @@ impl App {
 
     pub(crate) fn browser_mode(&self) -> Option<Mode> {
         Some(self.choosing.as_ref()?.browser.as_ref()?.mode)
+    }
+
+    pub(crate) fn app_dialog(&self) -> Option<&AppDialog> {
+        self.choosing.as_ref()?.browser.as_ref()?.app.as_ref()
     }
 
     /// Discard any pending directory read before returning an explicit decision
@@ -222,7 +262,29 @@ impl App {
         }
     }
 
-    pub(crate) fn keep_save_name(&mut self, name: String) {
+    /// A normal edit selects the stem. Restore the suggested suffix on a whole-field
+    /// replacement as well, but never replace an explicitly typed extension.
+    pub(crate) fn missing_suffix(&self) -> Option<&str> {
+        let suffix = self.app_dialog()?.suffix.as_deref()?;
+        let name = self.save_name();
+        (valid_name(name) && !name.eq_ignore_ascii_case(suffix) && Path::new(name).extension().is_none()).then_some(suffix)
+    }
+
+    pub(crate) fn valid_save_name(&self) -> bool {
+        let name = self.save_name();
+        if self.app_dialog().and_then(|app| app.suffix.as_deref()).is_some_and(|suffix| name.eq_ignore_ascii_case(suffix)) {
+            return false;
+        }
+        match self.missing_suffix() {
+            Some(suffix) => valid_name(&format!("{name}{suffix}")),
+            None => valid_name(name),
+        }
+    }
+
+    pub(crate) fn keep_save_name(&mut self, mut name: String) {
+        if let Some(suffix) = self.missing_suffix() {
+            name.push_str(suffix);
+        }
         if let Some(browser) = self.choosing.as_mut().and_then(|choice| choice.browser.as_mut()) {
             browser.name = name;
         }
@@ -237,6 +299,8 @@ impl App {
         }
         if context.items.is_empty() || context.items.iter().any(|item| item.folder) {
             let message = match Language::current() {
+                Language::Korean if self.app_dialog().is_some() => "폴더를 제외하고 열 파일만 선택하세요.",
+                Language::English if self.app_dialog().is_some() => "Select files to open, without folders.",
                 Language::Korean => "폴더를 제외하고 업로드할 파일만 선택하세요.",
                 Language::English => "Select files for upload, without folders.",
             };
