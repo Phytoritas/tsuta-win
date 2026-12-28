@@ -40,6 +40,9 @@ pub trait Engine {
     /// The bars can be seen, so the services may start.
     fn begin(&mut self, _state: &State) {}
 
+    /// Once, after the first desktop draw pass, including a covered monitor.
+    fn after_desktop_frame(&mut self) {}
+
     /// Changes the state at once where that is possible, and hands the rest on. Never waits.
     fn carry_out(&mut self, state: &mut State, command: Command) -> Reply;
 

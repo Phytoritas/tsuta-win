@@ -148,6 +148,7 @@ impl Preparation {
 pub struct Host {
     quit: Option<HANDLE>,
     finished: bool,
+    first_desktop_frame: bool,
     probe_first_bar: bool,
     preparation: Preparation,
     pub program: Shared,
@@ -239,6 +240,7 @@ impl Host {
         let mut host = Host {
             quit: None,
             finished: false,
+            first_desktop_frame: tsuta_shell::desktop::active(),
             probe_first_bar: tsuta_shell::desktop::active() && std::env::var_os("TSUTA_SHELL_PROBE").is_some(),
             preparation: Preparation::default(),
             program,
@@ -336,6 +338,11 @@ impl Host {
             {
                 self.probe_first_bar = false;
                 tsuta_shell::desktop::bar_painted();
+            }
+            // Do not wait for visibility or an input event to enable audio
+            // and network status, even on a locked or covered desktop.
+            if std::mem::take(&mut self.first_desktop_frame) {
+                program.engine.after_desktop_frame();
             }
             self.pages.write(&program);
             if program.trouble {

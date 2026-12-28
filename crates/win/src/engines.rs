@@ -62,19 +62,11 @@ pub const MOST_WORDS: usize = 4_000;
 const LETTERS: usize = 200;
 
 /// Services that listen from the start. The others begin when somebody needs them.
-const SERVICES: [Service; 11] = [
-    Service::Windows,
-    Service::Media,
-    Service::Sound,
-    Service::Network,
-    Service::Power,
-    Service::Input,
-    Service::Clipboard,
-    Service::Alerts,
-    Service::Quiet,
-    Service::Downloads,
-    Service::Trellis,
-];
+// Do not race the first desktop frame and icon view for COM and drivers.
+// Keep input, foreground changes and notification history live from the start.
+const STATUS: [Service; 5] = [Service::Media, Service::Sound, Service::Network, Service::Power, Service::Quiet];
+const SERVICES: [Service; 6] =
+    [Service::Windows, Service::Input, Service::Clipboard, Service::Alerts, Service::Downloads, Service::Trellis];
 
 /// News of everything that is no service of the shell.
 enum News {
@@ -1372,6 +1364,9 @@ impl Engine for Engines {
             startup.make_known();
         }
         SERVICES.into_iter().for_each(|service| self.shell.start(service));
+        if !tsuta_shell::desktop::active() {
+            self.after_desktop_frame();
+        }
         if self.keeps_room && self.keys {
             if let Some(keys) = &state.switches.keys {
                 self.shell.switch_keys(keys.clone());
@@ -1389,6 +1384,10 @@ impl Engine for Engines {
         if state.settings.record_day {
             self.shell.start(Service::Day);
         }
+    }
+
+    fn after_desktop_frame(&mut self) {
+        STATUS.into_iter().for_each(|service| self.shell.start(service));
     }
 
     fn destination(&mut self, to: clipboard::Destination) {
