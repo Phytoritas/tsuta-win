@@ -447,7 +447,13 @@ impl Desktop {
                 let refreshed = !early && std::mem::take(&mut self.restoring);
                 let moved = self
                     .layout
-                    .restore(&self.icons, self.view_area, &self.monitors, early)
+                    .restore(
+                        &self.icons,
+                        self.list,
+                        self.view_area,
+                        &self.monitors,
+                        early,
+                    )
                     .unwrap_or(false);
                 if refreshed || moved {
                     self.repaint();

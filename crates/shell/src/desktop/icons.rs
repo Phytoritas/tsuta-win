@@ -14,6 +14,7 @@ use windows::core::{Interface, Result, w};
 mod grid;
 #[cfg(test)]
 mod restart_tests;
+mod spacing;
 
 pub(crate) fn explorer_view() -> Result<IShellView> {
     unsafe {
@@ -107,6 +108,7 @@ pub(super) struct Layout {
     // Remember that placement only until the next layout change or user move.
     parked: BTreeMap<String, POINT>,
     first_batch: bool,
+    correction: Option<spacing::Correction>,
 }
 
 fn icon_size(view: &IFolderView2) -> Option<i32> {
@@ -214,6 +216,7 @@ impl Layout {
             parked: BTreeMap::new(),
             saved,
             first_batch: true,
+            correction: None,
         }
     }
 
@@ -265,6 +268,7 @@ impl Layout {
     pub fn restore(
         &mut self,
         view: &IFolderView2,
+        list: HWND,
         area: Rect,
         screens: &[Monitor],
         early: bool,
@@ -273,6 +277,12 @@ impl Layout {
         // another batch of items well after the first restore timer.
         if early && !self.first_batch {
             return Ok(false);
+        }
+        if let Some(grid) = spacing::repair(list, view) {
+            self.correction = Some(grid);
+            if self.pending.is_empty() {
+                self.pending.clone_from(&self.saved.slots);
+            }
         }
         if self.pending.is_empty() {
             self.first_batch = false;
@@ -339,7 +349,13 @@ impl Layout {
             let mut located = None;
             if let Some(key) = key {
                 if let Some(slot) = self.pending.get(&key) {
-                    if let Some(at) = slot.at(area, screens) {
+                    if let Some(mut at) = slot.at(area, screens) {
+                        if let Some(grid) = self.correction
+                            && spacing == Some(grid.step)
+                            && let Some(screen) = screens.iter().find(|s| s.name == slot.monitor)
+                        {
+                            at = grid.project(screen.work.moved(-area.left, -area.top), at);
+                        }
                         targets.push((index, key, at));
                         continue;
                     }
