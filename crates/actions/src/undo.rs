@@ -333,8 +333,8 @@ impl Step {
                 Ok(Some(path.to_owned()))
             }
             Self::Copy(_, stamp) => {
-                stamp.check(path, true)?;
-                let ticket = trash(path, stamp)?;
+                let checked = stamp.for_copy_undo(path)?;
+                let ticket = trash(path, &checked)?;
                 #[cfg(test)]
                 crate::tests::observe_undo(path, &ticket);
                 drop(ticket);

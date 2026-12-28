@@ -200,7 +200,7 @@ impl Shell {
                 // move has returned. Plain deletes can still reply early.
                 let signal = owned
                     .iter()
-                    .all(|task| matches!(task, Task::Delete(..)))
+                    .all(|task| !matches!(task, Task::Restore(..)))
                     .then(|| {
                         Arc::new(Signal {
                             pending: AtomicUsize::new(owned.len()),

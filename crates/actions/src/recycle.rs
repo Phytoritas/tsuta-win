@@ -110,16 +110,17 @@ pub(crate) static ORPHANS: std::sync::atomic::AtomicUsize = std::sync::atomic::A
 #[derive(Clone)]
 pub(crate) enum Task {
     Delete(PathBuf, Stamp),
+    UndoCopy(PathBuf, Stamp),
     Restore(PathBuf, Ticket),
 }
 impl Task {
     pub fn path(&self) -> &Path {
         match self {
-            Self::Delete(p, _) | Self::Restore(p, _) => p,
+            Self::Delete(p, _) | Self::UndoCopy(p, _) | Self::Restore(p, _) => p,
         }
     }
     fn error(&self, hr: HRESULT) -> Failure {
-        shell_error(self.path(), hr, matches!(self, Self::Delete(..)))
+        shell_error(self.path(), hr, !matches!(self, Self::Restore(..)))
     }
 }
 
@@ -385,7 +386,7 @@ impl Batch {
         let dest = physical(path).map_err(convert)?;
         let parent = dest.parent().ok_or_else(|| task.error(E_INVALIDARG))?;
         match task {
-            Task::Delete(_, stamp) => {
+            Task::Delete(_, stamp) | Task::UndoCopy(_, stamp) => {
                 let root = dest.ancestors().last().unwrap().to_owned();
                 (*self
                     .bins
@@ -393,7 +394,12 @@ impl Batch {
                     .or_insert_with(|| query_bin(&dest).map_err(|e| e.code())))
                 .map_err(|hr| task.error(hr))?;
                 native::check_deletable(path)?;
-                stamp.check(&dest, true)?;
+                let checked = if matches!(task, Task::UndoCopy(..)) {
+                    stamp.for_copy_undo(&dest)?
+                } else {
+                    stamp.check(&dest, true)?;
+                    *stamp
+                };
                 if self.guards.contains_key(&dest) {
                     return Err(task.error(E_INVALIDARG));
                 }
@@ -417,7 +423,7 @@ impl Batch {
                     Watch {
                         signal: self.signal.clone(),
                         path: dest,
-                        stamp: Some(*stamp),
+                        stamp: Some(checked),
                         output,
                     },
                 );
@@ -470,7 +476,7 @@ fn reconcile(task: &Task, state: State, receipt: Option<Receipt>, hr: HRESULT) -
     };
     let path = task.path();
     match task {
-        Task::Delete(_, expected) => {
+        Task::Delete(_, expected) | Task::UndoCopy(_, expected) => {
             if matches!(result, Some(Ok(Recycled(_)))) {
                 return result;
             }

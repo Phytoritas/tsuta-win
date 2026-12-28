@@ -469,7 +469,7 @@ impl Job {
         let mut tasks = Vec::new();
         for index in (0..self.steps.len()).rev().take(recycle::CHUNK) {
             let task = match &self.steps[index] {
-                Step::Copy(path, stamp) if copy => Task::Delete(path.clone(), *stamp),
+                Step::Copy(path, stamp) if copy => Task::UndoCopy(path.clone(), *stamp),
                 Step::Restore(path, ticket) if !copy => Task::Restore(path.clone(), ticket.clone()),
                 _ => break,
             };

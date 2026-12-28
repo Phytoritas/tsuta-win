@@ -1,4 +1,5 @@
 //! Handle-based identity checks, metadata, links and atomic rename.
+mod tracking;
 use crate::{api::*, shell::wide, texts::texts};
 use std::{
     ffi::{OsStr, OsString},
