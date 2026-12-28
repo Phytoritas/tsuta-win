@@ -13,11 +13,13 @@ struct Request {
     name: [u16; 4],
 }
 
-pub(super) struct Graphics(Provider);
-
-enum Provider {
-    Engines(Engines),
-    Card(CardMeter),
+pub(super) struct Graphics {
+    card: Option<CardMeter>,
+    engines: Option<Engines>,
+    #[cfg(test)]
+    pub process_peak: Option<f32>,
+    #[cfg(test)]
+    pub hardware: bool,
 }
 
 #[derive(Default)]
@@ -34,33 +36,51 @@ pub(super) struct Load {
     pub by_pid: HashMap<u32, f32>,
 }
 
+fn aggregate(hardware: Option<f32>, processes: Option<Load>) -> Option<Load> {
+    // An engine can keep running across process start and exit. A sum of
+    // surviving PIDs misses that work. Prefer the same node clock as the bar.
+    let Some(busiest) = hardware else { return processes };
+    Some(Load { busiest, ..processes.unwrap_or_default() })
+}
+
 impl Graphics {
     pub fn open() -> Self {
-        Self(Engines::open().map(Provider::Engines).unwrap_or_else(|| Provider::Card(CardMeter::start())))
+        let card = CardMeter::start();
+        Self {
+            card: card.has_card().then_some(card),
+            engines: Engines::open(),
+            #[cfg(test)]
+            process_peak: None,
+            #[cfg(test)]
+            hardware: false,
+        }
     }
 
     pub fn read(&mut self) -> Option<Load> {
-        match &mut self.0 {
-            Provider::Card(card) => card.share().map(|busiest| Load { busiest, ..Default::default() }),
-            Provider::Engines(query) => {
-                let load = query.read();
-                // Some drivers accept registration but return no GPU Engine
-                // counters. Switch providers, never poll both on each tick.
-                if query.at.is_none() {
-                    self.0 = Provider::Card(CardMeter::start());
-                }
-                load
-            }
+        let hardware = self.card.as_mut().and_then(CardMeter::share);
+        let processes = self.engines.as_mut().and_then(Engines::read);
+        // A driver can accept registration without exporting PID counters.
+        if self.engines.as_ref().is_some_and(|query| query.at.is_none()) {
+            self.engines = None;
         }
+        #[cfg(test)]
+        {
+            self.process_peak = processes.as_ref().map(|sample| sample.busiest);
+            self.hardware = hardware.is_some();
+        }
+        aggregate(hardware, processes)
     }
+}
 
-    #[cfg(test)]
-    pub fn provider(&self) -> &'static str {
-        match &self.0 {
-            Provider::Card(_) => "D3DKMT",
-            Provider::Engines(_) => "PerfV2",
-        }
-    }
+#[test]
+fn total_survives_a_process_exit_without_inventing_a_process_reading() {
+    let partial = || Load { busiest: 0.05, by_pid: HashMap::from([(7, 0.05)]) };
+    let total = aggregate(Some(0.12), Some(partial())).unwrap();
+    assert_eq!(total.busiest, 0.12);
+    assert_eq!(total.by_pid, partial().by_pid);
+    assert_eq!(aggregate(None, Some(partial())).unwrap().busiest, 0.05);
+    assert!(aggregate(Some(0.0), None).unwrap().by_pid.is_empty());
+    assert!(aggregate(None, None).is_none());
 }
 
 fn elapsed_ticks(last: Option<(i64, i64)>, now: i64, frequency: i64) -> Option<f64> {

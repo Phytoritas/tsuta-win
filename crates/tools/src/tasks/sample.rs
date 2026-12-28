@@ -267,7 +267,7 @@ pub(super) mod tests {
         meter.enable_graphics();
         let mut last_cpu = system_cpu().unwrap();
         meter.read().unwrap();
-        let mut reference = (meter.graphics.as_ref().unwrap().provider() == "PerfV2").then(CardMeter::start);
+        let mut reference = CardMeter::start();
         let begin = Instant::now();
         let mut last = meter.at.unwrap();
         let mut usable = 0;
@@ -281,7 +281,7 @@ pub(super) mod tests {
             let at = meter.at.unwrap();
             let (used, total) = sample.memory.unwrap();
             let (windows_used, windows_total) = memory().unwrap();
-            let windows_gpu = reference.as_mut().and_then(CardMeter::share);
+            let windows_gpu = reference.share();
             let span_ms = before.elapsed().as_secs_f64() * 1000.;
             let elapsed = (at - last).as_secs_f64();
             last = at;
@@ -291,15 +291,16 @@ pub(super) mod tests {
                 usable += 1;
             }
             println!(
-                "tick={tick} interval_s={elapsed:.3} comparison_span_ms={span_ms:.2} cpu_pct={} win_cpu_pct={} used_mib={} win_used_mib={} total_mib={} gpu_source={} gpu_pct={} d3dkmt_pct={}",
+                "tick={tick} interval_s={elapsed:.3} comparison_span_ms={span_ms:.2} cpu_pct={} win_cpu_pct={} used_mib={} win_used_mib={} total_mib={} gpu_source={} gpu_pct={} d3dkmt_pct={} live_pid_pct={}",
                 pct(sample.cpu),
                 pct(windows_cpu),
                 used >> 20,
                 windows_used >> 20,
                 total >> 20,
-                meter.graphics.as_ref().unwrap().provider(),
+                if meter.graphics.as_ref().unwrap().hardware { "D3DKMT" } else { "PerfV2" },
                 pct(sample.gpu),
-                pct(windows_gpu)
+                pct(windows_gpu),
+                pct(meter.graphics.as_ref().unwrap().process_peak)
             );
         }
         assert!(usable > 0, "no comparable CPU readings in five seconds");
