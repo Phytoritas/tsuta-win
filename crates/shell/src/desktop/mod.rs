@@ -305,7 +305,7 @@ pub fn start_bar() -> io::Result<std::process::Child> {
 pub struct Session {
     desktop: Option<thread::JoinHandle<()>>,
     opening: Option<Arc<Opening>>,
-    ready: Vec<Owned<HANDLE>>,
+    ready: Vec<OwnedHandle>,
     stop: Arc<OwnedHandle>,
     guard: watch::Guard,
 }
@@ -404,25 +404,32 @@ impl Session {
         let Some(opening) = &self.opening else {
             return Ok(true);
         };
-        if !opening.finish(turn)? {
+        let Some(events) = opening.finish(move || Self::announce(sign_in), turn)? else {
             return Ok(false);
-        }
+        };
+        self.ready = events;
+        self.opening = None;
+        Ok(true)
+    }
+
+    fn announce(sign_in: bool) -> io::Result<Vec<OwnedHandle>> {
         let own = |window| process_of(window) == std::process::id();
-        if !own(unsafe { GetShellWindow() })
+        if ENDING.load(Ordering::Acquire)
+            || !own(unsafe { GetShellWindow() })
             || !unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.is_ok_and(own)
         {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        self.opening = None;
+        let mut events = Vec::with_capacity(2);
         work_changed();
         for name in [w!("Local\\ShellReadyEvent"), w!("Local\\ShellStartupEvent")] {
             if let Ok(handle) = unsafe {
                 OpenEventW(EVENT_MODIFY_STATE, false, name)
                     .or_else(|_| CreateEventW(None, true, false, name))
             } {
-                let event = unsafe { Owned::new(handle) };
-                let _ = unsafe { SetEvent(*event) };
-                self.ready.push(event);
+                let event = unsafe { OwnedHandle::from_raw_handle(handle.0) };
+                let _ = unsafe { SetEvent(handle) };
+                events.push(event);
             }
         }
         trace(w!("Tsuta.Win.Ready"), 1);
@@ -430,7 +437,7 @@ impl Session {
         if sign_in {
             crate::system::autorun::start();
         }
-        Ok(true)
+        Ok(events)
     }
 
     pub fn leave(mut self) -> io::Result<()> {
