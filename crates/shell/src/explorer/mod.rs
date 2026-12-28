@@ -149,7 +149,7 @@ fn show(early: Option<Sender<Cover>>, began: Instant) -> Option<Sender<Cover>> {
 // Never hold up the shell pump on another program's window procedure. Even
 // if a shell extension stalls the COM lookup, give the original back. A
 // dropped sender (navigation, failure, disabled integration) restores it now.
-fn cover(id: WindowId, owner: Owner, began: Instant) -> Option<Sender<Cover>> {
+fn cover(id: WindowId, owner: Owner, began: Instant) -> Option<(Instant, Sender<Cover>)> {
     // The first Explorer view can take several seconds to initialise.
     // Never reveal it halfway through a still-valid transfer. This is the
     // same absolute deadline as the last permitted acknowledgement.
@@ -227,7 +227,9 @@ fn cover(id: WindowId, owner: Owner, began: Instant) -> Option<Sender<Cover>> {
             }
         })
         .ok()?;
-    Some(done)
+    // The owner of this sender must not give up before its worker does.
+    // A cold Explorer window may still be invisible two seconds after CREATE.
+    Some((until, done))
 }
 
 pub(super) struct Explorer {
@@ -298,8 +300,7 @@ impl Explorer {
             && let Some(owner) = Owner::of(id.handle())
             && let Some(cover) = cover(id, owner, began)
         {
-            self.preparing
-                .insert(id, (began + Duration::from_secs(2), cover));
+            self.preparing.insert(id, cover);
             self.wake();
         }
     }
@@ -332,7 +333,7 @@ impl Explorer {
                 view: New::at(began),
                 sent: None,
                 closing: show(early.map(|(_, cover)| cover), began)
-                    .or_else(|| cover(id, owner, began)),
+                    .or_else(|| cover(id, owner, began).map(|(_, worker)| worker)),
             },
         );
         self.check(id, trellis);
@@ -456,7 +457,9 @@ mod tests {
 
     #[test]
     fn an_early_cover_must_take_the_show_deadline_or_be_replaced() {
-        let shown = Instant::now() + Duration::from_millis(1200);
+        let began = Instant::now();
+        let shown = began + Duration::from_millis(2700);
+        assert!(shown < began + LIMIT);
         let (send, receive) = channel();
         let worker = show(Some(send), shown).unwrap();
         assert!(matches!(receive.try_recv(), Ok(Cover::Shown(end)) if end == shown + LIMIT));

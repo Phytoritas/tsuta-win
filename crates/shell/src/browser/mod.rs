@@ -289,12 +289,18 @@ fn offer(
     };
     let clip = cover?;
     let signal = key.upgrade()?.as_ref().clone();
-    if !dialog.present() || !clip.ensure() || Instant::now() >= handoff_deadline(began, shown) {
-        return None;
-    }
     // Registration controls the web upload warning only. Ordinary Windows
     // file dialogs have the same ownership and confirmation requirements.
     let web = registered.get_or_init(Browsers::read).contains(&image);
+    // Registration lookup can outlive the initial layout. Before starting
+    // the companion, verify the same dialog and its input guard once more.
+    if key.strong_count() == 0
+        || !dialog.present()
+        || !clip.ready_for_picker()
+        || Instant::now() >= handoff_deadline(began, shown)
+    {
+        return None;
+    }
     let decision = choose(program, &dialog, &signal, web)?;
     // The installed chooser has closed. If someone else has the foreground,
     // never pull it back or write into a background window.

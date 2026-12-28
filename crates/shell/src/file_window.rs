@@ -253,6 +253,14 @@ impl Clip {
         }
     }
 
+    /// Before presenting a second dialog the original must have stopped
+    /// accepting pointer input, not just painting. Fail back to the original
+    /// if it has acquired its own shape in the meantime.
+    pub fn ready_for_picker(&self) -> bool {
+        let w = self.id.handle();
+        self.ensure() && marked(w, self.tag) && empty(w)
+    }
+
     pub fn active(&self) -> bool {
         let w = self.id.handle();
         marked(w, self.tag) && (empty(w) || transparent(w, self.tag))
@@ -288,6 +296,7 @@ mod tests {
         assert_eq!(alpha, 0);
         assert!(clip.ensure());
         assert!(clip.active());
+        assert!(clip.ready_for_picker());
         assert!(empty(w));
         assert!(transparent(w, 70));
         assert!(!transparent(w, 69));
@@ -373,6 +382,7 @@ mod tests {
         assert!(settled(w, tag, false));
         assert_eq!(region(w), Some(COMPLEXREGION));
         assert!(clip.ensure() && clip.active());
+        assert!(!clip.ready_for_picker());
         assert_eq!(region(w), Some(COMPLEXREGION));
         drop(clip);
         assert_eq!(region(w), Some(COMPLEXREGION));
