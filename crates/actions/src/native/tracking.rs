@@ -11,19 +11,22 @@ const LIMIT: usize = 64 * 1024;
 impl Stamp {
     pub(crate) fn for_copy_undo(&self, path: &Path) -> Result<Self> {
         let now = Self::of(path)?;
-        if self == &now
-            || (self.same_item(&now)
-                && self.same_data(&now)
+        if self.same_version(path, &now) {
+            return Ok(now);
+        }
+        Err(fail(path, Reason::InUse, 1006))
+    }
+
+    /// The ID can arrive between queueing a recycle and PreDeleteItem, or
+    /// while the file is in the bin. Check the exact interval at each point.
+    pub(crate) fn same_version(&self, path: &Path, now: &Self) -> bool {
+        self == now
+            || (self.same_item(now)
+                && self.same_data(now)
                 && self.revision > 0
                 && now.revision > self.revision
                 && now.revision - self.revision < LIMIT as i64
                 && self.tracking_change(path, now.revision) == Some(true))
-        {
-            // The recycle preflight and the in-shell check must still match
-            // this exact version, including its new change time and USN.
-            return Ok(now);
-        }
-        Err(fail(path, Reason::InUse, 1006))
     }
 
     fn tracking_change(&self, path: &Path, end: i64) -> Option<bool> {
@@ -163,8 +166,10 @@ mod tests {
         let now = Stamp::of(&path).unwrap();
         assert_ne!(original.revision, now.revision);
         assert_eq!(original.for_copy_undo(&path).unwrap(), now);
+        original.check_in_shell(&path).unwrap();
         std::fs::write(&path, b"xyz").unwrap();
         assert!(original.for_copy_undo(&path).is_err());
+        assert!(original.check_in_shell(&path).is_err());
         assert!(now.for_copy_undo(&path).is_err());
     }
 

@@ -596,7 +596,7 @@ impl Stamp {
             revision: self.revision,
             ..now
         };
-        if now == *self || (readonly && lifted == *self) {
+        if self.same_version(path, &now) || (readonly && lifted == *self) {
             return Ok(());
         }
         Err(fail(path, Reason::InUse, 1006))

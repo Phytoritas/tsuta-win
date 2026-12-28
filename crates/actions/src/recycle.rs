@@ -271,7 +271,11 @@ impl Receipt {
         }
         let original = &ticket.original;
         let expected = ticket.expected;
-        let version = if ticket.recycled == Some(self.stamp) && expected.same_data(&arrived) {
+        let version = if expected.same_data(&arrived)
+            && ticket
+                .recycled
+                .is_some_and(|bin| bin.same_version(path, &self.stamp))
+        {
             arrived
                 .after_restore(path, &expected)
                 .ok()
