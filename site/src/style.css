@@ -545,6 +545,7 @@ kbd {
 .meter { flex: none; width: var(--share); height: 15px; border-radius: 0 8px 8px 0; background: var(--quiet); }
 .memory .run + .run .meter { background: var(--leaf); }
 .memory .elapsed { color: var(--soft); font-size: .9em; margin-top: .5em; }
+.memory .repeat { padding: 1em 1.2em; background: var(--glass); border: 1px solid var(--rule); border-radius: 12px; font-size: .94em; line-height: 1.65; }
 .run b { white-space: nowrap; font-weight: 700; font-feature-settings: "lnum", "tnum"; }
 .method { align-self: end; padding-top: 18px; border-top: 1px solid var(--rule); font-size: .88em; line-height: 1.5; color: var(--soft); }
 :lang(ko) .method { line-height: 1.7; }

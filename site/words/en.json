@@ -207,6 +207,7 @@
     "method": "We measured peak private memory for each task on one PC with synthetic data. Each chart uses {version} as its baseline.",
     "index": "Index results are medians of {trials} runs per version. We alternated versions in fresh processes while another build ran in the background. We reopened the saved index and checked the match count and a file path in every folder.",
     "isolated": "The other charts show the peak over {rounds} rounds in one process per build and task. They isolate NTFS folder record processing and notification collection for a file alternating between two names.",
+    "repeat": "In {version}, we built and released an index of {files} file records {cycles} times in a single process. Live Rust heap allocations and Windows handle counts were identical after every cycle.",
     "source": "View measurements"
   },
 

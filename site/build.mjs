@@ -206,6 +206,11 @@ function memoryCharts(data, words, release) {
     method: fill(labels.method, { version }),
     index: fill(labels.index, { trials: index.trials[0].length }),
     isolated: fill(labels.isolated, { rounds: data.rounds }),
+    repeat: fill(labels.repeat, {
+      version: data.repeat.version,
+      files: number.format(data.repeat.files),
+      cycles: data.repeat.cycles,
+    }),
     url: REPOSITORY + "/blob/main/site/data/memory.json",
     charts: [
       chart("index", peaks, fill(labels.time, { version, candidate, before, after })),
