@@ -12,7 +12,11 @@ use Page::*;
 use Preference::*;
 
 fn pages(rows: &mut Vec<Row>, pages: &[Page]) {
-    rows.extend(pages.iter().copied().map(|page| Row::page(page, "")));
+    for &page in pages {
+        if !rows.iter().any(|row| matches!(row.act, Act::Go(target) if target == page)) {
+            rows.push(Row::page(page, ""));
+        }
+    }
 }
 
 fn status(rows: &mut Vec<Row>, icon: Icon, label: &str, value: impl Into<String>) {
@@ -20,7 +24,42 @@ fn status(rows: &mut Vec<Row>, icon: Icon, label: &str, value: impl Into<String>
 }
 
 fn sharing(rows: &mut Vec<Row>, s: &State) {
-    rows.push(Row::toggle(Icon::Sharing, words::share(), s.tidying.sharing, Command::Share));
+    rows.push(
+        Row::toggle(Icon::Sharing, words::share(), s.tidying.sharing, Command::Share)
+            .note(either("화면을 공유할 때 츠타 윈 창 숨기기", "Hide Tsuta Win windows while sharing")),
+    );
+}
+
+fn search(rows: &mut Vec<Row>, s: &State) {
+    let progress = if s.find.reading { either("색인 중", "Indexing") } else { either("색인된 항목", "Indexed items") };
+    status(rows, Icon::Search, either("츠타 윈 검색", "Tsuta Win search"), format!("{progress} · {}", s.find.known));
+    rows.push(Row::open(Icon::Search, words::find_line(), Screen::Sheet, Part::Search));
+}
+
+fn tray(rows: &mut Vec<Row>, s: &State) {
+    let shown = s.tray_pins().len();
+    let count = s.tray.len();
+    let summary = if words::is_korean() {
+        format!("전체 아이콘 {count}개 · 고정 및 기본 표시 {shown}개")
+    } else {
+        format!("{count} icons · {shown} pinned or shown by default")
+    };
+    rows.push(
+        Row::open(Icon::App, either("시스템 트레이 아이콘 관리", "Manage system tray icons"), Screen::Tray, Part::Usual)
+            .note(summary),
+    );
+}
+
+fn files(rows: &mut Vec<Row>, s: &State) {
+    if s.trellis.is_some() {
+        rows.push(Row::send(Icon::FolderLine, words::open_trellis(), Command::OpenTrellis));
+    }
+}
+
+fn system_tool(rows: &mut Vec<Row>, tool: &'static str) {
+    if let Some(deed) = crate::deeds::windows::for_action(Action::Tool(tool)) {
+        rows.push(Row::send(deed.icon, deed.name(), deed.command).note(either("Windows에서 열기", "Open in Windows")));
+    }
 }
 
 fn performance(rows: &mut Vec<Row>, s: &State) {
@@ -103,17 +142,30 @@ impl Pane {
     }
 
     fn windows_version(&self, rows: &mut Vec<Row>) {
+        let start = rows.len();
         for (name, value) in &self.snapshot.about {
             if matches!(name.as_str(), "Windows 버전" | "Windows version" | "OS 빌드" | "OS build") {
                 status(rows, Icon::Windows, name, value);
             }
+        }
+        if rows.len() == start && !self.loading {
+            status(rows, Icon::Windows, either("Windows 버전", "Windows version"), either("확인할 수 없음", "Unavailable"));
+        }
+    }
+
+    fn free_space(&self, rows: &mut Vec<Row>) {
+        for drive in &self.snapshot.drives {
+            let free = drive.free as f64 / 1_073_741_824.;
+            let label = format!("{} · {}", drive.name, either("사용 가능한 공간", "Free space"));
+            let used = 1. - (drive.free as f32 / drive.total.max(1) as f32).clamp(0., 1.);
+            rows.push(Row::new(Icon::Disk, label, Act::None).note(format!("{free:.1} GiB")).face(Face::Gauge(used)));
         }
     }
 
     fn network(&self, rows: &mut Vec<Row>, s: &State, id: &'static str) {
         let page = Detail(id);
         connections(rows, s);
-        rows::radios(rows, s, page);
+        rows::radios(rows, s, if id == "network-advancedsettings" { Network } else { page });
         match id {
             "network-wifi" | "network-wifisettings" => {
                 rows::quick_connections(rows, s, page);
@@ -139,7 +191,11 @@ impl Pane {
             "network-proxy" => pages(rows, &[Detail("network-vpn"), Panel("Microsoft.InternetOptions")]),
             "network-dialup" | "network-cellular" => pages(rows, &[Panel("Microsoft.PhoneAndModem"), Detail("network-vpn")]),
             "network-ethernet" => pages(rows, &[Panel("ncpa.cpl"), Detail("network-advancedsettings")]),
-            _ => pages(rows, &[Detail("network-wifi"), Detail("network-ethernet"), Panel("ncpa.cpl")]),
+            "network-advancedsettings" => {
+                pages(rows, &[Panel("ncpa.cpl"), Detail("network-ethernet"), Detail("network-wifi"), Detail("network-proxy")]);
+                system_tool(rows, "devmgmt.msc");
+            }
+            _ => pages(rows, &[Network]),
         }
     }
 
@@ -148,6 +204,7 @@ impl Pane {
             "privacy-notifications" => notifications(rows, s),
             "privacy-radios" => rows::radios(rows, s, Detail("privacy-radios")),
             "privacy-activityhistory" => {
+                status(rows, Icon::Clock, either("기록이 있는 날짜 수", "Days with activity"), s.day.days.len().to_string());
                 rows.push(
                     Row::toggle(
                         Icon::Clock,
@@ -169,9 +226,16 @@ impl Pane {
                 sharing(rows, s);
                 pages(rows, &[Detail("gaming-gamedvr")]);
             }
-            "privacy-speech" | "privacy-voiceactivation" => pages(rows, &[Detail("speech"), Detail("privacy-microphone")]),
-            "privacy-speechtyping" => pages(rows, &[Detail("typing"), Detail("privacy-speech")]),
+            "privacy-speech" | "privacy-voiceactivation" => {
+                input(rows, s);
+                pages(rows, &[Detail("speech"), Detail("privacy-microphone"), Detail("sound-defaultinputproperties")]);
+            }
+            "privacy-speechtyping" => {
+                input(rows, s);
+                pages(rows, &[Detail("typing"), Detail("devicestyping-hwkbtextsuggestions"), Detail("privacy-speech")]);
+            }
             "privacy-contacts" | "privacy-email" | "privacy-accountinfo" => {
+                self.account(rows);
                 pages(rows, &[Detail("emailandaccounts"), Detail("yourinfo")])
             }
             "privacy-calendar" | "privacy-tasks" => {
@@ -182,18 +246,38 @@ impl Pane {
                 pages(rows, &[Detail("mobile-devices"), Detail("privacy-contacts")])
             }
             "privacy-appdiagnostics" | "privacy-feedback" => performance(rows, s),
-            "privacy-customdevices" => pages(rows, &[Devices, Detail("bluetooth")]),
+            "privacy-customdevices" => {
+                rows::radios(rows, s, Detail("bluetooth"));
+                pages(rows, &[Devices, Detail("usb"), Detail("bluetooth")]);
+            }
             "privacy-broadfilesystemaccess" => {
+                files(rows, s);
                 pages(rows, &[Detail("privacy-documents"), Detail("privacy-downloadsfolder"), Storage])
+            }
+            "privacy-automaticfiledownloads" => {
+                connections(rows, s);
+                self.free_space(rows);
+                pages(rows, &[Detail("privacy-downloadsfolder"), Detail("sync"), Detail("network-advancedsettings")]);
+            }
+            "privacy-documents" | "privacy-downloadsfolder" | "privacy-musiclibrary" | "privacy-pictures" | "privacy-videos" => {
+                files(rows, s);
+                let related = match id {
+                    "privacy-downloadsfolder" => Detail("privacy-automaticfiledownloads"),
+                    "privacy-musiclibrary" => Sound,
+                    "privacy-pictures" => Detail("camera"),
+                    "privacy-videos" => Detail("videoplayback"),
+                    _ => Detail("backup"),
+                };
+                pages(rows, &[related, Detail("privacy-broadfilesystemaccess"), Detail("savelocations")]);
             }
             "privacy-general" => {
                 sharing(rows, s);
                 pages(rows, &[Detail("privacy-activityhistory"), Detail("search-permissions")]);
             }
-            _ => pages(rows, &[Detail("privacy-broadfilesystemaccess"), Detail("savelocations"), Storage]),
+            _ => pages(rows, &[Privacy]),
         }
         if !rows.iter().any(|r| matches!(r.act, Act::Go(Software))) {
-            rows.push(Row::page(Software, either("앱 이름과 게시자 확인", "Check app names and publishers")));
+            rows.push(Row::page(Software, either("설치된 앱 확인 및 관리", "Review and manage installed apps")));
         }
     }
 
@@ -214,7 +298,13 @@ impl Pane {
                     pages(r, &[Detail("display-advancedgraphics-default")]);
                 }
             }
-            "project" => {
+            "project" | "connectabledevices" => {
+                if id == "connectabledevices" {
+                    rows::radios(r, s, Detail("network-wifi"));
+                    pages(r, &[Detail("project"), Detail("network-wifi")]);
+                } else {
+                    pages(r, &[Detail("connectabledevices")]);
+                }
                 sharing(r, s);
                 self.section(r, s, Display);
             }
@@ -225,7 +315,9 @@ impl Pane {
                 }
                 pages(r, &[Sound]);
             }
-            "sound-defaultinputproperties" => pages(r, &[Detail("privacy-microphone"), Detail("sound-devices")]),
+            "sound-defaultinputproperties" => {
+                pages(r, &[Detail("privacy-microphone"), Detail("sound-devices"), Detail("speech")])
+            }
             "batterysaver" | "batterysaver-usagedetails" | "energyrecommendations" => {
                 if let Some(power) = s.power {
                     let value = if power.saving { either("켜짐", "On") } else { either("꺼짐", "Off") };
@@ -280,8 +372,13 @@ impl Pane {
             "multitasking" | "taskbar" | "personalization-start" | "personalization-start-places" => {
                 if id == "multitasking" {
                     r.push(Row::open(Icon::Desktops, words::tidy(), Screen::Tidy, Part::Usual));
-                } else if id != "taskbar" {
-                    r.push(Row::open(Icon::Search, words::find_line(), Screen::Sheet, Part::Search));
+                    prefs(r, &[FullWindows, Animations]);
+                } else if id == "taskbar" {
+                    tray(r, s);
+                    pages(r, &[Detail("notifications"), Detail("startupapps")]);
+                } else {
+                    search(r, s);
+                    prefs(r, &[MenuDelay, MenuAnimation]);
                 }
                 self.section(r, s, Tsuta);
             }
@@ -292,15 +389,18 @@ impl Pane {
             "printers" | "autoplay" | "usb" => {
                 pages(r, &[Panel("Microsoft.DevicesAndPrinters")]);
                 if id == "autoplay" {
-                    pages(r, &[Panel("Microsoft.AutoPlay")]);
+                    files(r, s);
+                    pages(r, &[Panel("Microsoft.AutoPlay"), Detail("usb"), Detail("defaultapps")]);
                 } else if id == "usb" {
+                    files(r, s);
                     pages(r, &[Storage, Detail("autoplay")]);
                 } else {
                     pages(r, &[Detail("bluetooth")]);
                 }
+                system_tool(r, "devmgmt.msc");
             }
             "devices-touchpad" | "pen" | "devices-touch" => {
-                prefs(r, &[Pointer, HideTyping, Locate, Lines, Horizontal]);
+                prefs(r, &[Pointer, PointerShadow, HideTyping, Locate, Lines, Horizontal]);
                 pages(r, &[Mouse, Detail("easeofaccess-mousepointer")]);
             }
             "camera" => pages(r, &[Detail("privacy-webcam"), Detail("privacy-microphone"), Devices]),
@@ -356,9 +456,14 @@ impl Pane {
                 ));
                 pages(r, &[Software]);
             }
-            "optionalfeatures" => pages(r, &[Panel("Microsoft.ProgramsAndFeatures"), Software, Update]),
+            "optionalfeatures" => {
+                self.free_space(r);
+                r.push(Row::page(Software, either("프로그램 제거 또는 변경", "Uninstall or change a program")));
+                pages(r, &[Detail("windowsupdate-optionalupdates"), Storage]);
+            }
             _ => self.more(r, s, id),
         }
+        self.inspection.append_list(r, self.page);
     }
 
     fn more(&self, r: &mut Vec<Row>, s: &State, id: &str) {
@@ -367,7 +472,18 @@ impl Pane {
             | "signinoptions" | "sync" | "backup" => {
                 self.account(r);
                 match id {
-                    "backup" | "sync" => pages(r, &[Panel("Microsoft.FileHistory"), Panel("Microsoft.SyncCenter"), Storage]),
+                    "backup" | "sync" => {
+                        self.free_space(r);
+                        pages(r, &[Panel("Microsoft.FileHistory"), Panel("Microsoft.SyncCenter"), Storage]);
+                    }
+                    "workplace" => {
+                        connections(r, s);
+                        pages(r, &[Panel("Microsoft.WorkFolders"), Detail("network-vpn"), Detail("emailandaccounts")]);
+                    }
+                    "emailandaccounts" => {
+                        r.push(Row::open(Icon::Calendar, words::calendars(), Screen::Calendars, Part::Usual));
+                        pages(r, &[Detail("yourinfo"), Detail("privacy-email"), Detail("privacy-calendar")]);
+                    }
                     "signinoptions" => pages(r, &[Detail("signinoptions-dynamiclock"), Panel("Microsoft.CredentialManager")]),
                     "otherusers" | "family-group" | "assignedaccess" => {
                         pages(r, &[Panel("Microsoft.UserAccounts"), Detail("signinoptions")])
@@ -412,7 +528,20 @@ impl Pane {
                 pages(r, &[Detail("gaming-gamedvr"), Detail("quietmomentsgame"), Panel("joy.cpl")]);
             }
             "easeofaccess-visualeffects" => {
-                self.preferences.controls(r, &[Animations, FullWindows, SmoothText, Notification]);
+                self.preferences.controls(
+                    r,
+                    &[
+                        Animations,
+                        FullWindows,
+                        SmoothText,
+                        Notification,
+                        MenuAnimation,
+                        MenuDelay,
+                        TooltipAnimation,
+                        DropShadow,
+                        SmoothLists,
+                    ],
+                );
                 pages(r, &[Detail("easeofaccess-highcontrast")]);
             }
             "easeofaccess-cursor" => {
@@ -420,7 +549,7 @@ impl Pane {
                 pages(r, &[Detail("easeofaccess-mousepointer")]);
             }
             "easeofaccess-mousepointer" | "easeofaccess-mouse" | "easeofaccess-eyecontrol" => {
-                self.preferences.controls(r, &[Pointer, Trails, Locate, ClickLock]);
+                self.preferences.controls(r, &[Pointer, PointerShadow, Trails, Locate, ClickLock]);
                 pages(r, &[Mouse, Detail("easeofaccess-keyboard")]);
             }
             "easeofaccess-colorfilter" | "easeofaccess-highcontrast" => {
@@ -429,15 +558,25 @@ impl Pane {
                 pages(r, &[Display]);
             }
             "easeofaccess-audio" | "easeofaccess-hearingaids" | "easeofaccess-closedcaptioning" | "easeofaccess-narrator" => {
+                if id == "easeofaccess-hearingaids" {
+                    rows::radios(r, s, Detail("bluetooth"));
+                }
+                if id == "easeofaccess-narrator" {
+                    r.push(Row::send(Icon::ReadText, words::read_screen(), Command::ReadScreen));
+                }
                 rows::master(r, s);
-                self.preferences.controls(r, &[Beep, Notification]);
+                self.preferences.controls(r, &[ShowSounds, Beep, Notification]);
                 pages(r, &[Detail("sound-devices"), Detail("bluetooth")]);
             }
             "windowsdefender" | "findmydevice" | "deviceencryption" => {
                 self.windows_version(r);
                 match id {
                     "deviceencryption" => pages(r, &[Panel("Microsoft.BitLockerDriveEncryption"), Storage]),
-                    "findmydevice" => pages(r, &[Detail("privacy-location"), Detail("yourinfo")]),
+                    "findmydevice" => {
+                        self.account(r);
+                        connections(r, s);
+                        pages(r, &[Detail("privacy-location"), Detail("yourinfo")]);
+                    }
                     _ => {
                         uac(r);
                         pages(r, &[Panel("Microsoft.WindowsFirewall"), Detail("deviceencryption"), Update]);
@@ -445,7 +584,10 @@ impl Pane {
                 }
             }
             "search" | "search-permissions" => {
-                r.push(Row::open(Icon::Search, words::find_line(), Screen::Sheet, Part::Search));
+                search(r, s);
+                if id == "search-permissions" {
+                    pages(r, &[Detail("privacy-activityhistory"), Detail("privacy-accountinfo")]);
+                }
                 pages(r, &[Panel("Microsoft.IndexingOptions"), Detail("privacy-broadfilesystemaccess")]);
             }
             key if key.starts_with("privacy-") => self.privacy(r, s, id),
@@ -463,6 +605,11 @@ impl Pane {
                 if id != "windowsupdate-history" {
                     pages(r, &[Detail("windowsupdate-history")]);
                 }
+                if matches!(id, "windowsupdate-options" | "windowsupdate-optionalupdates" | "windowsinsider") {
+                    connections(r, s);
+                    self.free_space(r);
+                    pages(r, &[Detail("delivery-optimization"), Detail("optionalfeatures")]);
+                }
                 pages(r, &[Update, Detail("recovery")]);
             }
             _ => pages(r, &[self.page.parent()]),
@@ -473,9 +620,14 @@ impl Pane {
         match item {
             "Microsoft.DevicesAndPrinters" => {
                 rows::radios(r, s, Detail("bluetooth"));
+                rows::quick_connections(r, s, Detail("bluetooth"));
                 pages(r, &[Detail("printers"), Detail("bluetooth"), Devices]);
+                system_tool(r, "devmgmt.msc");
             }
-            "Microsoft.AutoPlay" => pages(r, &[Detail("autoplay"), Detail("usb"), Storage]),
+            "Microsoft.AutoPlay" => {
+                files(r, s);
+                pages(r, &[Detail("autoplay"), Detail("defaultapps"), Detail("usb"), Storage]);
+            }
             "Microsoft.ColorManagement" => {
                 colours(r, s);
                 pages(r, &[Display, Detail("nightlight")]);
@@ -498,15 +650,13 @@ impl Pane {
                     }
                 }
             }
-            "Microsoft.ProgramsAndFeatures" => pages(r, &[Software, Detail("optionalfeatures"), Detail("startupapps")]),
             "Microsoft.FolderOptions" => {
-                if s.trellis.is_some() {
-                    r.push(Row::send(Icon::FolderLine, words::open_trellis(), Command::OpenTrellis));
-                }
+                files(r, s);
                 folders(r, s);
+                pages(r, &[Detail("savelocations"), Panel("Microsoft.IndexingOptions")]);
             }
             "Microsoft.IndexingOptions" => {
-                r.push(Row::open(Icon::Search, words::find_line(), Screen::Sheet, Part::Search));
+                search(r, s);
                 pages(r, &[Detail("search"), Detail("search-permissions")]);
             }
             "Microsoft.FileHistory" | "Microsoft.StorageSpaces" | "Microsoft.BitLockerDriveEncryption" | "Microsoft.Recovery" => {
@@ -525,11 +675,13 @@ impl Pane {
             "Microsoft.Fonts" => {
                 self.preferences.controls(r, &[SmoothText, Caret]);
                 pages(r, &[Detail("fonts"), Detail("easeofaccess-display")]);
+                system_tool(r, "charmap.exe");
             }
             "Microsoft.EaseOfAccessCenter" => self.section(r, s, Access),
             "Microsoft.UserAccounts" | "Microsoft.CredentialManager" | "Microsoft.WorkFolders" | "Microsoft.SyncCenter" => {
                 self.account(r);
                 if matches!(item, "Microsoft.WorkFolders" | "Microsoft.SyncCenter") {
+                    connections(r, s);
                     pages(r, &[Detail("workplace"), Detail("sync"), Detail("backup")]);
                 } else {
                     uac(r);
@@ -539,9 +691,7 @@ impl Pane {
             "Microsoft.AdministrativeTools" => {
                 performance(r, s);
                 for tool in ["compmgmt.msc", "eventvwr.msc", "services.msc", "taskschd.msc"] {
-                    if let Some(deed) = crate::deeds::windows::for_action(Action::Tool(tool)) {
-                        r.push(Row::send(deed.icon, deed.name(), deed.command).note(either("시스템 도구", "System tool")));
-                    }
+                    system_tool(r, tool);
                 }
             }
             "sysdm.cpl" => {
@@ -550,10 +700,12 @@ impl Pane {
             }
             "joy.cpl" => {
                 rows::radios(r, s, Detail("bluetooth"));
+                rows::quick_connections(r, s, Detail("bluetooth"));
                 pages(r, &[Detail("bluetooth"), Detail("usb"), Gaming]);
             }
             _ => pages(r, &[Control]),
         }
+        self.inspection.append_list(r, self.page);
     }
 }
 
@@ -562,5 +714,58 @@ pub(super) fn uac(rows: &mut Vec<Row>) {
         rows.push(
             Row::send(deed.icon, deed.name(), deed.command).note(either("UAC · Windows에서 열기", "UAC · Open in Windows")),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use trellis_words::Language;
+
+    #[test]
+    fn optional_features_uses_one_program_manager_and_keeps_its_own_windows_exit() {
+        for language in [Language::Korean, Language::English] {
+            let _language = words::speak(language);
+            let state = crate::demo::state(false);
+            let pane = Pane { page: Detail("optionalfeatures"), ..Pane::default() };
+            let rows = pane.contents(&state);
+            assert_eq!(rows.iter().filter(|r| matches!(r.act, Act::Go(Software))).count(), 1);
+            assert!(!rows.iter().any(|r| matches!(r.act, Act::Go(Panel("Microsoft.ProgramsAndFeatures")))));
+            assert_eq!(
+                rows.iter()
+                    .filter(|r| matches!(&r.act, Act::Send(c)
+                if matches!(**c, Command::System(Action::NativePage("optionalfeatures")))))
+                    .count(),
+                1
+            );
+            assert!(!rows.iter().any(|r| matches!(r.act, Act::App(_) | Act::Ask(_))));
+        }
+    }
+
+    #[test]
+    fn device_and_accessibility_commands_are_real_and_do_not_open_settings_again() {
+        let _language = words::speak(Language::English);
+        let state = crate::demo::state(false);
+        let contents = |page| {
+            Pane { page, preferences: preferences::Values::sample(), snapshot: pc::Snapshot::sample(false), ..Pane::default() }
+                .contents(&state)
+        };
+        let display = contents(Detail("connectabledevices"));
+        assert!(display.iter().any(|r| matches!(r.act, Act::Go(Modes(0)))));
+        assert!(display.iter().any(|r| matches!(&r.act, Act::Send(c) if matches!(**c,Command::Link(Wish::Wifi(_))))));
+        let taskbar = contents(Detail("taskbar"));
+        assert_eq!(
+            taskbar
+                .iter()
+                .filter(|r| matches!(&r.act, Act::Send(c)
+            if matches!(**c,Command::Open(Screen::Tray, Part::Usual))))
+                .count(),
+            1
+        );
+        let captions = contents(Detail("easeofaccess-closedcaptioning"));
+        assert!(captions.iter().any(|r| matches!(r.act, Act::Set(ShowSounds, 0, 1))));
+        let visual = contents(Detail("easeofaccess-visualeffects"));
+        assert!(visual.iter().any(|r| matches!(r.act, Act::Go(Choose(MenuDelay)))));
+        assert!(visual.iter().any(|r| matches!(r.act, Act::Set(DropShadow, 1, 0))));
     }
 }

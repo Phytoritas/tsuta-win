@@ -1,4 +1,4 @@
-//! The system pages read a snapshot on a worker. Only a plan or mode chosen in the UI can change anything.
+//! Device snapshots and installed desktop apps are read separately on workers.
 
 mod about;
 mod display;
@@ -9,7 +9,7 @@ mod software;
 pub use display::{Display, Mode};
 pub use power::Plan;
 pub use preview::{Preview, serve_preview};
-pub use software::software;
+pub use software::{Software, manage_software, repair_software, software};
 use windows::Win32::System::Registry::{HKEY, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW};
 use windows::core::PCWSTR;
 

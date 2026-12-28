@@ -190,6 +190,16 @@ pub fn desktop_menu(desktops: &Desktops) -> Menu {
 /// Use the same fixed action as the command palette, never just a matching basename.
 pub(crate) fn known_tool(path: &std::path::Path) -> Option<Action> {
     let leaf = path.file_name()?;
+    if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cpl")) {
+        let file = leaf.to_str()?;
+        let entry = deeds::windows::applet(file)?;
+        return tool_location(file)?.as_os_str().eq_ignore_ascii_case(path.as_os_str()).then_some(entry.action);
+    }
+    if leaf.eq_ignore_ascii_case("optionalfeatures.exe")
+        && tool_location("optionalfeatures.exe")?.as_os_str().eq_ignore_ascii_case(path.as_os_str())
+    {
+        return Some(Action::Page("optionalfeatures"));
+    }
     ["Taskmgr.exe", "control.exe", "UserAccountControlSettings.exe"].into_iter().find_map(|name| {
         (leaf.eq_ignore_ascii_case(name) && tool_location(name)?.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
             .then_some(Action::Tool(name))

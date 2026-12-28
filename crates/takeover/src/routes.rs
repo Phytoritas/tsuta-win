@@ -148,8 +148,15 @@ pub fn tool_enabled(tool: Tool) -> bool {
     replacement(tool).is_some()
 }
 
+fn settings_target<'a>(program: &'a OsStr, args: &[OsString], elevated: bool) -> Option<&'a str> {
+    if elevated || !args.is_empty() {
+        return None;
+    }
+    super::settings::page(program.to_str()?)
+}
+
 fn launch(program: &OsStr, args: &[OsString], directory: Option<&Path>, elevated: bool) -> io::Result<bool> {
-    if let Some(uri) = program.to_str().and_then(super::settings::page) {
+    if let Some(uri) = settings_target(program, args, elevated) {
         return super::settings::ask(uri);
     }
     let Some(tool) = identify(program, args) else { return Ok(false) };
@@ -180,6 +187,14 @@ pub fn original(tool: Tool, args: &[OsString]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_shortcuts_preserve_admin_and_arguments() {
+        let page = OsStr::new("ms-settings:appsfeatures");
+        assert_eq!(settings_target(page, &[], false), page.to_str());
+        assert_eq!(settings_target(page, &[OsString::from("extra")], false), None);
+        assert_eq!(settings_target(page, &[], true), None);
+    }
 
     #[test]
     fn only_known_commands_and_windows_snap_ins() {

@@ -212,7 +212,12 @@ fn visit(uri: &str) -> io::Result<()> {
         CLASSIC => {
             let control = crate::session::tool_path("control.exe").ok_or(io::ErrorKind::NotFound)?;
             let (argument, _) = classic(&page).ok_or(io::ErrorKind::InvalidInput)?;
-            Command::new(control).arg(argument).spawn()?;
+            let path = if argument == "keyboard" {
+                std::path::PathBuf::from(argument)
+            } else {
+                crate::session::tool_path(argument).ok_or(io::ErrorKind::NotFound)?
+            };
+            Command::new(control).arg(path).spawn()?;
             return Ok(());
         }
         VISIT if desktop::running() => {}
@@ -275,8 +280,15 @@ fn visit(uri: &str) -> io::Result<()> {
 
 /// Open a known page in the existing non-elevated bar. This entry point
 /// never falls through to an arbitrary URL, applet, or command line.
-pub fn route(uri: &str) -> bool {
-    crate::screens::settings::action_for_uri(uri).is_some() && tsuta_takeover::redirect(uri.as_ref(), &[]).unwrap_or(false)
+pub fn route(request: &str) -> bool {
+    let Some(uri) = routed_uri(request) else { return false };
+    tsuta_takeover::redirect(uri.as_ref(), &[]).unwrap_or(false)
+}
+
+fn routed_uri(request: &str) -> Option<String> {
+    use crate::deeds::windows::{settings_command, shared_page};
+    let crate::session::Action::Page(key) = shared_page(settings_command(request)?) else { return None };
+    Some(format!("ms-settings:{key}"))
 }
 
 /// Only a deliberate "Open Windows…" action bypasses the in-process
@@ -369,5 +381,20 @@ mod tests {
         assert_eq!(classic("sound extra"), None);
         assert_eq!(classic("display"), None);
         assert_eq!(classic(""), None);
+    }
+
+    #[test]
+    fn relay_normalizes_programs_and_features_to_one_registered_uri_only() {
+        for query in [
+            "MS-Settings:APPSFEATURES",
+            "appwiz.cpl",
+            "control /name Microsoft.ProgramsAndFeatures",
+            "shell:::{7b81be6a-ce2b-4676-a29e-eb907a5126c5}",
+        ] {
+            assert_eq!(routed_uri(query).as_deref(), Some("ms-settings:appsfeatures"));
+        }
+        for invalid in ["control.exe", "UAC", "ms-settings:appsfeatures?x", "appwiz.cpl /quiet", "unknown.cpl"] {
+            assert_eq!(routed_uri(invalid), None);
+        }
     }
 }

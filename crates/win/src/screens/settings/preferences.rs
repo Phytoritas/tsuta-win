@@ -24,6 +24,13 @@ pub enum Preference {
     KeyboardUi,
     SmoothText,
     Beep,
+    PointerShadow,
+    MenuDelay,
+    MenuAnimation,
+    TooltipAnimation,
+    SmoothLists,
+    DropShadow,
+    ShowSounds,
 }
 
 use Preference::*;
@@ -56,6 +63,13 @@ impl Preference {
             KeyboardUi => (SPI_GETKEYBOARDPREF, SPI_SETKEYBOARDPREF, Ui),
             SmoothText => (SPI_GETFONTSMOOTHING, SPI_SETFONTSMOOTHING, Ui),
             Beep => (SPI_GETBEEP, SPI_SETBEEP, Ui),
+            PointerShadow => (SPI_GETCURSORSHADOW, SPI_SETCURSORSHADOW, Parameter),
+            MenuDelay => (SPI_GETMENUSHOWDELAY, SPI_SETMENUSHOWDELAY, Ui),
+            MenuAnimation => (SPI_GETMENUANIMATION, SPI_SETMENUANIMATION, Parameter),
+            TooltipAnimation => (SPI_GETTOOLTIPANIMATION, SPI_SETTOOLTIPANIMATION, Parameter),
+            SmoothLists => (SPI_GETLISTBOXSMOOTHSCROLLING, SPI_SETLISTBOXSMOOTHSCROLLING, Parameter),
+            DropShadow => (SPI_GETDROPSHADOW, SPI_SETDROPSHADOW, Parameter),
+            ShowSounds => (SPI_GETSHOWSOUNDS, SPI_SETSHOWSOUNDS, Ui),
         }
     }
 
@@ -80,6 +94,13 @@ impl Preference {
             KeyboardUi => (Keyboard, "키보드 탐색용 컨트롤 표시", "Show keyboard navigation controls"),
             SmoothText => (Access, "화면 글꼴 가장자리 다듬기", "Smooth screen fonts"),
             Beep => (Access, "시스템 경고음", "System warning beep"),
+            PointerShadow => (Mouse, "마우스 포인터 그림자", "Pointer shadow"),
+            MenuDelay => (Access, "하위 메뉴 열기 지연 시간", "Submenu delay"),
+            MenuAnimation => (Access, "메뉴 애니메이션", "Menu animations"),
+            TooltipAnimation => (Access, "도구 설명 애니메이션", "Tooltip animations"),
+            SmoothLists => (Access, "목록 부드럽게 스크롤", "Smooth scrolling in list boxes"),
+            DropShadow => (Access, "창 아래 그림자 표시", "Show shadows under windows"),
+            ShowSounds => (Access, "지원 앱에 소리 설명 요청", "Request captions for sounds in supported apps"),
         }
     }
 
@@ -93,6 +114,7 @@ impl Preference {
             Notification => vec![5, 7, 15, 30, 60, 300],
             Horizontal => (0..=100).collect(),
             Trails => [0].into_iter().chain(2..=7).collect(),
+            MenuDelay => (0..=1000).step_by(100).collect(),
             _ => vec![],
         }
     }
@@ -106,6 +128,7 @@ impl Preference {
             Trails if n < 2 => either("꺼짐", "Off").to_string(),
             Caret => format!("{n} px"),
             Notification => format!("{n} s"),
+            MenuDelay => format!("{n} ms"),
             _ => n.to_string(),
         }
     }
@@ -135,7 +158,7 @@ impl Preference {
     }
 }
 
-const ALL: [Preference; 18] = [
+const ALL: [Preference; 25] = [
     Pointer,
     Lines,
     HideTyping,
@@ -154,6 +177,13 @@ const ALL: [Preference; 18] = [
     KeyboardUi,
     SmoothText,
     Beep,
+    PointerShadow,
+    MenuDelay,
+    MenuAnimation,
+    TooltipAnimation,
+    SmoothLists,
+    DropShadow,
+    ShowSounds,
 ];
 
 #[derive(Default)]
@@ -164,7 +194,7 @@ impl Values {
         Self(ALL.into_iter().filter_map(|setting| Some((setting, setting.read()?))).collect())
     }
     pub(super) fn sample() -> Self {
-        Self(ALL.into_iter().zip([10, 3, 1, 0, 0, 0, 1, 24, 0, 1, 1, 1, 5, 3, 0, 0, 1, 1]).collect())
+        Self(ALL.into_iter().zip([10, 3, 1, 0, 0, 0, 1, 24, 0, 1, 1, 1, 5, 3, 0, 0, 1, 1, 0, 400, 1, 1, 1, 1, 0]).collect())
     }
 
     pub(super) fn controls(&self, rows: &mut Vec<Row>, wanted: &[Preference]) {
@@ -190,7 +220,14 @@ impl Values {
                 self.controls(rows, &[setting]);
             }
             if page == Page::Choose(setting) {
-                for value in setting.choices() {
+                let mut choices = setting.choices();
+                // Keep a nonstandard current value visible. Do not authorize
+                // writing that value unless it is one of our allowed choices.
+                if !choices.is_empty() && !choices.contains(&n) {
+                    choices.push(n);
+                    choices.sort_unstable();
+                }
+                for value in choices {
                     let action = if value == n { Act::None } else { Act::Set(setting, n, value) };
                     rows.push(Row::new(icon, setting.label(value), action).face(Face::Choice(n == value)));
                 }
@@ -211,6 +248,7 @@ mod tests {
     use super::*;
     #[test]
     fn every_numeric_choice_has_bounds_and_exactly_one_native_target() {
+        assert_eq!(ALL.len(), Values::sample().0.len());
         for (setting, value) in Values::sample().0 {
             assert!(setting.valid(value));
             assert!(!setting.valid(301));
@@ -219,5 +257,21 @@ mod tests {
         assert!(!Pointer.valid(0) && !Pointer.valid(21));
         assert!(!Rate.valid(32) && !Delay.valid(4));
         assert!(Lines.valid(u32::MAX));
+        assert!(MenuDelay.valid(0) && MenuDelay.valid(1000));
+        assert!(!MenuDelay.valid(401) && !MenuDelay.valid(1100));
+        assert!(matches!(MenuDelay.actions().2, Value::Ui));
+        assert!(matches!(ShowSounds.actions().2, Value::Ui));
+        assert!(matches!(PointerShadow.actions().2, Value::Parameter));
+    }
+
+    #[test]
+    fn a_custom_menu_delay_remains_selected_but_cannot_be_written() {
+        let mut rows = Vec::new();
+        Values(vec![(MenuDelay, 425)]).append(&mut rows, Page::Choose(MenuDelay));
+        let current: Vec<_> = rows.iter().filter(|r| r.face == Face::Choice(true)).collect();
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0].name, "425 ms");
+        assert!(!current[0].enabled());
+        assert!(rows.iter().all(|r| !matches!(r.act, Act::Set(_, _, 425))));
     }
 }

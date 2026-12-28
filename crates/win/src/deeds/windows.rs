@@ -25,7 +25,7 @@ macro_rules! windows {
 pub(crate) const ENTRIES: &[Entry] = windows! {
     Page(""), Gear, "츠타 설정", "Tsuta Settings", "설정", "설정 열기", "settings", "츠타설정", "Win+I", "ms-settings:";
     NativePage(""), Windows, "Windows 설정 열기", "Open Windows Settings", "Windows 설정", "Windows Settings";
-    Page("display"), Monitor, "디스플레이", "Display", "디스플레이 설정", "화면 설정", "화면 해상도", "배율", "모니터", "display settings", "resolution", "scaling", "brightness", "밝기", "control display", "control.exe display";
+    Page("display"), Monitor, "디스플레이", "Display", "디스플레이 설정", "화면 설정", "화면 해상도", "배율", "모니터", "display settings", "resolution", "scaling", "brightness", "밝기", "control display", "control.exe display", "desk.cpl";
     Page("nightlight"), Moon, "야간 모드", "Night light", "야간 조명", "블루라이트", "blue light";
     Page("display-advancedgraphics"), Monitor, "그래픽 설정", "Graphics settings", "GPU";
     Page("sound"), Speaker, "소리 설정", "Sound settings", "소리", "사운드", "sound", "audio", "스피커", "소리 설정 열기", "Open the sound settings", "소리 제어판", "Sound control panel", "control sound", "control.exe sound";
@@ -49,9 +49,9 @@ pub(crate) const ENTRIES: &[Entry] = windows! {
     Page("lockscreen"), Desktop, "잠금 화면", "Lock screen";
     Page("fonts"), Letter, "글꼴", "Fonts", "폰트", "font";
     Page("defaultapps"), App, "기본 앱", "Default apps", "기본 프로그램", "기본 브라우저", "default browser";
-    Page("appsfeatures"), App, "설치된 앱", "Installed apps", "프로그램 제거", "앱 제거", "앱 및 기능", "앱 삭제", "uninstall", "add or remove programs", "apps and features", "설치된 데스크톱 앱", "Installed desktop apps";
+    Page("appsfeatures"), App, "설치된 앱", "Installed apps", "앱 제거", "앱 및 기능", "앱 삭제", "앱 관리", "설치된 데스크톱 앱", "Installed desktop apps", "appsfeatures", "apps and features", "apps & features", "manage apps", "uninstall apps";
     Page("startupapps"), Play, "시작 앱", "Startup apps", "시작 프로그램", "startup", "startup programs";
-    Page("optionalfeatures"), Plus, "선택적 기능", "Optional features";
+    Page("optionalfeatures"), Plus, "선택적 기능", "Optional features", "Windows 기능 켜기/끄기", "Windows 기능 켜기 끄기", "Turn Windows features on or off", "Windows 기능", "Windows features", "optionalfeatures.exe";
     Page("storagesense"), Disk, "저장소", "Storage", "저장 공간", "디스크 공간", "disk space";
     Page("storagepolicies"), Disk, "저장소 센스", "Storage Sense", "임시 파일", "temporary files";
     Page("disksandvolumes"), Disk, "디스크 및 볼륨", "Disks and volumes";
@@ -60,7 +60,7 @@ pub(crate) const ENTRIES: &[Entry] = windows! {
     Page("multitasking"), Desktops, "멀티태스킹", "Multitasking", "창 맞춤", "가상 데스크톱", "virtual desktops", "snap windows";
     Page("clipboard"), Clipboard, "클립보드 설정", "Clipboard settings", "클립보드 기록", "clipboard history";
     Page("windowsupdate"), Refresh, "Windows 업데이트", "Windows Update", "업데이트", "업데이트 확인", "update", "updates", "check for updates";
-    Page("windowsupdate-history"), Clock, "업데이트 기록", "Update history";
+    Page("windowsupdate-history"), Clock, "업데이트 기록", "Update history", "설치된 업데이트 보기", "View installed updates", "설치된 업데이트", "Installed updates";
     Page("recovery"), Undo, "복구", "Recovery", "초기화", "이 PC 초기화", "reset this PC", "reset";
     Page("troubleshoot"), Gear, "문제 해결", "Troubleshoot", "troubleshooting";
     Page("windowsdefender"), Windows, "Windows 보안", "Windows Security", "보안", "디펜더", "defender";
@@ -189,30 +189,30 @@ pub(crate) const ENTRIES: &[Entry] = windows! {
     Tool("eventvwr.msc"), TextLines, "이벤트 뷰어", "Event Viewer", "eventvwr", "이벤트 로그", "event log";
     Tool("services.msc"), Gear, "서비스", "Services", "services.msc";
     Tool("regedit.exe"), Group, "레지스트리 편집기", "Registry Editor", "레지스트리", "regedit", "registry";
-    Tool("control.exe"), Gear, "제어판", "Control Panel", "control", "control.exe";
+    Tool("control.exe"), Gear, "제어판", "Control Panel", "control", "control.exe", "모든 제어판 항목", "All Control Panel Items", "shell:ControlPanelFolder", "Microsoft.Windows.ControlPanel", "shell:AppsFolder\\Microsoft.Windows.ControlPanel", "shell:::{26EE0668-A00A-44D7-9371-BEB064C98683}", "shell:::{21EC2020-3AEA-1069-A2DD-08002B30309D}", "shell:::{5399E694-6CE5-4D6C-8FCE-1D8870FDCBA0}";
     NativeApplet(""), Windows, "기존 Windows 제어판 열기", "Open the Windows Control Panel", "Windows 제어판", "Windows Control Panel";
     Tool("UserAccountControlSettings.exe"), Lock, "사용자 계정 컨트롤 설정", "User Account Control settings", "UAC", "UserAccountControlSettings", "관리자 승인 설정";
     Applet("Microsoft.PowerOptions"), Battery, "전원 옵션", "Power options", "powercfg.cpl", "Windows 전원 옵션 열기", "Open Windows Power Options";
-    Applet("Microsoft.Sound"), Speaker, "소리 장치", "Sound devices", "mmsys.cpl", "Windows 소리 제어판 열기", "Open Windows Sound control panel";
+    Applet("Microsoft.Sound"), Speaker, "소리 제어판", "Sound control panel", "소리 장치", "mmsys.cpl", "Windows 소리 제어판 열기", "Open Windows Sound control panel";
     Applet("Microsoft.Mouse"), Mouse, "마우스 속성", "Mouse properties", "main.cpl", "Windows 마우스 속성 열기", "Open Windows Mouse Properties";
     Applet("Microsoft.Keyboard"), Keyboard, "키보드 속성", "Keyboard properties", "Windows 키보드 속성 열기", "Open Windows Keyboard Properties";
-    Applet("Microsoft.DevicesAndPrinters"), Computer, "장치 및 프린터", "Devices and Printers";
+    Applet("Microsoft.DevicesAndPrinters"), Computer, "장치 및 프린터", "Devices and Printers", "control printers", "control.exe printers";
     Applet("Microsoft.AutoPlay"), Play, "자동 실행 제어판", "AutoPlay Control Panel";
     Applet("Microsoft.PhoneAndModem"), Phone, "전화 및 모뎀", "Phone and Modem";
     Applet("Microsoft.ColorManagement"), Theme, "색 관리", "Color Management", "ICC";
     Applet("Microsoft.NetworkAndSharingCenter"), Wifi, "네트워크 및 공유 센터", "Network and Sharing Center";
-    Applet("ncpa.cpl"), Cable, "네트워크 연결", "Network Connections", "ncpa.cpl";
+    Applet("ncpa.cpl"), Cable, "네트워크 연결", "Network Connections", "ncpa.cpl", "control netconnections", "control.exe netconnections";
     Applet("Microsoft.InternetOptions"), Link, "인터넷 속성", "Internet Options", "inetcpl.cpl";
-    Applet("Microsoft.ProgramsAndFeatures"), App, "프로그램 및 기능", "Programs and Features", "appwiz.cpl";
-    Applet("Microsoft.FolderOptions"), FolderLine, "파일 탐색기 옵션", "File Explorer Options", "폴더 옵션", "folder options";
+    Applet("Microsoft.ProgramsAndFeatures"), App, "프로그램 및 기능", "Programs and Features", "appwiz.cpl", "appwiz", "프로그램 제거 또는 변경", "프로그램 변경 또는 제거", "프로그램 추가/제거", "프로그램 추가 또는 제거", "프로그램 제거", "프로그램 변경", "프로그램 삭제", "설치된 프로그램", "Uninstall or change a program", "Change or remove a program", "Uninstall a program", "Add or remove programs", "Add/Remove Programs", "Programs & Features", "Installed programs", "Uninstall", "control appwiz", "control.exe appwiz", "shell:::{7B81BE6A-CE2B-4676-A29E-EB907A5126C5}";
+    Applet("Microsoft.FolderOptions"), FolderLine, "파일 탐색기 옵션", "File Explorer Options", "폴더 옵션", "folder options", "control folders", "control.exe folders";
     Applet("Microsoft.IndexingOptions"), Search, "인덱싱 옵션", "Indexing Options", "색인 옵션";
     Applet("Microsoft.FileHistory"), Clock, "파일 히스토리", "File History";
     Applet("Microsoft.StorageSpaces"), Disk, "저장소 공간", "Storage Spaces";
-    Applet("Microsoft.DateAndTime"), Clock, "날짜 및 시간 속성", "Date and Time Properties", "timedate.cpl";
-    Applet("Microsoft.RegionAndLanguage"), Map, "국가 또는 지역 속성", "Region Properties", "intl.cpl";
-    Applet("Microsoft.Fonts"), Letter, "설치된 글꼴", "Installed Fonts";
+    Applet("Microsoft.DateAndTime"), Clock, "날짜 및 시간 속성", "Date and Time Properties", "timedate.cpl", "control date/time", "control.exe date/time";
+    Applet("Microsoft.RegionAndLanguage"), Map, "국가 또는 지역 속성", "Region Properties", "intl.cpl", "control international", "control.exe international";
+    Applet("Microsoft.Fonts"), Letter, "설치된 글꼴", "Installed Fonts", "control fonts", "control.exe fonts";
     Applet("Microsoft.EaseOfAccessCenter"), Eye, "접근성 센터", "Ease of Access Center";
-    Applet("Microsoft.UserAccounts"), Group, "사용자 계정", "User Accounts";
+    Applet("Microsoft.UserAccounts"), Group, "사용자 계정", "User Accounts", "control userpasswords", "control.exe userpasswords";
     Applet("Microsoft.CredentialManager"), Lock, "자격 증명 관리자", "Credential Manager";
     Applet("Microsoft.BitLockerDriveEncryption"), Lock, "BitLocker 드라이브 암호화", "BitLocker Drive Encryption";
     Applet("Microsoft.WindowsFirewall"), Lock, "Windows Defender 방화벽", "Windows Defender Firewall", "firewall.cpl";
@@ -220,7 +220,7 @@ pub(crate) const ENTRIES: &[Entry] = windows! {
     Applet("Microsoft.SyncCenter"), Refresh, "동기화 센터", "Sync Center";
     Applet("Microsoft.WorkFolders"), FolderLine, "작업 폴더", "Work Folders";
     Applet("Microsoft.RemoteAppAndDesktopConnections"), Computer, "RemoteApp 및 데스크톱 연결", "RemoteApp and Desktop Connections";
-    Applet("Microsoft.AdministrativeTools"), Gear, "Windows 도구", "Windows Tools", "관리 도구", "Administrative Tools";
+    Applet("Microsoft.AdministrativeTools"), Gear, "Windows 도구", "Windows Tools", "관리 도구", "Administrative Tools", "control admintools", "control.exe admintools";
     Applet("sysdm.cpl"), Computer, "시스템 속성", "System Properties", "sysdm.cpl", "환경 변수", "environment variables";
     Applet("joy.cpl"), Play, "게임 컨트롤러", "Game Controllers", "joy.cpl";
     Tool("compmgmt.msc"), Computer, "컴퓨터 관리", "Computer Management", "compmgmt";
@@ -241,10 +241,129 @@ pub(crate) const ENTRIES: &[Entry] = windows! {
     Power(ShutDown), Power, "시스템 종료", "Shut down", "컴퓨터 끄기", "전원 끄기", "종료", "shutdown", "power off";
 };
 
+/// A classic item can share a native page without changing the Windows
+/// destination of either of the two explicit exits on that page.
+pub(crate) fn shared_page(action: Action) -> Action {
+    match action {
+        Applet("Microsoft.Mouse") => Page("mousetouchpad"),
+        Applet("Microsoft.Keyboard") => Page("keyboard"),
+        Applet("Microsoft.Sound") => Page("sound"),
+        Applet("Microsoft.PowerOptions") => Page("powersleep"),
+        Applet("Microsoft.ProgramsAndFeatures") => Page("appsfeatures"),
+        other => other,
+    }
+}
+
+fn cpl(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("cpl"))
+}
+
+/// Only catalog identifiers and fixed .cpl filenames, never a path or
+/// a filename followed by a page number, can stand for an applet.
+pub(crate) fn applet(name: &str) -> Option<&'static Entry> {
+    let file = cpl(name);
+    if !file && !name.split_once('.').is_some_and(|(prefix, _)| prefix.eq_ignore_ascii_case("Microsoft")) {
+        return None;
+    }
+    ENTRIES.iter().find(|entry| {
+        matches!(entry.action, Applet(id) if id.eq_ignore_ascii_case(name))
+            || file
+                && matches!(entry.action, Applet(_) | Page(_))
+                && entry.names.iter().any(|alias| alias.eq_ignore_ascii_case(name))
+    })
+}
+
+fn unquote(token: &str) -> Option<&str> {
+    let value = if let Some(value) = token.strip_prefix('"') { value.strip_suffix('"')? } else { token };
+    (!value.is_empty() && !value.contains('"')).then_some(value)
+}
+
+fn named_setting(name: &str) -> Option<Action> {
+    // Do not intercept an unqualified uninstall command or arbitrary
+    // application names. A desktop parsing name is the shell: alias minus
+    // that prefix, not a request for any of that folder's children.
+    if name.eq_ignore_ascii_case("uninstall") {
+        return None;
+    }
+    ENTRIES.iter().find_map(|entry| {
+        if !matches!(entry.action, Tool("control.exe") | Applet("Microsoft.ProgramsAndFeatures") | Page("appsfeatures")) {
+            return None;
+        }
+        entry
+            .names
+            .iter()
+            .any(|alias| {
+                alias.eq_ignore_ascii_case(name)
+                    || name.starts_with("::{") && alias.strip_prefix("shell:").is_some_and(|id| id.eq_ignore_ascii_case(name))
+            })
+            .then_some(entry.action)
+    })
+}
+
+/// Match complete fixed requests before Run submits them to Windows. The
+/// caller still owns elevation, separately supplied arguments and file paths.
+pub(crate) fn settings_command(line: &str) -> Option<Action> {
+    if line.chars().any(|ch| ch.is_control() && ch != '\t') {
+        return None;
+    }
+    let line = line.trim();
+    let (program, tail) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    let program = unquote(program)?;
+    let tail = tail.trim();
+    if tail.is_empty() {
+        if let Some(uri) = tsuta_takeover::settings::page(program) {
+            return crate::screens::settings::action_for_uri(uri);
+        }
+        if ["uac", "UserAccountControlSettings", "UserAccountControlSettings.exe"]
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(program))
+        {
+            return Some(Tool("UserAccountControlSettings.exe"));
+        }
+        if let Some(entry) = applet(program) {
+            return Some(entry.action);
+        }
+        if program.eq_ignore_ascii_case("optionalfeatures.exe") || program.eq_ignore_ascii_case("optionalfeatures") {
+            return Some(Page("optionalfeatures"));
+        }
+        return named_setting(program);
+    }
+    if !program.eq_ignore_ascii_case("control") && !program.eq_ignore_ascii_case("control.exe") {
+        return named_setting(&line.split_whitespace().collect::<Vec<_>>().join(" "));
+    }
+    if let Some((flag, value)) = tail.split_once(char::is_whitespace)
+        && flag.eq_ignore_ascii_case("/name")
+    {
+        return applet(unquote(value.trim())?).map(|entry| entry.action);
+    }
+    let item = unquote(tail)?.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some(entry) = applet(&item) {
+        return Some(entry.action);
+    }
+    let full = format!("{program} {item}");
+    ENTRIES.iter().find_map(|entry| {
+        let alias = entry.names.iter().any(|name| name.eq_ignore_ascii_case(&full));
+        let title = matches!(entry.action, Applet(_)) && entry.names[..2].iter().any(|name| name.eq_ignore_ascii_case(&item));
+        (matches!(entry.action, Page(_) | Applet(_) | Tool("control.exe")) && (alias || title)).then_some(entry.action)
+    })
+}
+
 pub(super) fn add(commands: &mut Commands) {
     for (i, entry) in ENTRIES.iter().enumerate() {
         let id = FIRST + i as CommandId;
         commands.suggest(id, entry.names);
+        if matches!(entry.action, Page(_) | Applet(_)) {
+            for file in entry.names.iter().filter(|name| cpl(name)) {
+                commands.suggest(id, &[&format!("control {file}"), &format!("control.exe {file}")]);
+            }
+        }
+        match entry.action {
+            Page(key) if !key.is_empty() => commands.suggest(id, &[&format!("ms-settings:{key}")]),
+            Applet(key) if key.starts_with("Microsoft.") => {
+                commands.suggest(id, &[key, &format!("control /name {key}"), &format!("control.exe /name {key}")]);
+            }
+            _ => {}
+        }
         if let Tool(file) = entry.action {
             let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
             for alias in [file, stem] {
@@ -270,8 +389,11 @@ pub(crate) fn power() -> impl Iterator<Item = Deed> {
 }
 
 pub(crate) fn for_action(action: Action) -> Option<Deed> {
-    let index = ENTRIES.iter().position(|entry| entry.action == action)?;
-    deed(FIRST + index as CommandId)
+    deed(id_for_action(action)?)
+}
+
+pub(crate) fn id_for_action(action: Action) -> Option<CommandId> {
+    ENTRIES.iter().position(|entry| entry.action == action).map(|index| FIRST + index as CommandId)
 }
 
 pub(crate) fn settings_name(page: &str) -> Option<&'static str> {

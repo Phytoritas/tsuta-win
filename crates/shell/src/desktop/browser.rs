@@ -129,6 +129,13 @@ impl ICommDlgBrowser_Impl for Browser_Impl {
                 {
                     return Ok(());
                 }
+            } else if let Some(name) = unsafe { item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING) }
+                .ok()
+                .and_then(taken)
+                && name.starts_with("::{")
+                && super::offer_settings(&name)
+            {
+                return Ok(());
             }
         }
         // S_FALSE lets the view invoke the usual verb for all other selections.
@@ -158,7 +165,15 @@ impl IShellBrowser_Impl for Browser_Impl {
         if let Some(path) = unsafe { SHGetNameFromIDList(id, SIGDN_FILESYSPATH) }
             .ok()
             .and_then(taken)
-            && visit(path.into())
+        {
+            if visit(path.into()) {
+                return Ok(());
+            }
+        } else if let Some(name) = unsafe { SHGetNameFromIDList(id, SIGDN_DESKTOPABSOLUTEPARSING) }
+            .ok()
+            .and_then(taken)
+            && name.starts_with("::{")
+            && super::offer_settings(&name)
         {
             return Ok(());
         }

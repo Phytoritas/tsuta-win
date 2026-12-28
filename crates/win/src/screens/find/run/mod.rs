@@ -58,42 +58,7 @@ fn control_panel(line: &str, admin: bool) -> Option<Action> {
     if admin {
         return None;
     }
-    let line = line.trim();
-    if let Some(uri) = tsuta_takeover::settings::page(line) {
-        return crate::screens::settings::action_for_uri(uri);
-    }
-    let program = line.split_ascii_whitespace().next()?;
-    if line.eq_ignore_ascii_case("uac")
-        || line.eq_ignore_ascii_case("UserAccountControlSettings")
-        || line.eq_ignore_ascii_case("UserAccountControlSettings.exe")
-    {
-        return Some(Action::Tool("UserAccountControlSettings.exe"));
-    }
-    let control = program.eq_ignore_ascii_case("control") || program.eq_ignore_ascii_case("control.exe");
-    let words = line.split_ascii_whitespace().collect::<Vec<_>>();
-    let applet = match words.as_slice() {
-        [item] | [_, item] if (control || words.len() == 1) && item.to_ascii_lowercase().ends_with(".cpl") => Some(*item),
-        [_, flag, item] if control && flag.eq_ignore_ascii_case("/name") => Some(*item),
-        _ => None,
-    };
-    if let Some(item) = applet {
-        return deeds::windows::ENTRIES.iter().find_map(|entry| {
-            let Action::Applet(id) = entry.action else { return None };
-            (id.eq_ignore_ascii_case(item)
-                || item.to_ascii_lowercase().ends_with(".cpl")
-                    && entry.names.iter().any(|alias| alias.eq_ignore_ascii_case(item)))
-            .then_some(entry.action)
-        });
-    }
-    if !control {
-        return None;
-    }
-    let name = words.join(" ");
-    deeds::windows::ENTRIES.iter().find_map(|entry| {
-        (matches!(entry.action, Action::Page(_) | Action::Tool("control.exe"))
-            && entry.names.iter().any(|alias| alias.eq_ignore_ascii_case(&name)))
-        .then_some(entry.action)
-    })
+    deeds::windows::settings_command(line)
 }
 
 #[derive(Default)]
@@ -367,6 +332,13 @@ fn control_names_use_the_hub_but_explicit_windows_targets_keep_their_arguments()
         ("control display", Page::Display),
         ("ms-settings:", Page::Home),
         ("MS-SETTINGS:DisPlay", Page::Display),
+        ("appwiz.cpl", Page::Software),
+        (r#"control.exe "appwiz.cpl""#, Page::Software),
+        (r#"control /name "Microsoft.ProgramsAndFeatures""#, Page::Software),
+        ("ms-settings:appsfeatures", Page::Software),
+        ("shell:::{7b81be6a-ce2b-4676-a29e-eb907a5126c5}", Page::Software),
+        ("::{7B81BE6A-CE2B-4676-A29E-EB907A5126C5}", Page::Software),
+        ("shell:ControlPanelFolder", Page::Control),
         ("control main.cpl", Page::Mouse),
         ("control.exe /name Microsoft.Mouse", Page::Mouse),
         ("powercfg.cpl", Page::Power),
@@ -379,6 +351,10 @@ fn control_names_use_the_hub_but_explicit_windows_targets_keep_their_arguments()
     for address in [
         "control.exe /name Microsoft.Mouse /page 1",
         "control unknown.cpl",
+        "control appwiz.cpl,,2",
+        "control /name Microsoft.ProgramsAndFeatures /page Other",
+        "appwiz.cpl /q",
+        "shell:::{7b81be6a-ce2b-4676-a29e-eb907a5126c5}extra",
         "control.exe /name not.registered",
         r"C:\Windows\System32\control.exe",
         "ms-settings:display?unrecognized=1",

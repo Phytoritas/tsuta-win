@@ -68,6 +68,32 @@ const STATUS: [Service; 5] = [Service::Media, Service::Sound, Service::Network, 
 const SERVICES: [Service; 6] =
     [Service::Windows, Service::Input, Service::Clipboard, Service::Alerts, Service::Downloads, Service::Trellis];
 
+// Virtual Desktop items carry a parsing name, not an executable. Accept only
+// exact catalog matches, never another namespace or children of these roots.
+pub(crate) fn virtual_settings(name: &str) -> Option<crate::session::Action> {
+    if !name.starts_with("::{") && !name.get(..6).is_some_and(|prefix| prefix.eq_ignore_ascii_case("shell:")) {
+        return None;
+    }
+    deeds::windows::settings_command(name)
+}
+
+fn launch_settings(start: &Start) -> Option<crate::session::Action> {
+    use crate::session::Action;
+    if !start.arguments.is_empty() || start.folder.is_some() {
+        return None;
+    }
+    let id = match &start.target {
+        Target::File(path) if path.is_absolute() => {
+            let action = crate::session::known_tool(path)?;
+            return crate::screens::settings::destination(&Command::System(action)).map(|_| action);
+        }
+        Target::File(path) => path.to_str()?,
+        Target::App(id) if id.eq_ignore_ascii_case("Microsoft.Windows.ControlPanel") => return Some(Action::Tool("control.exe")),
+        Target::App(id) => id.as_str(),
+    };
+    virtual_settings(id).or_else(|| tsuta_takeover::settings::page(id).and_then(crate::screens::settings::action_for_uri))
+}
+
 /// News of everything that is no service of the shell.
 enum News {
     Takeover {
@@ -278,7 +304,9 @@ impl Engines {
         let settings_route = (keeps_room || tsuta_shell::desktop::active()).then(|| {
             let post = post.clone();
             tsuta_shell::desktop::on_settings(move |uri| {
-                let Some(action) = crate::screens::settings::action_for_uri(uri) else { return false };
+                let Some(action) = crate::screens::settings::action_for_uri(uri).or_else(|| virtual_settings(uri)) else {
+                    return false;
+                };
                 post.put(News::SettingsPage(action));
                 true
             })
@@ -504,7 +532,9 @@ impl Engines {
     }
 
     fn launch(&self, start: Start) {
-        if let Some(windows) = self.shell.windows() {
+        if let Some(action) = launch_settings(&start) {
+            self.post.put(News::SettingsPage(action));
+        } else if let Some(windows) = self.shell.windows() {
             windows.start_program(start);
         } else {
             self.post.put(News::NotStarted);
@@ -2350,6 +2380,37 @@ mod tests {
         assert_eq!(engines.pins, [pin("First")]);
         drop(engines);
         away(&home);
+    }
+
+    #[test]
+    fn shortcuts_and_desktop_names_route_only_exact_settings_targets() {
+        use crate::screens::settings::{Page, destination};
+        for (target, page) in [
+            (Target::app(alerts::SETTINGS_ID), Page::Home),
+            (Target::app("Microsoft.Windows.ControlPanel"), Page::Control),
+            (Target::File(r"shell:AppsFolder\Microsoft.Windows.ControlPanel".into()), Page::Control),
+            (Target::File(crate::session::tool_location("control.exe").unwrap()), Page::Control),
+            (Target::File("::{7B81BE6A-CE2B-4676-A29E-EB907A5126C5}".into()), Page::Software),
+            (Target::File("ms-settings:appsfeatures".into()), Page::Software),
+        ] {
+            let mut start = Start::from(target);
+            let action = launch_settings(&start).unwrap();
+            assert_eq!(destination(&Command::System(action)), Some(page));
+            start.arguments = "/other".into();
+            assert_eq!(launch_settings(&start), None);
+            start.arguments.clear();
+            start.folder = Some(r"D:\Other".into());
+            assert_eq!(launch_settings(&start), None);
+        }
+        for value in [
+            r"D:\Other\control.exe",
+            "control.exe",
+            "my appwiz.cpl",
+            "ms-settings:display?arg=1",
+            r"::{7B81BE6A-CE2B-4676-A29E-EB907A5126C5}\child",
+        ] {
+            assert_eq!(launch_settings(&Start::from(Target::File(value.into()))), None);
+        }
     }
 
     #[test]

@@ -1,5 +1,7 @@
 //! Win+I. One Tsuta panel for the shell and the bar. A Windows link is
 //! explicit and uses the ordinary Settings visit instead of re-entering here.
+#[cfg(test)]
+mod audit;
 mod catalog;
 mod control;
 mod details;
@@ -8,6 +10,7 @@ mod inspection;
 mod paint;
 mod preferences;
 mod rows;
+mod software;
 #[cfg(test)]
 mod tests;
 
@@ -51,6 +54,11 @@ enum Act {
     TryMode(usize),
     Set(Preference, u32, u32),
     Confirm(bool),
+    App(Box<pc::Software>),
+    Sort(software::Order),
+    /// What to do with the unfolded app, after a question.
+    Ask(software::Task),
+    Answer(bool),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -64,6 +72,14 @@ enum Face {
     Choice(bool),
     Level(u8),
     Gauge(f32),
+    /// An app in the list, unfolded or not.
+    Entry(bool),
+    /// One of a few small choices beside each other.
+    Chip(bool),
+    /// A name above its value.
+    Fact,
+    /// True for what cannot be undone.
+    Button(bool),
 }
 
 struct Row {
@@ -94,12 +110,6 @@ struct Loaded {
     snapshot: pc::Snapshot,
     preferences: preferences::Values,
     defaults: Option<String>,
-}
-
-// Independent of device snapshots. Opening Win+I never enumerates applications.
-struct SoftwareRead {
-    request: u64,
-    entries: Vec<(String, String)>,
 }
 
 enum ResultOf {
@@ -141,34 +151,15 @@ pub struct Pane {
     snapshot: pc::Snapshot,
     preferences: preferences::Values,
     defaults: Option<String>,
-    software: Option<Vec<(String, String)>>,
+    software: software::Programs,
     inspection: inspection::Inspection,
-    software_request: u64,
-    reading_software: bool,
     preview: Option<pc::Preview>,
     timeout: Option<(Target, Instant)>,
 }
 
 impl Pane {
     fn modal(&self) -> bool {
-        self.preview.is_some() || self.busy
-    }
-
-    fn load_software(&mut self, cx: &mut Cx) {
-        if self.page != Page::Software || self.reading_software || self.software.is_some() {
-            return;
-        }
-        if cx.window.0 == 0 {
-            self.software = Some(vec![
-                ("Paint".into(), "Microsoft".into()),
-                ("Tsuta Win".into(), format!("Phytoritas · {}", env!("CARGO_PKG_VERSION"))),
-            ]);
-        } else if cx.state.session.real {
-            self.software_request = self.software_request.wrapping_add(1);
-            let request = self.software_request;
-            self.reading_software = true;
-            cx.orders.work(move || SoftwareRead { request, entries: pc::software() });
-        }
+        self.preview.is_some() || self.busy || self.software.modal()
     }
 
     fn work(&mut self, cx: &mut Cx, job: impl FnOnce() -> ResultOf + Send + 'static) {
@@ -229,15 +220,19 @@ impl Pane {
     fn rebuild(&mut self, cx: &mut Cx) {
         self.watch_link(cx);
         let old = |spot: Spot| match spot {
-            Spot::Row(i) => self.rows.get(i).map(|row| (i, row.name.clone(), row.slider().cloned(), row.connection())),
+            Spot::Row(i) => {
+                self.rows.get(i).map(|row| (i, row.name.clone(), row.slider().cloned(), row.connection(), row.app().cloned()))
+            }
             _ => None,
         };
         let down = self.pressed.and_then(old);
         let focus = old(self.focus);
         self.rows = self.contents(cx.state);
         // Device or session lists can change while a button is held.
-        let still = |(i, name, slider, part): (usize, String, Option<Slider>, Option<Part>)| {
-            self.rows.get(i).is_some_and(|row| row.name == name && row.slider() == slider.as_ref() && row.connection() == part)
+        let still = |(i, name, slider, part, app): (usize, String, Option<Slider>, Option<Part>, Option<pc::Software>)| {
+            self.rows.get(i).is_some_and(|row| {
+                row.name == name && row.slider() == slider.as_ref() && row.connection() == part && row.app() == app.as_ref()
+            })
         };
         if down.is_some_and(|old| !still(old)) {
             self.pressed = None;
@@ -293,7 +288,8 @@ impl Pane {
         self.focus = Spot::Search;
         self.scroll = 0.;
         self.error = false;
-        self.load_software(cx);
+        self.software.leave();
+        self.load_software(false, cx);
         self.inspection.visit(self.page, cx);
         self.rebuild(cx);
         self.show_nav(self.category());
@@ -327,6 +323,11 @@ impl Pane {
                 } else {
                     let _ = RemovePropW(window, w!("Tsuta.Win.SettingsDisplay"));
                 }
+                if visible && self.page == Page::Software {
+                    let _ = SetPropW(window, w!("Tsuta.Win.SettingsSoftware"), Some(HANDLE(1usize as _)));
+                } else {
+                    let _ = RemovePropW(window, w!("Tsuta.Win.SettingsSoftware"));
+                }
             }
         }
     }
@@ -351,6 +352,7 @@ impl Panel for Pane {
 
     fn opened(&mut self, cx: &mut Cx) {
         parts::appear(cx.stage);
+        self.software.open();
         if self.modal() {
             self.probe(cx, true);
             return;
@@ -367,9 +369,6 @@ impl Panel for Pane {
         self.preferences = preferences::Values::default();
         self.inspection.reset();
         self.defaults = None;
-        self.software = None;
-        self.reading_software = false;
-        self.software_request = self.software_request.wrapping_add(1);
         self.read(cx);
         self.reset(cx);
         cx.send(Command::Link(Wish::Open(true)));
@@ -379,9 +378,7 @@ impl Panel for Pane {
         self.probe(cx, false);
         self.inspection.reset();
         self.serial = self.serial.wrapping_add(1);
-        self.software_request = self.software_request.wrapping_add(1);
-        self.software = None;
-        self.reading_software = false;
+        self.software.close();
         self.preview = None;
         self.timeout = None;
         self.loading = false;
@@ -415,6 +412,13 @@ impl Panel for Pane {
         ) || (what == What::Day && self.page == Page::Privacy)
             || (matches!(self.page, Page::Detail(_) | Page::Panel(_))
                 && matches!(what, What::Day | What::Clock | What::Alerts | What::Quiet | What::Clips | What::Input))
+            || (what == What::Tray && self.page == Page::Detail("taskbar"))
+            || (what == What::Find
+                && matches!(
+                    self.page,
+                    Page::Detail("search" | "search-permissions" | "personalization-start" | "personalization-start-places")
+                        | Page::Panel("Microsoft.IndexingOptions")
+                ))
         {
             self.rebuild(cx);
         }
@@ -434,19 +438,7 @@ impl Panel for Pane {
             }
             Err(other) => other,
         };
-        let result = match result.downcast::<SoftwareRead>() {
-            Ok(read) => {
-                if read.request == self.software_request {
-                    self.software = Some(read.entries);
-                    self.reading_software = false;
-                    if self.page == Page::Software {
-                        self.rebuild(cx);
-                    }
-                }
-                return;
-            }
-            Err(other) => other,
-        };
+        let Err(result) = self.software_done(result, cx) else { return };
         let Ok(answer) = result.downcast::<(u64, ResultOf)>() else { return };
         let (serial, result) = *answer;
         if serial != self.serial {
@@ -516,6 +508,7 @@ impl Panel for Pane {
     }
     fn edited(&mut self, cx: &mut Cx) {
         self.scroll = 0.;
+        self.software.narrow(&self.field.text().trim().to_lowercase());
         self.rebuild(cx);
     }
     fn names(&self, v: &View) -> Vec<Named> {
