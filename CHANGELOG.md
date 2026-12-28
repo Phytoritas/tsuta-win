@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.9
+
+### Improved
+
+- Large file searches use less memory while the index refreshes. Tsuta writes the updated index in batches and keeps the last verified copy available until the replacement is ready.
+- The NTFS reader shares folder prefixes instead of keeping a full path for every directory. Access checks and the saved index format stay the same.
+- Repeated file renames reuse storage. The file watcher continues listening during a scan and catches up on affected folders if too many events arrive at once.
+
 ## 0.3.8
 
 ### Fixed

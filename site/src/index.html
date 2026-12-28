@@ -163,6 +163,33 @@
       </div>
     </div>
   </div>
+  <div class="memory" id="memory">
+    <div class="speed-in">
+      <header>
+        <h2>{{memory.title}}</h2>
+        <p class="lead">{{memory.lead}}</p>
+        {{#memory.status}}<p class="availability">{{.}}</p>{{/memory.status}}
+      </header>
+      <div class="chart">
+        {{#memory.charts}}
+        <div class="folder">
+          <h3>{{name}}</h3>
+          {{#runs}}
+          <p class="run"><span class="who">{{who}}</span> <span class="track"><span class="meter" style="--share:{{share}}%"></span><b>{{value}} MiB</b></span></p>
+          {{/runs}}
+          {{#time}}<p class="elapsed">{{.}}</p>{{/time}}
+        </div>
+        {{/memory.charts}}
+      </div>
+      <div class="method">
+        <p>{{memory.measured}} · {{memory.machine}}</p>
+        <p>{{memory.method}}</p>
+        <p>{{memory.index}}</p>
+        <p>{{memory.isolated}}</p>
+        <p><a href="{{memory.url}}">{{memory.source}}</a></p>
+      </div>
+    </div>
+  </div>
 </section>
 
 <section class="download" id="download">

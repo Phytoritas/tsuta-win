@@ -11,7 +11,7 @@ use crate::{
     watch::{self, Change, FIRST_KEY, Leave, Port, Reach, Returns, Wake, Watch},
 };
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, VecDeque, hash_map::Entry},
     sync::{Arc, atomic::Ordering},
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -31,6 +31,8 @@ const LONGEST: Duration = Duration::from_secs(2);
 const SETTLED: Duration = Duration::from_millis(400);
 /// More single changes than this are cheaper to read as a whole.
 const MANY: usize = 20_000;
+/// Cap the UTF-16 buffers too. A long prefix is repeated in every absolute path.
+const UNITS: usize = 2 * 1024 * 1024;
 /// More watches than this are not worth keeping changes of skipped folders away.
 const WATCHES: usize = 64;
 
@@ -50,37 +52,89 @@ impl Drop for Done {
     }
 }
 
+/// A new entry always needs its contents checked, even after a later write.
+/// Return the number of UTF-16 units actually kept, not the size of the event.
+fn remember(paths: &mut HashMap<Wide, bool>, path: Wide, added: bool) -> usize {
+    match paths.entry(path) {
+        Entry::Occupied(mut known) => {
+            *known.get_mut() |= added;
+            0
+        }
+        Entry::Vacant(new) => {
+            let units = new.key().capacity();
+            new.insert(added);
+            units
+        }
+    }
+}
+
 /// Changes that wait to be passed on.
 #[derive(Default)]
 struct Gathered {
     /// Whether the entry came newly to its place.
     touched: HashMap<Wide, bool>,
     renamed: Vec<(Wide, Wide)>,
-    old_name: Option<Wide>,
+    old_name: Option<(usize, Wide)>,
+    units: usize,
     first: Option<Instant>,
     due: Option<Instant>,
 }
 
 impl Gathered {
-    fn add(&mut self, change: Change) {
+    fn touch(&mut self, path: Wide, added: bool) {
+        self.units += remember(&mut self.touched, path, added);
+    }
+
+    fn add(&mut self, key: usize, change: Change) {
+        // A hot log often accounts for a whole batch. Comparing a handful
+        // of names directly avoids rehashing the absolute path on every write.
+        if change.action == FILE_ACTION_MODIFIED
+            && self.touched.len() <= 4
+            && self.touched.keys().any(|path| path == &change.path)
+        {
+            self.old_name = None;
+            return;
+        }
+        let previous = self.old_name.take();
         match change.action {
             FILE_ACTION_RENAMED_OLD_NAME => {
-                self.touched.entry(change.path.clone()).or_default();
-                self.old_name = Some(change.path);
+                self.touch(change.path.clone(), false);
+                self.old_name = Some((key, change.path));
             }
             FILE_ACTION_RENAMED_NEW_NAME => {
-                if let Some(old) = self.old_name.take() {
-                    self.renamed.push((old, change.path.clone()));
+                if let Some((source, old)) = previous
+                    && source == key
+                {
+                    self.rename(old, &change.path);
                 }
-                self.touched.insert(change.path, true);
+                self.touch(change.path, true);
             }
-            FILE_ACTION_ADDED => {
-                self.touched.insert(change.path, true);
-            }
-            _ => {
-                self.touched.entry(change.path).or_default();
-            }
+            _ => self.touch(change.path, change.action == FILE_ACTION_ADDED),
         }
+    }
+
+    fn rename(&mut self, old: Wide, new: &[u16]) {
+        // Keep the first round trip: it may have displaced an existing entry.
+        // Repeating that same trip cannot move anything else. Both paths still
+        // get their final check on disk after the ordered renames.
+        if let [.., first, back, last] = self.renamed.as_slice()
+            && first == last
+            && back.0 == old
+            && back.1 == new
+            && first.0 == new
+            && first.1 == old
+        {
+            self.units -= last.0.capacity() + last.1.capacity();
+            self.renamed.pop();
+            return;
+        }
+        let new = new.to_vec();
+        self.units += old.capacity() + new.capacity();
+        self.renamed.push((old, new));
+    }
+
+    fn full(&self) -> bool {
+        self.touched.len() + self.renamed.len() > MANY || self.units > UNITS
     }
 
     fn is_empty(&self) -> bool {
@@ -104,6 +158,12 @@ fn bit(number: usize) -> u64 {
     1 << (number % 64)
 }
 
+fn parent_of(root: &[u16]) -> &[u16] {
+    let end = root.iter().rposition(|&unit| unit == 92).unwrap_or(0);
+    // C: alone is not the root of the drive.
+    &root[..if end == 2 { 3 } else { end }]
+}
+
 pub(crate) struct Follower {
     plan: Arc<Plan>,
     desk: Desk,
@@ -121,8 +181,11 @@ pub(crate) struct Follower {
     wanted: Job,
     gathered: Gathered,
     scan: Option<JoinHandle<Vec<Failure>>>,
+    /// A replay may start just before the first sweep. This is not a saved bookmark.
+    scanning_from: Vec<Mark>,
     /// A failed listing is still owed, even without another change notification.
     retries: HashMap<Wide, bool>,
+    retry_units: usize,
     retry_at: Option<Instant>,
     delay: Duration,
     owed: Owed,
@@ -171,7 +234,9 @@ impl Follower {
             wanted: Job::default(),
             gathered: Gathered::default(),
             scan: None,
+            scanning_from: Vec::new(),
             retries: HashMap::new(),
+            retry_units: 0,
             retry_at: None,
             delay: SOON,
             later: (!owed.is_empty()).then(|| Instant::now() + SOON),
@@ -254,6 +319,7 @@ impl Follower {
                 if self.retry_at.is_some_and(|due| due <= Instant::now()) {
                     self.retry_at = None;
                     self.delay *= 2;
+                    self.retry_units = 0;
                     for (path, added) in std::mem::take(&mut self.retries) {
                         self.revisit(path, added);
                     }
@@ -297,7 +363,7 @@ impl Follower {
             self.lost.retain(|&number| number != n);
             self.begin(n);
         } else {
-            *self.gathered.touched.entry(path).or_default() |= added;
+            self.gathered.touch(path, added);
         }
     }
 
@@ -310,11 +376,18 @@ impl Follower {
 
     fn retry(&mut self, path: Wide, added: bool) {
         self.unfinished = true;
-        if self.checking || self.delay > LAST_TRY || self.owed.contains(&self.plan, &path) {
+        // Owed persists overflow and folds excessive debt into the affected
+        // root. Don't let a single failed sweep fill the fast retry queue.
+        let full = self.retries.len() >= MANY || self.retry_units + path.capacity() > UNITS;
+        if self.checking
+            || self.delay > LAST_TRY
+            || self.owed.contains(&self.plan, &path)
+            || (full && !self.retries.contains_key(&path))
+        {
             self.defer(path);
             return;
         }
-        *self.retries.entry(path).or_default() |= added;
+        self.retry_units += remember(&mut self.retries, path, added);
         self.retry_at
             .get_or_insert_with(|| Instant::now() + self.delay);
     }
@@ -324,9 +397,7 @@ impl Follower {
     fn watch_around(&mut self) {
         let mut around: Vec<Wide> = Vec::new();
         for root in &self.plan.roots {
-            let end = root.iter().rposition(|&unit| unit == 92).unwrap_or(0);
-            // C: alone is not the root of the drive.
-            let parent = &root[..if end == 2 { 3 } else { end }];
+            let parent = parent_of(root);
             if parent.len() > 2
                 && parent.len() < root.len()
                 && self.plan.root_of(parent).is_none()
@@ -371,6 +442,7 @@ impl Follower {
             // in place until shutdown so settle cannot advance the journal past it.
             Wake::Done if self.desk.closed() => {}
             Wake::Done => {
+                self.scanning_from.clear();
                 if let Some(scan) = self.scan.take() {
                     match scan.join() {
                         Ok(failures) => {
@@ -496,7 +568,11 @@ impl Follower {
         let mut below = Vec::new();
         let mut skipped = false;
         let read = disk::read_folder(&self.desk, &root, &mut Buffer::new(), |seen| {
-            if !seen.details.folder || seen.away {
+            if !seen.details.folder
+                || seen.away
+                || self.plan.profiles.is_some()
+                || below.len() >= WATCHES
+            {
                 return;
             }
             let path = join(&root, seen.name);
@@ -600,6 +676,10 @@ impl Follower {
         let changes = watch.take(bytes);
         let path = watch.path.clone();
         let around = watch.reach == Reach::Folders;
+        let apart = watch.reach == Reach::Here;
+        if !fine || changes.is_none() {
+            self.gathered.old_name = None;
+        }
         if !fine {
             self.failed(key, path);
             return;
@@ -611,8 +691,14 @@ impl Follower {
             } else if around {
                 // A replacement at the same path takes the old watch with it.
                 for root in &self.plan.roots {
-                    self.gathered.touched.insert(root.clone(), true);
+                    if same_path(parent_of(root), &path) {
+                        self.gathered.touch(root.clone(), true);
+                    }
                 }
+                self.gathered.wait(SOON);
+            } else if apart {
+                // New direct children may need their own watches.
+                self.gathered.touch(path, true);
                 self.gathered.wait(SOON);
             } else {
                 self.catch_up(path);
@@ -630,8 +716,8 @@ impl Follower {
                 continue;
             }
             if self.plan.is_root(&change.path) || !self.plan.leaves_out(&path, &change.path) {
-                self.gathered.add(change);
-            } else if change.action != FILE_ACTION_RENAMED_OLD_NAME {
+                self.gathered.add(key, change);
+            } else {
                 self.gathered.old_name = None;
             }
         }
@@ -639,19 +725,50 @@ impl Follower {
         if news {
             self.gathered.wait(if only_written { LATER } else { SOON });
         }
-        // Something that writes all the time should not wake this thread for every write. Windows
-        // keeps the changes until the gathered ones are passed on.
-        if !(news && only_written && few) && watch.listen().is_err() {
+        // Batch routine writes only while pass_on can rearm the watch soon.
+        // A long scan would otherwise fill the Windows buffer and force another scan.
+        let quiet = self.scan.is_none() && news && only_written && few;
+        if !quiet && watch.listen().is_err() {
             self.failed(key, path);
-            return;
         }
-        if self.gathered.touched.len() > MANY {
-            self.gathered = Gathered::default();
-            for root in self.plan.roots.clone() {
+        if self.gathered.full() {
+            self.recover_overflow();
+        }
+    }
+
+    fn recover_overflow(&mut self) {
+        // Both ends of every rename are in touched. A nested root is read
+        // separately from its parent, even when only one watch reported it.
+        let mut affected = vec![false; self.plan.roots.len()];
+        self.gathered.renamed = Vec::new();
+        self.gathered.old_name = None;
+        self.gathered.units = 0;
+        for (path, added) in std::mem::take(&mut self.gathered.touched) {
+            match self.plan.root_of(&path) {
+                Some(n) if same_path(&self.plan.roots[n], &path) => {
+                    // A root itself may have gone away or been replaced.
+                    self.gathered.touch(path, added);
+                }
+                Some(n) => affected[n] = true,
+                None => affected.fill(true),
+            }
+        }
+        for (n, changed) in affected.into_iter().enumerate() {
+            if !changed {
+                continue;
+            }
+            let root = self.plan.roots[n].clone();
+            if self
+                .watches
+                .values()
+                .any(|watch| watch.reach == Reach::Here && same_path(&watch.path, &root))
+            {
+                self.gathered.touch(root, true);
+            } else {
                 self.catch_up(root);
             }
-            self.gathered.wait(LONGEST);
         }
+        self.gathered.wait(LONGEST);
     }
 
     fn failed(&mut self, key: usize, path: Wide) {
@@ -682,20 +799,24 @@ impl Follower {
 
     /// Has the missed changes below a folder found, by the journal when it can tell.
     fn catch_up(&mut self, path: Wide) {
+        if self.wanted.whole.contains(&path) {
+            return;
+        }
         // The journal has the real paths, and a root may be reached by way of a link.
         let direct = self
             .plan
             .root_of(&path)
             .is_some_and(|root| journal::is_direct(&self.plan.roots[root]));
         let drive = journal::drive_of(&path).filter(|_| direct);
-        match drive.and_then(|drive| journal::mark_for(&self.safe, &drive)) {
+        match drive.and_then(|drive| {
+            journal::mark_for(&self.safe, &drive)
+                .or_else(|| journal::mark_for(&self.scanning_from, &drive))
+        }) {
             Some(mark) if !self.wanted.since.contains(mark) => self.wanted.since.push(mark.clone()),
             Some(_) => {}
             None if self.plan.is_root(&path) => {
                 // One root may lie in another, and each is read by itself.
-                if !self.wanted.whole.contains(&path) {
-                    self.wanted.whole.push(path);
-                }
+                self.wanted.whole.push(path);
             }
             None => want(&self.plan, &mut self.wanted.whole, path),
         }
@@ -846,6 +967,7 @@ impl Follower {
         }
         self.unfinished = true;
         let job = std::mem::take(&mut self.wanted);
+        self.scanning_from = job.first.clone();
         let (plan, desk, port) = (self.plan.clone(), self.desk.clone(), self.port.clone());
         let thread = std::thread::Builder::new()
             .name("index scan".to_owned())
@@ -857,6 +979,7 @@ impl Follower {
             })
             .ok();
         if self.scan.is_none() {
+            self.scanning_from.clear();
             // A failed spawn lost the job. Revisit all roots before claiming success.
             for root in self.plan.roots.clone() {
                 self.retry(root, true);
@@ -868,12 +991,15 @@ impl Follower {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Rules, source::Message};
+    use crate::{Rules, source::Message, testing::Folder};
+    use std::{fs, os::windows::ffi::OsStrExt, path::Path, sync::mpsc};
 
-    #[test]
-    fn a_panicked_scanner_wakes_the_follower_and_cancels_the_sweep() {
-        let port = Port::new().unwrap();
-        let (keeper, events) = std::sync::mpsc::sync_channel(4);
+    fn wide(path: &Path) -> Wide {
+        path.as_os_str().encode_wide().collect()
+    }
+
+    fn setup(roots: Vec<Wide>) -> (Follower, mpsc::Receiver<Message>) {
+        let (keeper, events) = mpsc::sync_channel(16);
         let desk = Desk {
             source: 0,
             signals: Arc::default(),
@@ -882,11 +1008,340 @@ mod tests {
             bookmark: None,
         };
         let plan = Plan {
-            profiles: None,
-            roots: vec!["C:\\field".encode_utf16().collect()],
+            roots,
             rules: Rules::default(),
+            profiles: None,
         };
-        let mut follower = Follower::new(plan, desk, port.clone());
+        let mut follower = Follower::new(plan, desk, Port::new().unwrap());
+        follower.drives.clear();
+        (follower, events)
+    }
+
+    #[test]
+    fn a_quiet_write_keeps_the_watch_armed_during_a_scan() {
+        let folder = Folder::new("writing-during-scan");
+        let log = folder.path().join("routine.log");
+        fs::write(&log, b"initial").unwrap();
+        let root = wide(folder.path());
+        let (mut follower, events) = setup(vec![root.clone()]);
+        follower.watch(&root, Reach::Drive).unwrap();
+        // Keep the scan pending until both notifications have been gathered.
+        follower.scan = Some(std::thread::spawn(Vec::new));
+        for (path, data) in [
+            (log, "replacement"),
+            (folder.path().join("later.txt"), "later"),
+        ] {
+            fs::write(&path, data).unwrap();
+            let key = wide(&path);
+            let until = Instant::now() + Duration::from_secs(5);
+            while !follower.gathered.touched.contains_key(&key) {
+                let wake = follower
+                    .port
+                    .wait(Some(until.saturating_duration_since(Instant::now())));
+                assert!(matches!(wake, Wake::Folder(_, _, true)), "{wake:?}");
+                follower.handle(wake);
+                assert!(Instant::now() < until);
+            }
+        }
+        assert!(follower.wanted.is_empty());
+        assert!(events.try_recv().is_err());
+        follower.handle(Wake::Done);
+        assert!(matches!(
+            events.try_recv(),
+            Ok(Message::From(0, Delivery::Scanned))
+        ));
+        follower.pass_on();
+        for _ in 0..2 {
+            assert!(matches!(
+                events.try_recv(),
+                Ok(Message::From(0, Delivery::Tracked(..)))
+            ));
+        }
+    }
+
+    fn rename(changes: &mut Gathered, old: &[u16], new: &[u16]) {
+        changes.add(
+            FIRST_KEY,
+            Change {
+                action: FILE_ACTION_RENAMED_OLD_NAME,
+                path: old.to_vec(),
+            },
+        );
+        changes.add(
+            FIRST_KEY,
+            Change {
+                action: FILE_ACTION_RENAMED_NEW_NAME,
+                path: new.to_vec(),
+            },
+        );
+    }
+
+    #[test]
+    fn repeated_rename_cycles_keep_the_first_exchange_and_the_final_name() {
+        let folder = Folder::new("rename-cycles");
+        let (mut follower, events) = setup(vec![wide(folder.path())]);
+        let old = wide(&folder.path().join("a"));
+        let new = wide(&folder.path().join("final"));
+        fs::write(path_buf(&new), b"final contents").unwrap();
+        let changes = &mut follower.gathered;
+        for _ in 0..MANY {
+            rename(changes, &old, &new);
+            rename(changes, &new, &old);
+        }
+        assert_eq!(changes.touched.len(), 2);
+        assert_eq!(changes.renamed.len(), 2);
+        assert_eq!(changes.units, 3 * (old.len() + new.len()));
+        changes.add(
+            FIRST_KEY,
+            Change {
+                action: FILE_ACTION_MODIFIED,
+                path: old.clone(),
+            },
+        );
+        assert_eq!(changes.units, 3 * (old.len() + new.len()));
+        rename(changes, &old, &new);
+        assert!(changes.touched[&old] && changes.touched[&new]);
+        assert!(!changes.full());
+        follower.pass_on();
+        for (a, b) in [(&old, &new), (&new, &old), (&old, &new)] {
+            assert!(
+                matches!(events.try_recv(), Ok(Message::From(0, Delivery::Renamed(from, to)))
+                if from == path_buf(a) && to == path_buf(b))
+            );
+        }
+        assert!(
+            matches!(events.try_recv(), Ok(Message::From(0, Delivery::Gone(path))) if path == path_buf(&old))
+        );
+        assert!(
+            matches!(events.try_recv(), Ok(Message::From(0, Delivery::Tracked(path, ..))) if path == path_buf(&new))
+        );
+        assert!(follower.is_level());
+        assert_eq!(follower.gathered.units, 0);
+    }
+
+    #[test]
+    fn interleaved_parent_and_child_moves_match_the_full_keeper_history() {
+        use crate::{
+            index::Index,
+            keeper::{Keeper, Shelf},
+        };
+        let folder = Folder::new("nested-renames");
+        let root = wide(folder.path());
+        let [a, b, ax, ay, bx, by] =
+            ["a", "b", r"a\x", r"a\y", r"b\x", r"b\y"].map(|path| wide(&folder.path().join(path)));
+        let mut full = Vec::new();
+        let mut gathered = Gathered::default();
+        for (old, new) in [
+            (&a, &b),
+            (&b, &a),
+            (&a, &b),
+            (&b, &a),
+            (&a, &b),
+            (&bx, &by),
+            (&b, &a),
+            (&ay, &ax),
+            (&a, &b),
+            (&b, &a),
+            (&a, &b),
+            (&b, &a),
+        ] {
+            full.push((old.clone(), new.clone()));
+            rename(&mut gathered, old, new);
+        }
+        let apply = |moves: &[(Wide, Wide)]| {
+            let mut index = Index::new();
+            let home = index.put_root(&["home"], &root, 0);
+            let mut put =
+                |parent, name: &str| index.put(parent, &wide(Path::new(name)), true, 0, 0).0;
+            let source = put(home, "a");
+            let child = put(source, "x");
+            put(child, "kept");
+            let target = put(home, "b");
+            put(target, "displaced");
+            let shelf = Shelf::new(index);
+            let mut keeper = Keeper::new(&shelf, Default::default(), 1, Default::default());
+            for path in [&a, &b, &bx, &ay] {
+                keeper.recent.add(path, 123);
+            }
+            for (old, new) in moves {
+                keeper.take(0, Delivery::Renamed(path_buf(old), path_buf(new)));
+            }
+            let paths = shelf.read(|index| {
+                assert!(
+                    index
+                        .find_path(&wide(&folder.path().join(r"a\x\kept")))
+                        .is_some()
+                );
+                assert!(index.find_path(&b).is_none());
+                (0..index.len() as u32)
+                    .filter(|&id| index.exists(id))
+                    .map(|id| index.path(id))
+                    .collect::<Vec<_>>()
+            });
+            (paths, keeper.recent.uses)
+        };
+        assert_eq!(gathered.renamed.len(), 8);
+        assert_eq!(apply(&full), apply(&gathered.renamed));
+    }
+
+    #[test]
+    fn an_overflow_cannot_commit_a_bookmark_before_the_follow_up_sweep() {
+        let folder = Folder::new("busy-sweep");
+        let changed = folder.path().join("later.txt");
+        fs::write(&changed, b"later").unwrap();
+        let (mut follower, events) = setup(vec![wide(folder.path())]);
+        follower.changed = true;
+        follower.unfinished = false;
+        follower.scan = Some(std::thread::spawn(Vec::new));
+        follower.gathered.touch(wide(&changed), true);
+        follower.recover_overflow();
+        assert!(events.try_recv().is_err());
+        follower.handle(Wake::Done);
+        assert!(matches!(
+            events.try_recv(),
+            Ok(Message::From(0, Delivery::Scanned))
+        ));
+        follower.pass_on();
+        follower.leave_bookmark(Vec::new());
+        assert!(events.try_recv().is_err());
+        assert!(!follower.is_level());
+        follower.start_scan();
+        let wake = follower.port.wait(Some(Duration::from_secs(10)));
+        assert_eq!(wake, Wake::Done);
+        follower.handle(wake);
+        assert!(
+            matches!(events.try_recv(), Ok(Message::From(0, Delivery::Begin(paths))) if paths == [folder.path()])
+        );
+        assert!(
+            matches!(events.try_recv(), Ok(Message::From(0, Delivery::Folder(path, files)))
+            if path == folder.path() && files.entries().any(|(name, ..)| name == wide(Path::new("later.txt"))))
+        );
+        assert!(matches!(
+            events.try_recv(),
+            Ok(Message::From(0, Delivery::Scanned))
+        ));
+        assert!(events.try_recv().is_err());
+        assert!(follower.is_level());
+    }
+
+    #[test]
+    fn a_name_from_one_watch_is_not_paired_with_a_different_watch() {
+        let mut changes = Gathered::default();
+        changes.add(
+            FIRST_KEY,
+            Change {
+                action: FILE_ACTION_RENAMED_OLD_NAME,
+                path: vec![1],
+            },
+        );
+        changes.add(
+            FIRST_KEY + 1,
+            Change {
+                action: FILE_ACTION_RENAMED_NEW_NAME,
+                path: vec![2],
+            },
+        );
+        assert!(changes.renamed.is_empty());
+        assert_eq!(changes.touched.len(), 2);
+    }
+
+    #[test]
+    fn a_rename_storm_revisits_only_the_affected_nested_root() {
+        let folder = Folder::new("overflow");
+        let inner = folder.path().join("nested");
+        fs::create_dir(&inner).unwrap();
+        let outer = wide(folder.path());
+        let nested = wide(&inner);
+        let (mut follower, events) = setup(vec![outer.clone(), nested.clone()]);
+        let names = ["a", "b", "c"].map(|name| wide(&inner.join(name)));
+        for n in 0..MANY {
+            rename(&mut follower.gathered, &names[n % 3], &names[(n + 1) % 3]);
+            if follower.gathered.full() {
+                break;
+            }
+        }
+        assert!(follower.gathered.full());
+        assert_eq!(follower.gathered.touched.len(), 3);
+        follower.gathered.touch(outer.clone(), true);
+        follower.recover_overflow();
+        assert_eq!(follower.wanted.whole, std::slice::from_ref(&nested));
+        assert!(follower.gathered.touched[&outer]);
+        assert!(follower.gathered.renamed.is_empty());
+        assert_eq!(follower.gathered.units, outer.len());
+        assert!(!follower.is_level());
+        assert!(events.try_recv().is_err());
+
+        // An unknown owner cannot safely be assigned to just the last watch.
+        follower.gathered.touch(vec![0xFFFF], false);
+        follower.recover_overflow();
+        assert_eq!(follower.wanted.whole, [nested, outer]);
+    }
+
+    #[test]
+    fn a_first_scan_replays_only_direct_paths_and_does_not_commit_its_mark() {
+        use std::{os::windows::process::CommandExt, process::Command};
+        let folder = Folder::new("replay");
+        let link = folder.path().join("alias");
+        let direct = folder.path().join("target");
+        fs::create_dir(&direct).unwrap();
+        let created = Command::new("powershell.exe")
+            .creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0)
+            .args(["-NoProfile", "-NonInteractive", "-Command",
+                "$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path $env:LINK_PATH -Target $env:LINK_TARGET | Out-Null"])
+            .env("LINK_PATH", &link)
+            .env("LINK_TARGET", &direct)
+            .output().unwrap();
+        assert!(created.status.success());
+        let (mut follower, events) = setup(vec![wide(folder.path()), wide(&direct), wide(&link)]);
+        let mark = Mark {
+            drive: journal::drive_of(&wide(&direct)).unwrap(),
+            journal: 17,
+            next: 101,
+        };
+        follower.scanning_from.push(mark.clone());
+        follower.unfinished = false;
+        for _ in 0..2 {
+            follower.gathered.touch(wide(&direct.join("new")), true);
+            follower.gathered.touch(wide(&link.join("new")), true);
+            follower.recover_overflow();
+        }
+        assert_eq!(follower.wanted.since, std::slice::from_ref(&mark));
+        assert_eq!(follower.wanted.whole, [wide(&link)]);
+        follower.leave_bookmark(vec![mark]);
+        assert!(follower.safe.is_empty());
+        assert!(events.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_long_path_budget_preserves_retry_debt_and_new_entry_status() {
+        let folder = Folder::new("retry-budget");
+        let root = wide(folder.path());
+        let (mut follower, _events) = setup(vec![root]);
+        let one = wide(&folder.path().join("first"));
+        let two = wide(&folder.path().join("second"));
+        let mut full = Vec::with_capacity(UNITS);
+        full.extend_from_slice(&one);
+        follower.retry(full, false);
+        follower.retry(one.clone(), true);
+        follower.retry(two.clone(), false);
+        assert_eq!(follower.retry_units, UNITS);
+        assert!(follower.retries[&one]);
+        assert!(!follower.retries.contains_key(&two));
+        let bytes = follower.owed.write(&follower.plan, 0, &[]);
+        let (_, _, restored) = Owed::read(&follower.plan, &bytes).unwrap();
+        assert!(restored.contains(&follower.plan, &two));
+        for (path, added) in std::mem::take(&mut follower.retries) {
+            follower.revisit(path, added);
+        }
+        follower.gathered.touch(two, true);
+        assert!(follower.gathered.full());
+    }
+
+    #[test]
+    fn a_panicked_scanner_wakes_the_follower_and_cancels_the_sweep() {
+        let folder = Folder::new("panicked-scan");
+        let (mut follower, events) = setup(vec![wide(folder.path())]);
+        let port = follower.port.clone();
         follower.scan = Some(std::thread::spawn(move || {
             let _done = Done(port);
             panic!("injected reader failure")

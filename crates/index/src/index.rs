@@ -48,6 +48,8 @@ pub(crate) struct Index {
     /// Entries by folder and name, open addressing with a power of two.
     pub(crate) table: Column<u32>,
     table_used: usize,
+    /// A table rebuild clears stale slots but does not reclaim old spellings.
+    stale_names: usize,
     gone: usize,
     /// Counts every change, so that a file knows whether it is still right.
     pub(crate) altered: u64,
@@ -304,7 +306,7 @@ impl Index {
     ) -> u32 {
         let mut coded = std::mem::take(&mut self.coded);
         coded.set_label(names, opens);
-        let id = self.push(parent, &coded, kind, size, 0);
+        let id = self.push(parent, &coded, kind, size, 0, hash(parent, &coded.keys));
         self.coded = coded;
         id
     }
@@ -321,7 +323,7 @@ impl Index {
         let mut coded = std::mem::take(&mut self.coded);
         coded.set(name);
         let time = time.clamp(0, i64::from(u32::MAX)) as u32;
-        let mut known = self.find_coded(parent, &coded);
+        let (mut known, slot) = self.find_coded(parent, &coded);
         if let Some(id) = known
             && self.is_folder(id) != folder
         {
@@ -355,7 +357,7 @@ impl Index {
                 } else {
                     (Kind::of(&coded.keys), pack_size(size))
                 };
-                (self.push(parent, &coded, kind, size, time), true)
+                (self.push(parent, &coded, kind, size, time, slot), true)
             }
         };
         self.coded = coded;
@@ -365,7 +367,7 @@ impl Index {
     pub fn find(&self, parent: u32, name: &[u16]) -> Option<u32> {
         let mut coded = Coded::default();
         coded.set(name);
-        self.find_coded(parent, &coded)
+        self.find_coded(parent, &coded).0
     }
 
     /// The entry at a path, as far as it lies below a root.
@@ -395,14 +397,25 @@ impl Index {
     }
 
     fn rename_coded(&mut self, id: u32, coded: &Coded) {
-        self.altered += 1;
         let at = id as usize;
+        if self.name(at).keys() == coded.keys && !self.capitals_differ(at, coded) {
+            return;
+        }
+        self.altered += 1;
         let folder = self.is_folder(id);
         let kind = if folder {
             Kind::Folder
         } else {
             Kind::of(&coded.keys)
         };
+        let old = self.extent(at);
+        // A hot log or export file may alternate between two names indefinitely.
+        // Reuse the tail instead of appending the same names again and again.
+        if old.end == self.names.len() - PAD {
+            self.names.truncate(old.start + PAD);
+        } else {
+            self.stale_names += old.len();
+        }
         let (begin, length) = self.push_name(coded);
         self.begin.set(at, begin);
         self.length.set(at, length);
@@ -442,45 +455,158 @@ impl Index {
 
     /// Whether every byte and slot belongs to an entry, so that the columns can be written as they are.
     pub fn is_tight(&self) -> bool {
-        self.gone == 0 && self.table_used == self.len()
+        self.gone == 0 && self.stale_names == 0 && self.table_used == self.len()
     }
 
     /// Whether so much was removed that a fresh copy is worth its while.
     pub fn is_wasteful(&self) -> bool {
-        self.gone > 4096 && self.gone > self.len() / 6
+        (self.gone > 4096 && self.gone > self.len() / 6)
+            || (self.stale_names >= 1 << 20 && self.stale_names > self.names.len() / 6)
+    }
+
+    /// A reversible change of backing storage, not a compacted or published index.
+    /// Entry numbers, holes, usage weights and the active pass all stay as they were.
+    pub(crate) fn exchange_storage(&mut self, other: &mut Index) {
+        use std::mem::swap;
+        swap(&mut self.names, &mut other.names);
+        swap(&mut self.begin, &mut other.begin);
+        swap(&mut self.length, &mut other.length);
+        swap(&mut self.about, &mut other.about);
+        swap(&mut self.parent, &mut other.parent);
+        swap(&mut self.size, &mut other.size);
+        swap(&mut self.time, &mut other.time);
+        swap(&mut self.bits, &mut other.bits);
+        swap(&mut self.rows, &mut other.rows);
+        // The reverse lookup changes on every insertion. Staging it only
+        // to make the same pages private again would waste disk traffic.
+    }
+
+    fn append_to(&self, id: usize, fresh: &mut Index, parent: u32, offset: u32) {
+        fresh.begin.push(offset + fresh.names.len() as u32);
+        fresh.names.extend(&self.names[self.extent(id)]);
+        fresh.length.push(self.length[id]);
+        fresh.about.push(self.about[id]);
+        fresh.parent.push(parent);
+        fresh.size.push(self.size[id]);
+        fresh.time.push(self.time[id]);
+        fresh.bits.push(self.bits[id]);
+    }
+
+    fn append_features(&self, id: usize, fresh: &mut Index, at: usize) {
+        crate::sieve::enter(
+            &mut fresh.rows,
+            at,
+            self.name(id).keys(),
+            self.kind(id as u32),
+            true,
+        );
+        fresh.visibility(at, self.hidden(id), self.away(id));
+    }
+
+    /// Columns in a packed file have known offsets. Only the translation of old
+    /// numbers and the reverse lookup table must survive across output blocks.
+    pub(crate) fn packed_shape(&self) -> (usize, usize, usize) {
+        let names = (0..self.len())
+            .filter(|&id| self.exists(id as u32))
+            .map(|id| self.extent(id).len())
+            .sum::<usize>()
+            + PAD;
+        (self.count(), names, self.table_size())
+    }
+
+    /// Give the surviving entries the same numbers as compact() would.
+    fn packed_numbers(&self) -> Vec<u32> {
+        let mut next = 0;
+        (0..self.len() as u32)
+            .map(|id| {
+                if self.exists(id) {
+                    next += 1;
+                    next - 1
+                } else {
+                    NONE
+                }
+            })
+            .collect()
+    }
+
+    fn packed_parent(&self, id: usize, numbers: &[u32]) -> u32 {
+        match self.parent[id] {
+            NONE => NONE,
+            old => numbers[old as usize],
+        }
+    }
+
+    pub(crate) fn packed_blocks(
+        &self,
+        mut write: impl FnMut(&Index) -> std::io::Result<()>,
+    ) -> std::io::Result<Column<u32>> {
+        let numbers = self.packed_numbers();
+        let lookup = || {
+            let mut table = Column::filled(self.table_size(), NONE);
+            for (id, &new) in numbers.iter().enumerate() {
+                if new != NONE {
+                    let parent = self.packed_parent(id, &numbers);
+                    Self::insert_slot(&mut table, new, hash(parent, self.name(id).keys()));
+                }
+            }
+            table
+        };
+        // One background helper builds the reverse lookup while the writer
+        // packs the data. On constrained hosts the same work runs inline.
+        std::thread::scope(|scope| {
+            let helper = std::thread::Builder::new()
+                .name("index lookup".into())
+                .spawn_scoped(scope, || {
+                    crate::scan::below_normal();
+                    lookup()
+                });
+            let mut batch = Index::default();
+            let mut offset = 0;
+            for (id, &new) in numbers.iter().enumerate() {
+                if new == NONE {
+                    continue;
+                }
+                let at = batch.len();
+                self.append_to(id, &mut batch, self.packed_parent(id, &numbers), offset);
+                self.append_features(id, &mut batch, at);
+                // Only a full sieve block can be flushed before the final block.
+                if batch.len().is_multiple_of(crate::sieve::BLOCK)
+                    && (batch.len() >= 32_768 || batch.names.len() >= 4 << 20)
+                {
+                    write(&batch)?;
+                    offset += batch.names.len() as u32;
+                    batch.names.truncate(0);
+                    batch.begin.truncate(0);
+                    batch.length.truncate(0);
+                    batch.about.truncate(0);
+                    batch.parent.truncate(0);
+                    batch.size.truncate(0);
+                    batch.time.truncate(0);
+                    batch.bits.truncate(0);
+                    batch.rows.truncate(0);
+                }
+            }
+            batch.names.extend(&[0; PAD]);
+            write(&batch)?;
+            match helper {
+                Ok(worker) => worker
+                    .join()
+                    .map_err(|_| std::io::Error::other("index lookup failed")),
+                Err(_) => Ok(lookup()),
+            }
+        })
     }
 
     /// A copy without gaps in the smallest memory.
     pub fn compact(&self) -> Index {
         let mut fresh = Index::new();
         fresh.names.truncate(0);
-        let all = (0..self.len()).filter(|&id| self.exists(id as u32));
-        let mut numbers = vec![NONE; self.len()];
-        for id in all {
-            let parent = self.parent[id];
-            let parent = if parent == NONE {
-                NONE
-            } else {
-                numbers[parent as usize]
-            };
-            numbers[id] = fresh.begin.len() as u32;
-            fresh.begin.push(fresh.names.len() as u32);
-            fresh.names.extend(&self.names[self.extent(id)]);
-            fresh.length.push(self.length[id]);
-            fresh.about.push(self.about[id]);
-            fresh.parent.push(parent);
-            fresh.size.push(self.size[id]);
-            fresh.time.push(self.time[id]);
-            fresh.bits.push(self.bits[id]);
-            let at = numbers[id] as usize;
-            crate::sieve::enter(
-                &mut fresh.rows,
-                at,
-                self.name(id).keys(),
-                self.kind(id as u32),
-                true,
-            );
-            fresh.visibility(at, self.hidden(id), self.away(id));
+        let numbers = self.packed_numbers();
+        for (id, &new) in numbers.iter().enumerate() {
+            if new != NONE {
+                self.append_to(id, &mut fresh, self.packed_parent(id, &numbers), 0);
+                self.append_features(id, &mut fresh, new as usize);
+            }
         }
         fresh.names.extend(&[0; PAD]);
         fresh.used = self
@@ -528,7 +654,15 @@ impl Index {
         Some(self.how(at)) != coded.how || self.rest(at) != coded.rest
     }
 
-    fn push(&mut self, parent: u32, coded: &Coded, kind: Kind, size: u32, time: u32) -> u32 {
+    fn push(
+        &mut self,
+        parent: u32,
+        coded: &Coded,
+        kind: Kind,
+        size: u32,
+        time: u32,
+        slot: usize,
+    ) -> u32 {
         self.altered += 1;
         let id = self.len() as u32;
         let (begin, length) = self.push_name(coded);
@@ -540,7 +674,7 @@ impl Index {
         self.time.push(time);
         self.bits.push(matching::signature(&coded.keys));
         crate::sieve::enter(&mut self.rows, id as usize, &coded.keys, kind, true);
-        self.enter(id, hash(parent, &coded.keys));
+        self.enter(id, slot);
         id
     }
 
@@ -566,13 +700,17 @@ impl Index {
         (begin, short)
     }
 
-    fn find_coded(&self, parent: u32, coded: &Coded) -> Option<u32> {
-        let mask = self.table.len().checked_sub(1)?;
+    /// The matching entry and the point in its probe sequence where an
+    /// insertion can resume. A resize rebuilds all slots instead.
+    fn find_coded(&self, parent: u32, coded: &Coded) -> (Option<u32>, usize) {
+        let Some(mask) = self.table.len().checked_sub(1) else {
+            return (None, 0);
+        };
         let mut slot = hash(parent, &coded.keys) & mask;
         loop {
             let id = self.table[slot];
             if id == NONE {
-                return None;
+                return (None, slot);
             }
             let at = id as usize;
             if self.parent[at] == parent
@@ -580,7 +718,7 @@ impl Index {
                 && self.name(at).keys() == coded.keys
                 && self.same_name(at, coded)
             {
-                return Some(id);
+                return (Some(id), slot);
             }
             slot = (slot + 1) & mask;
         }
@@ -605,28 +743,32 @@ impl Index {
             // The new table already holds every entry that has a name.
             return;
         }
-        let mask = self.table.len() - 1;
-        let mut slot = hash & mask;
-        while self.table[slot] != NONE {
-            slot = (slot + 1) & mask;
-        }
-        self.table.set(slot, id);
+        Self::insert_slot(&mut self.table, id, hash);
         self.table_used += 1;
     }
 
+    fn insert_slot(table: &mut Column<u32>, id: u32, hash: usize) {
+        let mask = table.len() - 1;
+        let mut slot = hash & mask;
+        while table[slot] != NONE {
+            slot = (slot + 1) & mask;
+        }
+        table.set(slot, id);
+    }
+
+    fn table_size(&self) -> usize {
+        ((self.count() + 1) * 5 / 4).next_power_of_two().max(64)
+    }
+
     pub(crate) fn rebuild_table(&mut self) {
-        let size = ((self.count() + 1) * 5 / 4).next_power_of_two().max(64);
+        let size = self.table_size();
         self.table = Column::default();
         self.table = Column::filled(size, NONE);
         self.table_used = 0;
         for id in 0..self.len() {
             if self.exists(id as u32) {
                 let slot = hash(self.parent[id], self.name(id).keys());
-                let mut slot = slot & (size - 1);
-                while self.table[slot] != NONE {
-                    slot = (slot + 1) & (size - 1);
-                }
-                self.table.set(slot, id as u32);
+                Self::insert_slot(&mut self.table, id as u32, slot);
                 self.table_used += 1;
             }
         }
@@ -755,6 +897,33 @@ mod tests {
             assert!(size - packed <= size >> 26, "{size} {packed}");
         }
         assert_eq!(unpack_size(pack_size(123_456_789)), 123_456_789);
+    }
+
+    #[test]
+    fn renames_reuse_the_last_spelling_and_reclaim_earlier_ones() {
+        let mut index = Index::new();
+        let home = root(&mut index);
+        let short = units("leaf.csv");
+        let long = units(&"엽록소-측정-".repeat(4));
+        let (first, _) = index.put(home, &short, false, 1, 1);
+        let (second, _) = index.put(home, &units("other.csv"), false, 1, 1);
+        index.visibility(first as usize, true, true);
+        index.rename(first, &long);
+        let largest = index.names.len();
+        for _ in 0..4096 {
+            index.rename(first, &short);
+            index.rename(first, &long);
+        }
+        assert_eq!(largest, index.names.len());
+        assert_eq!(index.find(home, &long), Some(first));
+        assert_eq!(index.find(home, &short), None);
+        assert!(index.hidden(first as usize) && index.away(first as usize));
+        assert_eq!(index.find(home, &units("other.csv")), Some(second));
+        index.rebuild_table();
+        assert!(!index.is_tight());
+        let compact = index.compact();
+        assert!(compact.is_tight() && compact.is_sound());
+        assert_eq!(compact.names.len() + index.stale_names, largest);
     }
 
     #[test]

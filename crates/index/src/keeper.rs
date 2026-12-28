@@ -105,6 +105,9 @@ pub(crate) struct Keeper<'a> {
     pub building: Option<&'a Signals>,
     /// A failed checkpoint should not turn every directory into a disk write.
     next_checkpoint: u64,
+    next_stage: u64,
+    next_pack: u64,
+    staged: bool,
     pub file: PathBuf,
     pub recent: Recent,
     passes: HashMap<usize, Pass>,
@@ -145,6 +148,9 @@ impl<'a> Keeper<'a> {
             shelf,
             building: None,
             next_checkpoint: 0,
+            next_stage: altered,
+            next_pack: altered,
+            staged: false,
             file,
             recent: loaded.recent,
             passes: HashMap::new(),
@@ -221,9 +227,6 @@ impl<'a> Keeper<'a> {
             }
             Delivery::Folder(path, listing) => {
                 self.folder(source, &wide(&path), &listing, false);
-                if self.building.is_some() && !self.complete.contains(&source) {
-                    self.checkpoint(source);
-                }
                 false
             }
             Delivery::Look(path, listing) => {
@@ -273,9 +276,9 @@ impl<'a> Keeper<'a> {
                     self.save_if_changed();
                 }
                 self.lean_on_file();
-                if self.building.is_some()
+                if (self.building.is_some() || self.staged)
                     && !self.is_reading()
-                    && self.shelf.read(|index| index.memory().names > 0)
+                    && (self.staged || self.shelf.read(|index| index.memory().names > 0))
                 {
                     self.reopen();
                 }
@@ -346,12 +349,13 @@ impl<'a> Keeper<'a> {
     }
 
     fn folder(&mut self, source: usize, path: &[u16], listing: &Listing, alone: bool) {
-        let mut pass = self.passes.get_mut(&source);
         // Only the keeper writes. The folder number survives a reader's turn, even
         // in a directory large enough to take many milliseconds in one go.
         let mut items = listing.entries();
         let mut folder = None;
+        let mut batch = 0usize;
         loop {
+            let mut pass = self.passes.get_mut(&source);
             let more = self.shelf.write(|index| {
                 if folder.is_none() {
                     let Some(id) = find_folder(index, path) else {
@@ -377,6 +381,12 @@ impl<'a> Keeper<'a> {
                 }
                 true
             });
+            // Also check inside an unusually large directory. No disk work
+            // occurs under the shelf's write lock.
+            batch += 1;
+            if !more || batch.is_multiple_of(64) {
+                self.checkpoint(source);
+            }
             if !more {
                 break;
             }
@@ -446,13 +456,23 @@ impl<'a> Keeper<'a> {
     /// The live pass refers to entries by number. A tight index maps back to
     /// exactly the same numbers. Never remap a compacted copy in this pass.
     fn checkpoint(&mut self, source: usize) {
+        if !self.passes.contains_key(&source) {
+            return;
+        }
+        if self.building.is_none()
+            || self.complete.contains(&source)
+            || !self.shelf.read(Index::is_tight)
+        {
+            self.stage_if_large();
+            return;
+        }
         let ready = self.shelf.read(|index| {
-            index.altered >= self.next_checkpoint && index.is_tight() && {
+            index.altered >= self.next_checkpoint && {
                 let memory = index.memory();
                 memory.names + memory.rest >= 8 << 20
             }
         });
-        if !ready || !self.passes.contains_key(&source) {
+        if !ready {
             return;
         }
         // Until the scanner vouches for a completed root, a crash must lead
@@ -470,6 +490,37 @@ impl<'a> Keeper<'a> {
         self.next_checkpoint = count.saturating_add(131_072 + count / 12);
         self.save_if_changed();
         self.reopen();
+    }
+
+    /// A refresh can follow a small, valid saved index for millions of
+    /// entries before End. Its unverified work cannot be saved as current.
+    fn stage_if_large(&mut self) {
+        let altered = self.altered();
+        if altered < self.next_stage {
+            return;
+        }
+        self.next_stage = altered.saturating_add(16_384);
+        let ready = self.shelf.read(|index| {
+            let memory = index.memory();
+            let bytes = saved::footprint(index);
+            // Geometric growth bounds the cumulative copying in a long pass.
+            let private = memory.names + memory.rest;
+            private >= (48 << 20).max(bytes / 3) && private - index.table.private() >= bytes / 5
+        });
+        if !ready {
+            return;
+        }
+        let Some(mut mapped) = self
+            .shelf
+            .read(|index| saved::stage(&self.file, index, self.building))
+        else {
+            // A locked, full or unavailable drive must not stall each listing.
+            self.next_stage = altered.saturating_add(524_288);
+            return;
+        };
+        self.shelf
+            .write(|index| index.exchange_storage(&mut mapped));
+        self.staged = true;
     }
 
     /// Has the file take the place of the index in memory when much of it has changed.
@@ -498,6 +549,7 @@ impl<'a> Keeper<'a> {
         {
             index.altered = *altered;
             self.shelf.replace(index);
+            self.staged = false;
             drop(renumber);
             self.mark_used();
         }
@@ -564,6 +616,7 @@ impl<'a> Keeper<'a> {
                     used.path = join(new_folder, name);
                 }
             }
+            self.compact_if_wasteful();
         }
     }
 
@@ -637,7 +690,21 @@ impl<'a> Keeper<'a> {
     fn compact_if_wasteful(&mut self) {
         // The numbers of a pass would lead elsewhere afterwards.
         if self.passes.is_empty() && self.shelf.read(Index::is_wasteful) {
-            self.compact();
+            if self.shelf.read(Index::len) >= 65_536 {
+                let altered = self.altered();
+                if !self.is_reading()
+                    && altered >= self.next_pack
+                    && self.shelf.numbers.try_write().is_ok()
+                {
+                    // A missing drive, a full disk or a reader arriving during
+                    // the save must not turn every change into a full rewrite.
+                    self.next_pack = altered.saturating_add(4096);
+                    self.save_if_changed();
+                    self.reopen();
+                }
+            } else {
+                self.compact();
+            }
         }
     }
 
@@ -672,15 +739,7 @@ impl<'a> Keeper<'a> {
             return;
         }
         let result = self.shelf.read(|index| {
-            // The file never has gaps, and a copy for it is short-lived.
-            let copy = (!index.is_tight()).then(|| index.compact());
-            saved::save(
-                &self.file,
-                copy.as_ref().unwrap_or(index),
-                &tail,
-                self.building,
-            )
-            .map(|place| (place, index.altered))
+            saved::save(&self.file, index, &tail, self.building).map(|place| (place, index.altered))
         });
         // A full or missing disk costs a slower start next time, nothing else.
         if let Ok(saved) = result {

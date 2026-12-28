@@ -194,6 +194,22 @@
       }
     ]
   },
+  "memory": {
+    "title": "Memory use with millions of files",
+    "lead": "Version {candidate} used {reduction} less peak private memory than {version} when indexing and saving {files} file records.",
+    "status": "The {version} download below does not yet include these changes.",
+    "tasks": {
+      "index": "Index and save file records",
+      "wide": "Read 500,000 folders under one parent",
+      "cycles": "Collect notifications for 250,000 renames of one file"
+    },
+    "time": "Indexing and saving took {before} s in {version} and {after} s in {candidate}.",
+    "method": "We measured peak private memory for each task on one PC with synthetic data. Each chart uses {version} as its baseline.",
+    "index": "Index results are medians of {trials} runs per version. We alternated versions in fresh processes while another build ran in the background. We reopened the saved index and checked the match count and a file path in every folder.",
+    "isolated": "The other charts show the peak over {rounds} rounds in one process per build and task. They isolate NTFS folder record processing and notification collection for a file alternating between two names.",
+    "source": "View measurements"
+  },
+
   "speed": {
     "title": "Working with files",
     "lead": "We timed Win+E, opening the same folder and working on the same files. Shorter bars mean less time.",

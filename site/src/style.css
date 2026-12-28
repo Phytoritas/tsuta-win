@@ -539,14 +539,20 @@ kbd {
 .track { display: flex; align-items: center; gap: 12px; padding-right: 6.4em; }
 .line { flex: none; width: var(--share); min-width: 3px; height: 15px; border-radius: 0 8px 8px 0; background: var(--quiet); transform-origin: left; forced-color-adjust: none; }
 .trellis .line { background: var(--ripe); }
+.memory { margin-top: clamp(52px, 6vw, 90px); padding-top: clamp(52px, 6vw, 90px); border-top: 1px solid var(--line); scroll-margin-top: var(--bar); }
+.memory .availability { color: var(--leaf); font-weight: 700; margin-top: .6em; }
+.memory .track { padding-right: 7.5em; }
+.meter { flex: none; width: var(--share); height: 15px; border-radius: 0 8px 8px 0; background: var(--quiet); }
+.memory .run + .run .meter { background: var(--leaf); }
+.memory .elapsed { color: var(--soft); font-size: .9em; margin-top: .5em; }
 .run b { white-space: nowrap; font-weight: 700; font-feature-settings: "lnum", "tnum"; }
 .method { align-self: end; padding-top: 18px; border-top: 1px solid var(--rule); font-size: .88em; line-height: 1.5; color: var(--soft); }
 :lang(ko) .method { line-height: 1.7; }
 .method p + p { margin-top: .8em; }
 .js .speed .line { transform: scaleX(0); }
 .js .speed.seen .line { transform: none; transition: transform var(--seconds) linear .25s; }
-.js .speed .run b { opacity: 0; }
-.js .speed.seen .run b { opacity: 1; transition: opacity .3s calc(var(--seconds) + .25s); }
+.js .speed .comparison .run b { opacity: 0; }
+.js .speed.seen .comparison .run b { opacity: 1; transition: opacity .3s calc(var(--seconds) + .25s); }
 
 @media (max-width: 1099px) {
   .speed-in { grid-template-columns: minmax(0, 1fr); }

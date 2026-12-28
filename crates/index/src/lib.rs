@@ -25,6 +25,8 @@ mod matching;
 mod mft;
 mod owed;
 mod pipe;
+#[cfg(test)]
+mod pressure;
 mod profiles;
 mod recent;
 mod saved;

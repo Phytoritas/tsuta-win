@@ -1,0 +1,85 @@
+{
+  "date": "2026-12-28",
+  "machine": "Windows 11 (26300) · AMD Ryzen 9 7950X3D · 64 GB",
+  "versions": [
+    "0.3.8",
+    "0.3.9"
+  ],
+  "rounds": 25,
+  "index": {
+    "files": 12582912,
+    "folders": 3072,
+    "trials": [
+      [
+        {
+          "peakMiB": 2783.7,
+          "peakWorkingSetMiB": 2763.87,
+          "saveMs": 18192
+        },
+        {
+          "peakMiB": 2783.65,
+          "peakWorkingSetMiB": 2763.88,
+          "saveMs": 17481
+        },
+        {
+          "peakMiB": 2783.66,
+          "peakWorkingSetMiB": 2763.88,
+          "saveMs": 17427
+        },
+        {
+          "peakMiB": 2783.65,
+          "peakWorkingSetMiB": 2763.88,
+          "saveMs": 19274
+        },
+        {
+          "peakMiB": 2783.63,
+          "peakWorkingSetMiB": 2763.88,
+          "saveMs": 19438
+        }
+      ],
+      [
+        {
+          "peakMiB": 409.95,
+          "peakWorkingSetMiB": 979.25,
+          "saveMs": 19132
+        },
+        {
+          "peakMiB": 409.94,
+          "peakWorkingSetMiB": 979.25,
+          "saveMs": 19802
+        },
+        {
+          "peakMiB": 409.94,
+          "peakWorkingSetMiB": 979.26,
+          "saveMs": 18652
+        },
+        {
+          "peakMiB": 409.95,
+          "peakWorkingSetMiB": 979.27,
+          "saveMs": 21654
+        },
+        {
+          "peakMiB": 409.97,
+          "peakWorkingSetMiB": 979.31,
+          "saveMs": 21869
+        }
+      ]
+    ]
+  },
+  "components": [
+    {
+      "task": "wide",
+      "peakBytes": [
+        345456640,
+        24403968
+      ]
+    },
+    {
+      "task": "cycles",
+      "peakBytes": [
+        161394688,
+        909312
+      ]
+    }
+  ]
+}

@@ -79,6 +79,7 @@ def main():
     data = json.loads((SITE / "data" / "benchmarks.json").read_text("utf-8"))
 
     headings = [
+        korean["memory"]["title"], *korean["memory"]["tasks"].values(),
         korean["winPlate"]["title"], korean["chapter"]["title"], korean["speed"]["win"]["title"],
         *(feature["title"] for feature in korean["winFeatures"]),
         korean["hero"]["title"], korean["plate"]["title"], korean["small"]["title"], korean["speed"]["title"],

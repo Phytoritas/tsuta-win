@@ -230,9 +230,12 @@ impl<T: Plain> Column<T> {
         }
     }
 
+    #[inline]
     pub fn set(&mut self, at: usize, value: T) {
         if self[at] != value {
-            self.own(at, at + 1);
+            if at * size_of::<T>() < self.mapped {
+                self.own(at, at + 1);
+            }
             unsafe { self.start.as_ptr().add(at).write(value) };
         }
     }
@@ -244,7 +247,9 @@ impl<T: Plain> Column<T> {
     pub fn extend(&mut self, values: &[T]) {
         let end = self.len + values.len();
         self.reach(end);
-        self.own(self.len, end);
+        if self.len * size_of::<T>() < self.mapped {
+            self.own(self.len, end);
+        }
         unsafe {
             let place = self.start.as_ptr().add(self.len);
             place.copy_from_nonoverlapping(values.as_ptr(), values.len());

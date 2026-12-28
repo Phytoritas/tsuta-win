@@ -180,6 +180,40 @@ function features(list, language, root) {
 
 // Data ---------------------------------------------------------------------
 
+function memoryCharts(data, words, release) {
+  const labels = words.memory;
+  const locale = words.locale.replace("_", "-");
+  const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 });
+  const percent = new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 1 });
+  const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
+  const [version, candidate] = data.versions;
+  const index = data.index;
+  const peaks = index.trials.map((trials) => median(trials.map((row) => row.peakMiB)));
+  const [before, after] = index.trials.map((trials) => number.format(median(trials.map((row) => row.saveMs)) / 1000));
+  const chart = (task, values, time = null) => ({
+    name: labels.tasks[task],
+    time,
+    runs: values.map((value, i) => ({
+      who: "Tsuta " + data.versions[i], value: number.format(value), share: round(value / Math.max(...values) * 100),
+    })),
+  });
+  return {
+    ...labels,
+    lead: fill(labels.lead, { files: number.format(index.files), version, candidate, reduction: percent.format(1 - peaks[1] / peaks[0]) }),
+    status: release === version ? fill(labels.status, { version }) : null,
+    measured: day(data.date, words.locale),
+    machine: data.machine,
+    method: fill(labels.method, { version }),
+    index: fill(labels.index, { trials: index.trials[0].length }),
+    isolated: fill(labels.isolated, { rounds: data.rounds }),
+    url: REPOSITORY + "/blob/main/site/data/memory.json",
+    charts: [
+      chart("index", peaks, fill(labels.time, { version, candidate, before, after })),
+      ...data.components.map((row) => chart(row.task, row.peakBytes.map((bytes) => bytes / 2 ** 20))),
+    ],
+  };
+}
+
 function speeds(data, words) {
   const labels = words.speed;
   const locale = words.locale.replace("_", "-");
@@ -238,7 +272,7 @@ async function build() {
   await rm(DIST, { recursive: true, force: true });
   await mkdir(path.join(DIST, "ko"), { recursive: true });
 
-  const [template, missing, style, script, first, known, plate, benchmarks, scene, plateTemplate, featureTemplate] = await Promise.all([
+  const [template, missing, style, script, first, known, plate, benchmarks, memory, scene, plateTemplate, featureTemplate] = await Promise.all([
     read("src", "index.html"),
     read("src", "404.html"),
     read("src", "style.css"),
@@ -247,6 +281,7 @@ async function build() {
     json("src", "fonts", "characters.json"),
     json("src", "plate.json"),
     json("data", "benchmarks.json"),
+    json("data", "memory.json"),
     json("src", "scene.json"),
     read("src", "plate.html"),
     read("src", "features.html"),
@@ -307,6 +342,7 @@ async function build() {
       winFeatures: render(featureTemplate, { features: features(text.winFeatures, language, root), win: true, listen: text.listen, root }),
       small: { ...text.small, list: text.small.list.map((thing) => ({ command: null, ...thing })) },
       speed: { ...text.speed, ...speeds(benchmarks, text) },
+      memory: memoryCharts(memory, text, version),
       release: {
         version: fill(text.download.version, { version }),
         date: release.date,
