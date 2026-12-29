@@ -97,10 +97,16 @@ fn companion(uri: &str) -> Option<windows::Win32::Foundation::HWND> {
     None
 }
 
-pub(super) fn ask(uri: &str) -> io::Result<bool> {
+/// The desktop window while Tsuta stands in for Explorer.
+pub(super) fn desktop() -> Option<windows::Win32::Foundation::HWND> {
     let desktop = unsafe { GetShellWindow() };
-    let ours = !desktop.is_invalid() && unsafe { GetPropW(desktop, w!("Tsuta.Win.Shell")) }.0 as usize == 1;
-    let Some(receiver) = (if ours { Some(desktop) } else { companion(uri) }) else { return Ok(false) };
+    (!desktop.is_invalid() && unsafe { GetPropW(desktop, w!("Tsuta.Win.Shell")) }.0 as usize == 1).then_some(desktop)
+}
+
+pub(super) fn ask(uri: &str) -> io::Result<bool> {
+    let desktop = desktop();
+    let ours = desktop.is_some();
+    let Some(receiver) = desktop.or_else(|| companion(uri)) else { return Ok(false) };
     let data = COPYDATASTRUCT {
         dwData: TAG,
         cbData: uri.len().try_into().map_err(|_| io::ErrorKind::InvalidInput)?,

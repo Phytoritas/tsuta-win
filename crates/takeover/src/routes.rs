@@ -7,8 +7,11 @@ use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{ERROR_CANCELLED, HLOCAL, LocalFree};
-use windows::Win32::UI::Shell::{CommandLineToArgvW, FOLDERID_LocalAppData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86};
-use windows::core::HSTRING;
+use windows::Win32::UI::Shell::{
+    ASSOCF_NONE, ASSOCSTR_APPID, AssocQueryStringW, CommandLineToArgvW, FOLDERID_LocalAppData, FOLDERID_ProgramFiles,
+    FOLDERID_ProgramFilesX86,
+};
+use windows::core::{HSTRING, PWSTR};
 
 impl Tool {
     /// The target of a command without arguments, before checking the user's switches.
@@ -155,11 +158,44 @@ fn settings_target<'a>(program: &'a OsStr, args: &[OsString], elevated: bool) ->
     super::settings::page(program.to_str()?)
 }
 
+/// The app ID Windows would activate for files with this extension.
+fn associated_app(extension: &OsStr) -> Option<String> {
+    let mut name = OsString::from(".");
+    name.push(extension);
+    let mut buffer = [0u16; 512];
+    let mut size = buffer.len() as u32;
+    let result = unsafe {
+        AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_APPID, &HSTRING::from(name), None, Some(PWSTR(buffer.as_mut_ptr())), &mut size)
+    };
+    let end = buffer.iter().position(|&ch| ch == 0)?;
+    (result.0 == 0).then(|| String::from_utf16_lossy(&buffer[..end]))
+}
+
+/// The Store Media Player cannot start without Explorer. Windows waits 45 seconds before it gives up.
+fn for_store_player(path: &Path, app: impl FnOnce(&OsStr) -> Option<String>) -> bool {
+    path.is_absolute()
+        && path.extension().and_then(app).is_some_and(|id| {
+            id.contains('!') && identify(OsStr::new(&format!(r"shell:AppsFolder\{id}")), &[]) == Some(Tool::Player)
+        })
+        && path.is_file()
+}
+
+fn open_media(path: &Path, directory: Option<&Path>) -> io::Result<bool> {
+    if super::settings::desktop().is_none() || !for_store_player(path, associated_app) {
+        return Ok(false);
+    }
+    let Some(player) = replacement(Tool::Player) else { return Ok(false) };
+    let params = parameters([OsStr::new(Tool::Player.name()), path.as_os_str()])?;
+    open(player.as_os_str(), &params, directory, false, false).map(|()| true)
+}
+
 fn launch(program: &OsStr, args: &[OsString], directory: Option<&Path>, elevated: bool) -> io::Result<bool> {
     if let Some(uri) = settings_target(program, args, elevated) {
         return super::settings::ask(uri);
     }
-    let Some(tool) = identify(program, args) else { return Ok(false) };
+    let Some(tool) = identify(program, args) else {
+        return if args.is_empty() && !elevated { open_media(Path::new(program), directory) } else { Ok(false) };
+    };
     let Some(path) = replacement(tool) else { return Ok(false) };
     let prefix = [OsStr::new("--instead"), OsStr::new(tool.name()), program];
     let params = parameters(prefix.into_iter().chain(args.iter().map(OsString::as_os_str)))?;
@@ -206,6 +242,29 @@ mod tests {
         assert_eq!(identify("mmc", r"D:\backup\devmgmt.msc"), None);
         assert_eq!(identify(r"D:\tools\notepad.exe", ""), None);
         assert_eq!(identify("edit.txt", ""), None);
+    }
+
+    #[test]
+    fn only_files_of_the_store_player_are_media() {
+        let folder = std::env::temp_dir().join(format!("tsuta-media-{}", std::process::id()));
+        let inside = folder.join("folder.wav");
+        std::fs::create_dir_all(&inside).unwrap();
+        let song = folder.join("겨울 온실.wav");
+        std::fs::write(&song, b"RIFF").unwrap();
+        let store = |_: &OsStr| Some("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic".to_owned());
+        let found = [
+            for_store_player(&song, store),
+            for_store_player(&song, |_| None),
+            for_store_player(&song, |_| Some("Microsoft.Windows.Photos_8wekyb3d8bbwe!App".into())),
+            for_store_player(&song, |_| Some("wmplayer".into())),
+            for_store_player(&inside, store),
+            for_store_player(&folder.join("missing.wav"), store),
+            for_store_player(Path::new("song.wav"), store),
+        ];
+        std::fs::remove_file(&song).unwrap();
+        std::fs::remove_dir(&inside).unwrap();
+        std::fs::remove_dir(&folder).unwrap();
+        assert_eq!(found, [true, false, false, false, false, false, false]);
     }
 
     #[test]
