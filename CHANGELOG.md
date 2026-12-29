@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.14
+
+### Fixed
+
+- Sound files set to open with the Windows Media Player app did nothing for up to 45 seconds on the Tsuta desktop, because that app cannot start without Explorer. Trellis, the desktop and Find now open these files in Tsuta Media Player when you have chosen it in place of the Windows one. Other default apps are unchanged.
+
 ## 0.3.13
 
 ### Improved
