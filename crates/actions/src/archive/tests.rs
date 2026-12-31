@@ -12,6 +12,25 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
+#[test]
+fn numbering_respects_literal_names_case_and_folder_boundaries() {
+    let mut names = Names::default();
+    let mut take = |parent, name: &str, folder, expected: &str| {
+        assert_eq!(
+            names.free(parent, name.as_ref(), folder),
+            Path::new(expected)
+        );
+    };
+    take(0, "a.txt", false, "a.txt");
+    take(0, "A.TXT", false, "A (2).TXT");
+    take(0, "a.txt", false, "a (3).txt");
+    take(0, "a (4).txt", false, "a (4).txt");
+    take(0, "a.txt", false, "a (5).txt");
+    take(0, "a.txt", true, "a.txt (2)");
+    take(1, "a.txt", false, "a.txt");
+    take(1, "a.txt", false, "a (2).txt");
+}
+
 /// Bytes that do not get smaller.
 fn noise(count: usize) -> Vec<u8> {
     let mut state = 0x9e37_79b9_7f4a_7c15u64;

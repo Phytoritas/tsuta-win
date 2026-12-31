@@ -47,21 +47,38 @@ impl Facts {
     }
     /// Something of the other action that lies at, around or inside something of this one.
     fn meets(&self, other: &Self) -> Option<PathBuf> {
-        let shared = |place: &String, among: &Self| {
-            let ends = place.match_indices('\0').map(|(end, _)| end);
-            ends.chain([place.len()]).any(|end| {
-                let around = &place[..end];
-                among
-                    .touched
-                    .binary_search_by(|p| p.as_str().cmp(around))
-                    .is_ok()
-            })
-        };
-        let found = other.touched.iter().find(|p| shared(p, self));
-        found
-            .or_else(|| self.touched.iter().find(|p| shared(p, other)))
-            .map(|place| place.replace('\0', "\\").into())
+        // Descendants sort immediately after a parent because the separator
+        // is NUL. Once the smaller name misses, no later name can be inside it.
+        // Prefer a path of the newer action, as in the history view.
+        let (mut ours, mut theirs) = (&self.touched[..], &other.touched[..]);
+        let mut found = None;
+        while let ([a, rest_a @ ..], [b, rest_b @ ..]) = (ours, theirs) {
+            if a <= b {
+                if inside(b, a) {
+                    found = Some(b);
+                    break;
+                }
+                ours = rest_a;
+            } else {
+                if found.is_none() && inside(a, b) {
+                    found = Some(a);
+                }
+                theirs = rest_b;
+            }
+        }
+        found.map(|place| place.replace('\0', "\\").into())
     }
+}
+
+#[test]
+fn first_newer_path_inside_an_older_one_takes_precedence() {
+    let make = |names: [&str; 3]| Facts::new(Deed::Move, &[], &names.map(PathBuf::from));
+    let old = make([r"C:\A\INSIDE", r"C:\B", r"C:\D"]);
+    let new = make([r"C:\A", r"C:\B.TXT", r"C:\D\CHILD"]);
+    assert_eq!(old.meets(&new), Some(r"C:\D\CHILD".into()));
+    assert_eq!(new.meets(&old), Some(r"C:\A\INSIDE".into()));
+    let parent = make([r"C:\A", r"C:\B.TXT", r"C:\E"]);
+    assert_eq!(old.meets(&parent), Some(r"C:\A\INSIDE".into()));
 }
 
 fn inside(place: &str, around: &str) -> bool {

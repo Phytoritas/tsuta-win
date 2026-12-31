@@ -68,6 +68,9 @@ impl Piece {
     fn source(&self) -> Option<*const Vec<u8>> {
         self.added.as_ref().map(Arc::as_ptr)
     }
+    fn slice(&self, range: Range<usize>) -> Self {
+        Self { at: self.at + range.start, from: self.from + range.start, len: range.len(), added: self.added.clone() }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -316,11 +319,8 @@ impl Document {
         })
     }
 
-    fn pieces(&self, range: Range<usize>) -> Vec<Piece> {
-        if range.is_empty() {
-            return vec![];
-        }
-        self.parts(range).map(|(p, r)| Piece { at: 0, from: p.from + r.start, len: r.len(), added: p.added.clone() }).collect()
+    fn pieces(&self, range: Range<usize>) -> impl Iterator<Item = Piece> {
+        self.parts(range).filter(|(_, r)| !r.is_empty()).map(|(p, r)| p.slice(r))
     }
 
     pub fn bytes(&self, range: Range<usize>) -> Cow<'_, [u8]> {
@@ -356,16 +356,23 @@ impl Document {
     }
 
     fn splice(&mut self, range: Range<usize>, insert: &[Piece]) {
-        let mut pieces = self.pieces(0..range.start);
-        pieces.extend_from_slice(insert);
-        pieces.extend(self.pieces(range.end..self.len()));
-        let mut pos = 0;
-        pieces.retain(|p| p.len > 0);
-        for p in &mut pieces {
+        // Only the two cut ends can split a piece. Keep the unchanged prefix
+        // in place, including its offsets and references to the backing bytes.
+        let pieces = &mut self.draft.pieces;
+        let first = pieces.partition_point(|p| p.at + p.len <= range.start);
+        let end = first + pieces[first..].partition_point(|p| p.at < range.end);
+        let cut = &pieces[first..end];
+        let left = cut.first().filter(|p| p.at < range.start).map(|p| p.slice(0..range.start - p.at));
+        let right = cut.last().filter(|p| p.at + p.len > range.end).map(|p| p.slice(range.end - p.at..p.len));
+        let mut pos = left.as_ref().map_or(range.start, |p| p.at);
+        pieces.splice(first..end, left.into_iter().chain(insert.iter().filter(|p| p.len > 0).cloned()).chain(right));
+        for p in &mut pieces[first..] {
             p.at = pos;
             pos += p.len;
         }
-        self.draft.pieces = pieces;
+        if pieces.capacity() > 4096 && pieces.len() < pieces.capacity() / 4 {
+            pieces.shrink_to_fit();
+        }
         self.set(range.start + span(insert), false);
         self.top = self.top.min(range.start);
     }
@@ -374,7 +381,7 @@ impl Document {
         self.generation += 1;
         let change = Change {
             start: range.start,
-            removed: self.pieces(range.clone()),
+            removed: self.pieces(range.clone()).collect(),
             inserted,
             previous: self.revision,
             current: self.generation,
@@ -602,9 +609,16 @@ impl Document {
 
     pub fn line_start(&self, pos: usize) -> usize {
         let mut end = pos.min(self.len());
-        if self.encoding().wide() {
-            end &= !1;
+        if !self.encoding().wide() {
+            let last = self.draft.pieces.partition_point(|p| p.at < end);
+            for p in self.draft.pieces[..last].iter().rev() {
+                if let Some(i) = memchr::memrchr2(b'\r', b'\n', &p.bytes(self.file())[..(end - p.at).min(p.len)]) {
+                    return p.at + i + 1;
+                }
+            }
+            return 0;
         }
+        end &= !1;
         while end > 0 {
             let start = end.saturating_sub(65536);
             if let Some(at) = self.break_at(&self.bytes(start..end), true) {
@@ -630,6 +644,15 @@ impl Document {
     }
 
     pub fn line_end(&self, pos: usize) -> usize {
+        if !self.encoding().wide() {
+            for (p, r) in self.parts(pos..self.len()) {
+                let start = p.at + r.start;
+                if let Some(i) = memchr::memchr2(b'\r', b'\n', &p.bytes(self.file())[r]) {
+                    return start + i;
+                }
+            }
+            return self.len();
+        }
         let mut start = pos;
         while start < self.len() {
             let end = (start + 65536).min(self.len());

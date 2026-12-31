@@ -13,7 +13,6 @@ use crate::{
     undo::Step,
 };
 use std::{
-    collections::HashSet,
     ffi::OsStr,
     fs::{self, File, Metadata, OpenOptions},
     io::Read,
@@ -161,18 +160,11 @@ fn collect(job: &mut Job, source: PathBuf, name: String, plan: &mut Plan) -> Res
 
 /// The names at the top of the archive. Files of the same name from several folders get numbers.
 fn top_names(sources: &[PathBuf]) -> Result<Vec<String>> {
-    let mut taken = HashSet::new();
+    let mut names = super::Names::default();
     let name = |source: &PathBuf| {
         let invalid = || fail(source, Reason::NameInvalid, 123);
         let leaf = source.file_name().filter(|_| source.is_absolute());
-        let wanted = PathBuf::from(leaf.ok_or_else(invalid)?);
-        let mut free = wanted.clone();
-        for number in 2.. {
-            if taken.insert(place(&free)) {
-                break;
-            }
-            free = numbered(&wanted, false, number);
-        }
+        let free = names.free(0, leaf.ok_or_else(invalid)?, false);
         free.to_str().map(str::to_owned).ok_or_else(invalid)
     };
     sources.iter().map(name).collect()

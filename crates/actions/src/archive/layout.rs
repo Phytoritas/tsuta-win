@@ -2,7 +2,7 @@
 use super::format::*;
 use crate::{api::Reason, native::*};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     ffi::OsString,
     path::{Path, PathBuf},
 };
@@ -76,7 +76,7 @@ struct Tree {
     folders: Vec<Folder>,
     /// By the number of the folder around it, zero for the top, and its name in the archive.
     known: HashMap<(usize, String), usize>,
-    taken: HashSet<(usize, String)>,
+    names: super::Names,
     top: Vec<(OsString, bool)>,
 }
 impl Tree {
@@ -88,14 +88,7 @@ impl Tree {
     }
     /// A name that nothing else in this folder has. An archive from elsewhere can have a.txt and A.txt.
     fn free(&mut self, around: usize, name: &OsString, folder: bool) -> OsString {
-        let wanted = Path::new(name);
-        let mut free = wanted.to_owned();
-        for number in 2.. {
-            if self.taken.insert((around, place(&free))) {
-                break;
-            }
-            free = numbered(wanted, folder, number);
-        }
+        let free = self.names.free(around, name, folder);
         if around == 0 {
             self.top.push((free.clone().into(), folder));
         }
