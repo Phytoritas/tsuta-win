@@ -2,6 +2,7 @@
 
 use crate::notes::Notes;
 use crate::scenery::Scenery;
+use crate::updates::Updates;
 use crate::weather::City;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -45,6 +46,8 @@ pub struct Settings {
     pub snap: bool,
     pub desktop_menu: bool,
     pub switch_this_monitor: bool,
+    /// GitHub is asked once a day for a newer version.
+    pub update_news: bool,
     /// The card of the first start was answered.
     pub welcomed: bool,
     /// None until something was changed.
@@ -73,6 +76,7 @@ impl Default for Settings {
             snap: true,
             desktop_menu: true,
             switch_this_monitor: false,
+            update_news: true,
             welcomed: false,
             scenery: None,
             wallpaper: false,
@@ -83,6 +87,7 @@ impl Default for Settings {
 
 pub(crate) const SETTINGS: &str = "settings.json";
 const NOTES: &str = "notes.json";
+const UPDATES: &str = "updates.json";
 
 /// The settings and notes on the disk. They are written by a thread of their own.
 pub struct Files {
@@ -112,6 +117,14 @@ impl Files {
     }
     pub fn keep_folders(&self, folders: &std::collections::HashMap<String, PathBuf>) {
         self.store.write("download-folders.json", folders.clone());
+    }
+
+    pub fn updates(&mut self) -> Updates {
+        self.store.read(UPDATES).unwrap_or_default()
+    }
+
+    pub fn keep_updates(&self, updates: &Updates) {
+        self.store.write(UPDATES, updates.clone());
     }
 
     pub fn keep_settings(&self, settings: &Settings) {
@@ -157,6 +170,7 @@ mod tests {
         settings.snap = false;
         settings.desktop_menu = false;
         settings.switch_this_monitor = true;
+        settings.update_news = false;
         settings.city = Some(crate::weather::CITIES[0].city());
         notes.add_todo("종이 두께 묻기", 42);
         files.keep_settings(&settings);
@@ -167,7 +181,9 @@ mod tests {
         let (files, read, kept) = Files::open(&home, || {});
         assert_eq!((read, kept), (settings, notes));
         drop(files);
-        let short: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        // One of a newer version has some more.
+        let short: Settings = serde_json::from_str(r#"{"theme":"dark","of_tomorrow":[1]}"#).unwrap();
+        assert!(short.update_news);
         assert!(!short.wallpaper);
         assert!(short.folder_icons.is_none());
         assert!(!short.windows_colours);

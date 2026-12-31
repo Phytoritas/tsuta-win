@@ -3,6 +3,7 @@
 
 use crate::settings::ThemeChoice;
 use crate::state::{Command, State, What};
+use crate::updates::Wish;
 use trellis_words::Language;
 
 impl State {
@@ -114,6 +115,19 @@ impl State {
             Command::SwitchThisMonitor(on) => {
                 self.settings.switch_this_monitor = *on;
                 return Some(What::Settings);
+            }
+            Command::UpdateNews(on) => {
+                self.settings.update_news = *on;
+                return Some(What::Settings);
+            }
+            Command::Updates(Wish::Skip) => return self.updates.skip().then_some(What::Updates),
+            // Whoever opens the notifications sees the news of a version there.
+            Command::VisitAlerts(true) => {
+                return (self.new_version().is_some() && self.updates.see()).then_some(What::Updates);
+            }
+            Command::VisitAlerts(false) => {
+                self.updates.leave();
+                return None;
             }
             Command::Speak(code) => {
                 let known = code.as_deref().and_then(Language::from_code);

@@ -395,7 +395,9 @@ impl Bar {
                 let clock = Clock::of(state);
                 (clock.before, clock.figures.len(), clock.after, clock.day, self.is_lit(&piece, state)).hash(hash);
             }
-            Piece::Alerts => (is_quiet(state), new_alerts(state), self.is_lit(&piece, state)).hash(hash),
+            Piece::Alerts => {
+                (is_quiet(state), new_alerts(state), fresh_version(state), self.is_lit(&piece, state)).hash(hash);
+            }
             _ => self.is_lit(&piece, state).hash(hash),
         }
         Spot { piece, area, body, look: look.finish() }
@@ -771,8 +773,11 @@ impl Bar {
                 return format!("Bluetooth  {status}");
             }
             Piece::Sound => words::sound(),
-            Piece::Alerts if new_alerts(state) => words::either("새 알림", "New notifications"),
-            Piece::Alerts => words::alerts(),
+            Piece::Alerts => {
+                let alerts = if new_alerts(state) { words::either("새 알림", "New notifications") } else { words::alerts() };
+                let version = fresh_version(state).map(|version| format!(" · {}", words::version_new(version)));
+                return format!("{alerts}{}", version.unwrap_or_default());
+            }
         };
         plain.to_owned()
     }
@@ -935,6 +940,11 @@ impl Bar {
                 if new_alerts(state) {
                     canvas.round(Rect::new(first + 4., MIDDLE - 10., 6., 6.), 3., desk.accent);
                 }
+                if fresh_version(state).is_some() {
+                    let area = Rect::new(first + 2., MIDDLE + 0.5, 9., 9.);
+                    canvas.circle(area.center(), 5., desk.accent);
+                    canvas.icon(Icon::Up, area.centered(8., 8.), 1.4, desk.ground);
+                }
             }
         }
     }
@@ -1045,6 +1055,7 @@ impl Panel for Bar {
             | What::Load
             | What::Tray
             | What::Alerts
+            | What::Updates
             | What::Quiet
             | What::Weather
             | What::Scenery
@@ -1381,6 +1392,11 @@ fn network(state: &State) -> Icon {
 
 fn new_alerts(state: &State) -> bool {
     state.alerts.unread && !state.tidying.sharing
+}
+
+/// A newer version whose news nobody has seen yet.
+fn fresh_version(state: &State) -> Option<crate::updates::Version> {
+    state.new_version().filter(|_| state.updates.is_fresh())
 }
 
 fn is_quiet(state: &State) -> bool {

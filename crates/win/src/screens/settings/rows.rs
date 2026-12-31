@@ -1,4 +1,6 @@
 use super::*;
+use crate::screens::moments::ago;
+use crate::updates::{self, Version};
 use crate::{session::Action, settings::ThemeChoice};
 use trellis_words::Language;
 use tsuta_shell::system::links::VpnState;
@@ -119,6 +121,25 @@ fn tiles(rows: &mut Vec<Row>, s: &State, pages: &[Page]) {
         };
         rows.push(Row::page(page, detail).face(Face::Tile));
     }
+}
+
+/// Tsuta Win itself, a newer one if there is any, and the question for it.
+fn versions(rows: &mut Vec<Row>, s: &State) {
+    let updates = &s.updates;
+    rows.push(Row::new(Icon::LeafLine, "Tsuta Win", Act::None).note(Version::own().to_string()));
+    if let Some(newer) = updates.newer() {
+        rows.push(
+            Row::send(Icon::Download, words::version_out(newer), Command::Updates(updates::Wish::Open))
+                .note(words::update_page()),
+        );
+    }
+    let last = match updates.asked {
+        _ if updates.asking.is_some() => words::update_checking().to_owned(),
+        Some(_) if !updates.answered => words::update_failed().to_owned(),
+        Some(asked) => format!("{} {}", either("마지막 확인", "Checked"), ago(asked, s)),
+        None => String::new(),
+    };
+    rows.push(Row::send(Icon::Refresh, words::update_check(), Command::Updates(updates::Wish::Check)).note(last));
 }
 
 pub(super) fn quick_connections(rows: &mut Vec<Row>, s: &State, page: Page) {
@@ -503,7 +524,7 @@ impl Pane {
                 for (name, value) in &hardware.about {
                     r.push(Row::new(Icon::Info, name, Act::None).note(value));
                 }
-                r.push(Row::new(Icon::LeafLine, "Tsuta Win", Act::None).note(env!("CARGO_PKG_VERSION")));
+                versions(r, s);
             }
             Network | Devices => {
                 radios(r, s, p);
@@ -576,6 +597,14 @@ impl Pane {
                 }
                 r.push(Row::toggle(Icon::Flow, words::gauges(), settings.gauges, Command::Gauges));
                 r.push(Row::toggle(Icon::Sharing, words::share(), s.tidying.sharing, Command::Share));
+                // The same section stands on a page about the taskbar, where this has no place.
+                if self.page == Tsuta {
+                    r.push(
+                        Row::toggle(Icon::Bell, words::update_news(), settings.update_news, Command::UpdateNews)
+                            .note(words::update_source()),
+                    );
+                    versions(r, s);
+                }
                 r.push(Row::page(Appearance, ""));
                 r.push(Row::page(Time, words::language()));
             }

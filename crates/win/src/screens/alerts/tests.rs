@@ -251,3 +251,86 @@ fn the_bell_keeps_its_monitor_anchor_and_right_click_opens_settings() {
     state.tidying.sharing = true;
     assert!(bar.panel.names(&bar.view(&state)).iter().all(|n| n.name != "새 알림"));
 }
+
+#[test]
+fn a_new_version_stands_above_the_notifications_until_it_is_skipped() {
+    use crate::updates::Wish as About;
+    let _turn = crate::words::speak(Language::Korean);
+    let (mut shown, mut canvas, mut state) = panel();
+    let first = area(&shown, &state, &state.alerts.rows[0].title).unwrap();
+    demo::new_version(&mut state);
+    let version = state.new_version().unwrap();
+    shown.ask(&state, &mut canvas, |p, cx| p.changed(What::Updates, cx));
+    shown.place(&state, &mut canvas);
+    let title = area(&shown, &state, &words::version_out(version)).unwrap();
+    let moved = area(&shown, &state, &state.alerts.rows[0].title).unwrap();
+    assert!(title.bottom() < moved.y && moved.y == first.y + NEWS);
+    let press = |shown: &mut Shown, canvas: &mut Canvas, state: &State, at: Point| {
+        shown.pointer(state, canvas, Pointer::Down(at, Button::Left, 1), Mods::default());
+        shown.pointer(state, canvas, Pointer::Up(at, Button::Left), Mods::default());
+        std::mem::take(&mut shown.orders.commands)
+    };
+    let page = area(&shown, &state, words::update_page()).unwrap().center();
+    assert!(matches!(press(&mut shown, &mut canvas, &state, page)[..], [Command::Updates(About::Open)]));
+    // The keys reach both buttons before the first notification.
+    for wanted in [About::Open, About::Skip] {
+        for _ in 0..if wanted == About::Open { 3 } else { 1 } {
+            shown.key(&state, &mut canvas, Key::Tab, Mods::default());
+        }
+        shown.key(&state, &mut canvas, Key::Enter, Mods::default());
+        assert!(matches!(shown.orders.commands.pop(), Some(Command::Updates(wish)) if wish == wanted));
+    }
+    // A double click on the button does not reach a notification that has moved up.
+    let skip = area(&shown, &state, words::update_skip()).unwrap().center();
+    for again in [false, true] {
+        let commands = press(&mut shown, &mut canvas, &state, skip);
+        assert_eq!(commands.is_empty(), again);
+        for command in commands {
+            assert_eq!(state.apply(&command), Some(What::Updates));
+            shown.ask(&state, &mut canvas, |p, cx| p.changed(What::Updates, cx));
+            shown.place(&state, &mut canvas);
+        }
+        assert!(area(&shown, &state, &words::version_skipped(version)).is_some());
+    }
+    state.apply(&Command::VisitAlerts(false));
+    shown.place(&state, &mut canvas);
+    assert_eq!(area(&shown, &state, &state.alerts.rows[0].title), Some(first));
+}
+
+#[test]
+fn a_new_version_leaves_room_for_what_the_empty_list_says() {
+    let _turn = crate::words::speak(Language::Korean);
+    let (mut shown, mut canvas, mut state) = panel();
+    demo::new_version(&mut state);
+    let title = words::version_out(state.new_version().unwrap());
+    state.alerts.rows.clear();
+    state.alerts.problem = Some(Problem::Access);
+    shown.place(&state, &mut canvas);
+    let named = |name: &str| area(&shown, &state, name).unwrap();
+    let skip = named(words::update_skip());
+    for below in [named("권한 설정"), named("Windows에서 알림을 읽을 권한이 필요해요.")] {
+        assert!(skip.bottom() < below.y && below.bottom() < named(&words::day_long(state.now.date)).y);
+    }
+    // Shared screens show nothing about this PC.
+    state.tidying.sharing = true;
+    shown.place(&state, &mut canvas);
+    assert!(area(&shown, &state, &title).is_none() && area(&shown, &state, words::update_skip()).is_none());
+}
+
+#[test]
+fn the_bell_names_a_new_version_until_somebody_has_looked() {
+    let _turn = crate::words::speak(Language::Korean);
+    let (test, mut canvas, mut state) = panel();
+    demo::new_version(&mut state);
+    let mark = words::version_new(state.new_version().unwrap());
+    let stage = Stage::without_window(&canvas.device, 1.);
+    let mut bar = Shown::new(None, Box::new(crate::bar::Bar::new(false)), stage, test.room, 1., Part::Usual);
+    bar.place(&state, &mut canvas);
+    bar.layers(&state, &mut canvas);
+    assert!(area(&bar, &state, &format!("알림 · {mark}")).is_some());
+    state.alerts.unread = true;
+    assert!(area(&bar, &state, &format!("새 알림 · {mark}")).is_some());
+    assert_eq!(state.apply(&Command::VisitAlerts(true)), Some(What::Updates));
+    assert!(area(&bar, &state, &mark).is_none());
+    assert_eq!(state.apply(&Command::VisitAlerts(true)), None);
+}

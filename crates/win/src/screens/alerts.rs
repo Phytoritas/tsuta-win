@@ -9,6 +9,7 @@ use crate::{
     panel::*,
     parts,
     state::{Command, State, What},
+    updates::{self, Version},
     words::{self, either},
 };
 use std::time::{Duration, Instant};
@@ -29,6 +30,8 @@ use tsuta_ui::{
 const UNDO: Duration = Duration::from_secs(6);
 /// The line at the lower edge that offers it.
 const FOOT: f32 = 46.;
+/// The news of a version above the notifications, with the gap below it.
+const NEWS: f32 = 104.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
@@ -37,6 +40,9 @@ enum Act {
     Access,
     Retry,
     Undo,
+    /// The page that tells about the new version.
+    Page,
+    Skip,
     Open(Id),
     Remove(Id),
     /// Everything of the app that this one belongs to.
@@ -65,6 +71,8 @@ impl Act {
             Self::Access => either("권한 설정", "Settings"),
             Self::Retry => either("다시 시도", "Try again"),
             Self::Undo => words::take_back(),
+            Self::Page => words::update_page(),
+            Self::Skip => words::update_skip(),
             Self::Remove(_) => either("알림 지우기", "Dismiss notification"),
             Self::Group(_) => either("이 앱 알림 모두 지우기", "Clear all from this app"),
             Self::Open(_) => either("앱 열기", "Open app"),
@@ -97,6 +105,8 @@ pub struct Alerts {
     pane: Rect,
     month: month::Month,
     rows: Vec<Row>,
+    /// The widths of the two buttons under the news of a version.
+    news: Option<[f32; 2]>,
     dy: f32,
     scroll: f32,
     limit: f32,
@@ -140,6 +150,12 @@ fn cleared(step: &[Alert]) -> String {
     }
 }
 
+/// What stands above the notifications, and whether the user has just skipped it.
+fn version(s: &State) -> Option<(Version, bool)> {
+    let skipped = s.updates.just_skipped().filter(|_| !s.tidying.sharing);
+    s.new_version().map(|version| (version, false)).or(skipped.map(|version| (version, true)))
+}
+
 fn message(s: &State) -> Option<(&'static str, Option<Act>)> {
     let inbox = &s.alerts;
     if s.tidying.sharing {
@@ -164,9 +180,20 @@ fn message(s: &State) -> Option<(&'static str, Option<Act>)> {
 }
 
 impl Alerts {
+    /// So much lies between the head and the notifications.
+    fn above(&self) -> f32 {
+        if self.news.is_some() { NEWS } else { 0. }
+    }
+
     fn list(&self) -> Rect {
-        let p = self.pane;
-        Rect::new(p.x + 8., p.y + 53., p.w - 16., p.h - 64. - if self.note.is_some() { FOOT } else { 0. })
+        let (p, above) = (self.pane, self.above());
+        let foot = if self.note.is_some() { FOOT } else { 0. };
+        Rect::new(p.x + 8., p.y + 53. + above, p.w - 16., (p.h - 64. - above - foot).max(0.))
+    }
+
+    /// The plate with the news of a version.
+    fn card(&self) -> Rect {
+        Rect::new(self.pane.x + 10., self.pane.y + 57., self.pane.w - 20., NEWS - 10.)
     }
 
     fn area(&self, row: &Row) -> Rect {
@@ -201,7 +228,7 @@ impl Alerts {
         let mut head = vec![];
         if let Some((_, action)) = message(s) {
             if let Some(a) = action {
-                head.push((a, Rect::new(right - 80., p.y + 62., 80., 28.)))
+                head.push((a, Rect::new(right - 80., p.y + 62. + self.above(), 80., 28.)))
             }
         } else {
             head.push((Act::Clear, Rect::new(right - 80., p.y + 10., 80., 28.)));
@@ -209,6 +236,11 @@ impl Alerts {
         }
         let width = if words::is_korean() { 108. } else { 142. };
         head.insert(0, (Act::Quiet, Rect::new(right - width, p.y + 10., width, 28.)));
+        if let (Some([page, skip]), Some((_, false))) = (self.news, version(s)) {
+            let card = self.card();
+            let first = Rect::new(card.x + 41., card.bottom() - 38., page, 28.);
+            head.extend([(Act::Page, first), (Act::Skip, Rect::new(first.right() + 8., first.y, skip, first.h))]);
+        }
         head.extend(self.undo().map(|area| (Act::Undo, area)));
         head
     }
@@ -265,6 +297,8 @@ impl Alerts {
             Act::Remove(id) => Command::DismissAlerts(vec![id]),
             Act::Group(id) => Command::DismissAlerts(keys(&|a| known(id).is_some_and(|first| same_app(first, a)))),
             Act::Undo => Command::RestoreAlerts,
+            Act::Page => Command::Updates(updates::Wish::Open),
+            Act::Skip => Command::Updates(updates::Wish::Skip),
             Act::Access => Command::AlertAccess,
             Act::Retry => Command::Alert(Wish::Read),
         };
@@ -288,6 +322,7 @@ impl Panel for Alerts {
         let mut y = 0.;
         self.rows.clear();
         self.note = None;
+        self.news = version(s).map(|_| [Act::Page, Act::Skip].map(|a| c.width(a.label(s), parts::bold(12.5)).ceil() + 24.));
         if message(s).is_none() {
             let style = parts::fact(s.dark);
             let all = &s.alerts.rows;
@@ -318,8 +353,9 @@ impl Panel for Alerts {
         }
         let foot = if self.note.is_some() { FOOT } else { 0. };
         // A low monitor has room for the notifications only.
-        let below = Some(self.month.height(s)).filter(|below| free.h - 16. - below >= 260.).unwrap_or(0.);
-        let upper = (y + 64. + foot).clamp(106., 504.).min(free.h - 16. - below);
+        let above = self.above();
+        let below = Some(self.month.height(s)).filter(|below| free.h - 16. - below >= 260. + above).unwrap_or(0.);
+        let upper = ((y + 64. + foot).clamp(106., 504.) + above).min(free.h - 16. - below);
         let h = upper + below;
         let mut frame = room.beside_bar(w, h, BELOW_BAR);
         frame.x = (room.anchor.map_or(free.right(), |r| r.right()).min(free.right() - 8.) - w).max(free.x + 8.);
@@ -383,7 +419,7 @@ impl Panel for Alerts {
                 cx.orders.place_again();
                 cx.orders.repaint();
             }
-            What::Alerts | What::Language => {
+            What::Alerts | What::Updates | What::Language => {
                 self.hover = None;
                 self.pressed = None;
                 self.middle = None;
@@ -392,6 +428,9 @@ impl Panel for Alerts {
                 if self.focus.and_then(Act::row).is_some_and(|id| !stays(id)) {
                     let first = self.rows.iter().position(|r| !stays(r.key)).unwrap_or_default();
                     self.focus = inbox.rows.get(first).or_else(|| inbox.rows.last()).map(|a| Act::Open(a.key));
+                }
+                if !matches!(version(cx.state), Some((_, false))) {
+                    self.focus = self.focus.filter(|a| !matches!(a, Act::Page | Act::Skip));
                 }
                 let held = inbox.held.len();
                 if held == 0 {

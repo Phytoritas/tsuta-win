@@ -3,7 +3,16 @@ use super::*;
 impl Alerts {
     fn statement(&self, button: bool) -> Rect {
         let p = self.pane;
-        Rect::new(p.x + 14., p.y + 58., p.w - if button { 116. } else { 28. }, 36.)
+        Rect::new(p.x + 14., p.y + 58. + self.above(), p.w - if button { 116. } else { 28. }, 36.)
+    }
+
+    /// The two lines about a version, with their places. Without the buttons they stand in the middle.
+    fn news_lines(&self, s: &State) -> Option<[(String, Rect); 2]> {
+        let (new, skipped) = version(s).filter(|_| self.news.is_some())?;
+        let (card, lower) = (self.card(), if skipped { 18. } else { 0. });
+        let line = |y: f32, h: f32| Rect::new(card.x + 41., card.y + y + lower, card.w - 53., h);
+        let title = if skipped { words::version_skipped(new) } else { words::version_out(new) };
+        Some([(title, line(10., 20.)), (words::version_here(Version::own()), line(30., 18.))])
     }
 
     pub(super) fn draw(&self, c: &mut Canvas, v: &View) {
@@ -13,6 +22,15 @@ impl Alerts {
         let s = v.state;
         let buttons = self.buttons(s);
         c.text(words::alerts(), Rect::new(p.x + 14., p.y + 10., buttons[0].1.x - p.x - 18., 28.), parts::bold(15.), d.ink);
+        if let Some([(title, first), (here, second)]) = self.news_lines(s) {
+            let card = self.card();
+            c.round(card, 10., d.fill);
+            let chip = Rect::new(card.x + 7., first.y - 1., 26., 26.);
+            c.round(chip, 7., d.band);
+            parts::sign(c, Icon::LeafLine, chip.centered(16., 16.), d.accent);
+            c.text(&title, first, parts::strong(), d.ink);
+            c.text(&here, second, parts::fact(s.dark), d.ink_soft);
+        }
         for (a, r) in buttons {
             let over = self.hover == Some(a);
             let down = over && self.pressed == Some(a);
@@ -129,6 +147,8 @@ impl Alerts {
         let s = v.state;
         let mut names: Vec<_> =
             self.buttons(s).into_iter().map(|(a, area)| Named { area, name: a.label(s).into(), role: Role::Button }).collect();
+        let lines = self.news_lines(s).into_iter().flatten();
+        names.extend(lines.map(|(name, area)| Named { area, name, role: Role::Text }));
         if let Some((text, action)) = message(s) {
             names.push(Named { area: self.statement(action.is_some()), name: text.into(), role: Role::Text });
             return names;
