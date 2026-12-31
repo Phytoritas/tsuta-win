@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.15
+
+### Added
+
+- Tsuta Win now tells you when a new version is out. A small mark appears on the bell, and the notifications panel shows the version with **See what’s new** and **Skip this version**. It checks GitHub once a day and never downloads or installs anything by itself. Turn it off with **Tell me about new versions** on the Tsuta Win page in Settings, or check there at any time.
+
+### Improved
+
+- Search saves only what changed instead of writing its whole index again, so busy drives cause far less writing. When files change without a break, it gathers the changes and uses less processor time. A new link to a folder no longer makes search read the surrounding folder again.
+- Trellis uses less processor time when folders change continuously, and catches up when a column returns to view. It no longer queues every folder listing while a window is busy. Minimized windows stop drawing and release pictures and text they do not need.
+- Large folders in Trellis keep their selection, regroup and reverse their order faster.
+- The taskbar matches windows to pinned apps faster, and updates the clock and resource gauges without laying out the whole bar again. Selecting text on a screenshot avoids unnecessary image copies.
+- Notepad responds faster after large replacements and long editing sessions, and searches Korean text in older encodings more quickly.
+- Trellis uses less memory for large CSV previews, and spends less time numbering repeated names in ZIP files and checking whether an action can be undone.
+
+### Fixed
+
+- While files kept changing, search did not save its progress. Restarting then could make it read the whole drive again. It now saves regularly during such changes.
+
 ## 0.3.14
 
 ### Fixed
