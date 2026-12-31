@@ -69,7 +69,7 @@ impl Book {
             .clients
             .iter()
             .any(|c| c.activity.marked && !of_the_bar(&c.key));
-        merge(&mut state.icons, self.clients.clone(), &self.pins);
+        merge(&mut state.icons, &self.clients, &self.pins);
         state.icons.retain(|icon| !of_the_bar(&icon.key));
         for icon in &mut state.icons {
             // It is only there while a drive is plugged in, so it is shown at once.
@@ -515,8 +515,8 @@ fn identify(address: Address, process: u32) -> (Option<String>, Option<Arc<str>>
     (key, file.as_deref().and_then(super::application))
 }
 
-fn merge(icons: &mut Vec<TrayIcon>, clients: Vec<Client>, pins: &snapshots::Pins) {
-    let mut additional = Vec::new();
+fn merge(icons: &mut Vec<TrayIcon>, clients: &[Client], pins: &snapshots::Pins) {
+    let mut additional = Vec::with_capacity(clients.len().saturating_sub(icons.len()));
     let place = |key: &Option<String>| key.as_ref().and_then(|key| pins.order.get(key)).copied();
     for client in clients {
         let found = icons
@@ -546,7 +546,7 @@ fn merge(icons: &mut Vec<TrayIcon>, clients: Vec<Client>, pins: &snapshots::Pins
                 continue;
             }
             additional.push(TrayIcon {
-                id: client.id.clone(),
+                id: String::new(),
                 key: None,
                 name: String::new(),
                 application: None,
@@ -559,19 +559,19 @@ fn merge(icons: &mut Vec<TrayIcon>, clients: Vec<Client>, pins: &snapshots::Pins
         };
         icon.process = Some(client.recipient.process);
         if client.application.is_some() {
-            icon.application = client.application;
+            icon.application.clone_from(&client.application);
         }
-        if client.recipient.ready() {
-            icon.id = client.id;
+        if found.is_none() || client.recipient.ready() {
+            icon.id.clone_from(&client.id);
         }
         if icon.key.is_none() {
-            icon.key = client.key;
+            icon.key.clone_from(&client.key);
         }
         if !client.tip.trim().is_empty() {
-            icon.name = client.tip;
+            icon.name.clone_from(&client.tip);
         }
         if client.picture.is_some() {
-            icon.picture = client.picture;
+            icon.picture.clone_from(&client.picture);
             icon.plain = client.plain;
         }
     }
@@ -831,13 +831,13 @@ mod tests {
         for (position, expected) in [(77, 2), (12, 1), (1, 0)] {
             pins.order.insert(REMOVAL.into(), position);
             let mut icons = vec![device()];
-            merge(&mut icons, clients.clone(), &pins);
+            merge(&mut icons, &clients, &pins);
             let usb = icons.remove(expected);
             assert_eq!(usb.id, REMOVAL);
             assert!(usb.plain && usb.promoted);
             assert_eq!(usb.picture.as_ref(), Some(&picture));
             let mut unplugged = Vec::new();
-            merge(&mut unplugged, clients.clone(), &pins);
+            merge(&mut unplugged, &clients, &pins);
             assert_eq!(icons, unplugged);
             assert_eq!(icons[0].id, "calendar");
             assert_eq!(icons[1].id, "chat");
@@ -845,7 +845,7 @@ mod tests {
         pins.order.remove(REMOVAL);
         pins.removal = None;
         let mut icons = vec![device()];
-        merge(&mut icons, clients, &pins);
+        merge(&mut icons, &clients, &pins);
         assert_eq!(icons[2].id, REMOVAL);
         assert!(icons[2].picture.is_none());
     }

@@ -1,5 +1,4 @@
-//! The glass bar along the edge of the screen. It lays its parts out again after every change and paints only those
-//! that look different.
+//! The glass bar along the edge of the screen. The clock and load figures change in place.
 
 use crate::apps;
 use crate::menu::{Item as Entry, Menu};
@@ -151,6 +150,7 @@ pub struct Bar {
     slim: bool,
     spots: Vec<Spot>,
     row_at: Option<Instant>,
+    graphics_available: bool,
     melted: bool,
     pub(crate) buttons: apps::Buttons,
     hover: apps::Hover,
@@ -183,6 +183,7 @@ impl Bar {
             slim,
             spots: Vec::new(),
             row_at: None,
+            graphics_available: false,
             melted: false,
             buttons: apps::Buttons::default(),
             hover: apps::Hover::default(),
@@ -504,8 +505,10 @@ impl Bar {
             }
         }
         (self.spots, self.rest) = (spots, rest);
+        self.graphics_available = cx.state.graphics_available;
         self.touch(cx);
-        self.turn_dials(cx);
+        self.turn_gauges(cx);
+        self.turn_clock(cx);
         self.progress(cx);
     }
 
@@ -547,8 +550,8 @@ impl Bar {
         self.progress = next;
     }
 
-    fn turn_dials(&mut self, cx: &mut Cx) {
-        let Some(mut dials) = self.dials.take() else { return };
+    fn turn_gauges(&mut self, cx: &mut Cx) {
+        let Some(dials) = self.dials.as_mut() else { return };
         let body = |piece: &Piece| self.spots.iter().find(|spot| spot.piece == *piece).map(|spot| spot.body);
         // While somebody watches, the numbers come every second and the rings glide.
         let motion = if self.watching { Motion::new(400, Curve::EVEN) } else { Motion::AT_ONCE };
@@ -580,7 +583,11 @@ impl Bar {
             let place = on(LOWER, body.x + 22.0, 0.0, VALUE);
             dials.small.show(cx.stage, &mut dial.number, &gauge.number, Point { x: place.x, y: place.y });
         }
-        match body(&Piece::Clock) {
+    }
+
+    fn turn_clock(&mut self, cx: &mut Cx) {
+        let Some(dials) = self.dials.as_mut() else { return };
+        match self.spots.iter().find(|spot| spot.piece == Piece::Clock).map(|spot| spot.body) {
             Some(body) => {
                 let clock = Clock::of(cx.state);
                 let x = clock.begin(cx.canvas, body) + cx.canvas.width(&clock.before, bold(12.0));
@@ -589,7 +596,18 @@ impl Bar {
             }
             None => dials.clock.hide(),
         }
-        self.dials = Some(dials);
+    }
+
+    fn minute(&mut self, cx: &mut Cx) {
+        if let Some(index) = self.spots.iter().position(|spot| spot.piece == Piece::Clock) {
+            let spot = &self.spots[index];
+            let next = self.spot_of(Piece::Clock, spot.area, spot.body, &cx.view);
+            if next.look != spot.look {
+                cx.orders.repaint_area(Self::whole(spot));
+                self.spots[index] = next;
+            }
+        }
+        self.turn_clock(cx);
     }
 
     fn point_to(&mut self, piece: Option<Piece>, cx: &mut Cx) {
@@ -1031,6 +1049,10 @@ impl Panel for Bar {
     fn changed(&mut self, what: What, cx: &mut Cx) {
         match what {
             What::Moments => self.progress(cx),
+            // Only a card arriving or leaving can alter the row. Never bypass
+            // the grace period for a pending change to the buttons.
+            What::Load if self.row_at.is_none() && self.graphics_available == cx.state.graphics_available => self.turn_gauges(cx),
+            What::Clock if self.row_at.is_none() => self.minute(cx),
             What::Settings => {
                 self.settle(cx, false);
                 cx.orders.repaint();
@@ -1731,6 +1753,55 @@ mod tests {
         });
         assert_ne!(bar.anchor(&Piece::Start), Some(start));
         assert!(!shown.orders.commands.iter().any(|command| matches!(command, Command::TrayPlaces(_))));
+    }
+
+    #[test]
+    fn clock_and_load_updates_match_a_full_layout_even_while_a_card_leaves() {
+        let _turn = words::speak(Language::Korean);
+        let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
+        let mut state = demo::state(false);
+        let mut shown = shown(&state, 1920.0, false, &mut canvas);
+        let (mut bar, mut full) = (Bar::new(false), Bar::new(false));
+        shown.ask(&state, &mut canvas, |_, cx| {
+            bar.layers(cx);
+            full.layers(cx);
+        });
+        let start = Instant::now();
+        for (step, (what, minute, gpu)) in [
+            (What::Clock, 719, true),
+            (What::Clock, 720, true),
+            (What::Load, 720, false),
+            (What::Clock, 721, false),
+            (What::Load, 721, false),
+            (What::Load, 721, false),
+            (What::Load, 721, true),
+            (What::Load, 721, true),
+            (What::Load, 721, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            state.now.minute = minute;
+            state.graphics_available = gpu;
+            if matches!(what, What::Load) {
+                let load = state.load.as_mut().unwrap();
+                load.graphics = gpu.then_some(0.5);
+                load.processor = step as f32 / 8.;
+            }
+            shown.ask(&state, &mut canvas, |_, cx| {
+                cx.view.now = start + ROW_WAIT / 2 * step as u32;
+                *cx.orders = Orders::default();
+                bar.changed(what, cx);
+                let actual = std::mem::take(cx.orders);
+                full.settle(cx, true);
+                assert_eq!(actual.paint, cx.orders.paint);
+                assert_eq!(actual.wake, cx.orders.wake);
+                assert_eq!(bar.row_at, full.row_at);
+                assert!(bar.pieces().eq(full.pieces()));
+                let gauges = |bar: &Bar| bar.dials.as_ref().unwrap().gauges.iter().map(|d| d.shown).collect::<Vec<_>>();
+                assert_eq!(gauges(&bar), gauges(&full));
+            });
+        }
     }
 
     #[test]

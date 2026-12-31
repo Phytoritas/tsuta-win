@@ -421,6 +421,7 @@ impl Engines {
             self.programs.entry(key.clone()).or_insert_with(|| Arc::new(program));
             apps.push(App { key, name: pin.name.clone(), pin: Some(place), ..App::default() });
         }
+        let pinned_at = Pin::lookup(&self.pins);
         for entry in list.entries.iter().filter(|entry| entry.here) {
             let open = Open {
                 id: entry.window,
@@ -433,7 +434,7 @@ impl Engines {
                 here: entry.here,
                 monitor: entry.monitor,
             };
-            let pinned = Pin::place(&self.pins, &entry.program);
+            let pinned = pinned_at(&entry.program);
             let place = pinned.or_else(|| apps.iter().position(|app| app.key == entry.program.key));
             match place {
                 Some(place) => apps[place].windows.push(open),
@@ -446,11 +447,12 @@ impl Engines {
             self.programs.insert(key.clone(), entry.program.clone());
         }
         for call in &list.calls {
-            let pinned = Pin::place(&self.pins, &call.program);
+            let pinned = pinned_at(&call.program);
             if let Some(place) = pinned.or_else(|| apps.iter().position(|app| app.key == call.program.key)) {
                 apps[place].calls = true;
             }
         }
+        drop(pinned_at);
         let live = state.starts.is_some() && personal::allowed(self.keeps_room);
         for app in &mut apps {
             if live {
