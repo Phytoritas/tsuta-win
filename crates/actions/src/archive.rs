@@ -4,8 +4,44 @@ mod layout;
 pub(crate) mod pack;
 pub(crate) mod unpack;
 
-use crate::api::Failure;
-use std::path::Path;
+use crate::{
+    api::Failure,
+    native::{numbered, place},
+};
+use std::{
+    collections::{HashMap, HashSet},
+    ffi::{OsStr, OsString},
+    path::{Path, PathBuf},
+};
+
+/// Names only accumulate during planning. On the next collision with the same
+/// request, every smaller suffix is still taken. Keep checking new candidates
+/// against literal names and aliases, including those added in the meantime.
+#[derive(Default)]
+struct Names {
+    taken: HashSet<(usize, String)>,
+    next: HashMap<(usize, OsString, bool), u64>,
+}
+
+impl Names {
+    fn free(&mut self, around: usize, name: &OsStr, folder: bool) -> PathBuf {
+        let wanted = Path::new(name);
+        if self.taken.insert((around, place(wanted))) {
+            return wanted.to_owned();
+        }
+        let next = self
+            .next
+            .entry((around, name.to_owned(), folder))
+            .or_insert(2);
+        loop {
+            let candidate = numbered(wanted, folder, *next);
+            *next += 1;
+            if self.taken.insert((around, place(&candidate))) {
+                return candidate;
+            }
+        }
+    }
+}
 
 /// What an archive holds, without unpacking it.
 #[derive(Clone, Debug, PartialEq, Eq)]

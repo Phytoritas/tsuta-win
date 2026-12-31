@@ -3,7 +3,7 @@
 mod formats;
 use crate::api::{Table, Trouble};
 use calamine::{Data, Reader, Sheets};
-use std::io::Cursor;
+use std::{borrow::Cow, io::Cursor};
 
 const ROWS: usize = 50_000;
 const COLS: usize = 512;
@@ -136,14 +136,14 @@ fn empty(name: String) -> Table {
         truncated: false,
     }
 }
-fn decode(bytes: &[u8]) -> String {
+fn decode(bytes: &[u8]) -> Cow<'_, str> {
     if let Some((enc, n)) = encoding_rs::Encoding::for_bom(bytes) {
-        return enc.decode(&bytes[n..]).0.into_owned();
+        return enc.decode(&bytes[n..]).0;
     }
     if let Ok(s) = std::str::from_utf8(bytes) {
         return s.into();
     }
-    encoding_rs::EUC_KR.decode(bytes).0.into_owned()
+    encoding_rs::EUC_KR.decode(bytes).0
 }
 fn delimited(bytes: &[u8]) -> Result<Table, Trouble> {
     let data = decode(bytes);
@@ -192,8 +192,8 @@ fn delimited(bytes: &[u8]) -> Result<Table, Trouble> {
             .flexible(true)
             .from_reader(data.as_bytes());
         let mut cells = CELLS;
-        for row in reader.records() {
-            let row = row.map_err(|_| Trouble::Broken)?;
+        let mut row = csv::StringRecord::new();
+        while reader.read_record(&mut row).map_err(|_| Trouble::Broken)? {
             if t.rows.len() >= ROWS || row.len() > cells {
                 t.truncated = true;
                 break;
@@ -264,7 +264,8 @@ fn biff2(mut bytes: &[u8]) -> Result<Table, Trouble> {
                 payload
                     .get(1..=payload[0] as usize)
                     .ok_or(Trouble::Broken)?,
-            ),
+            )
+            .into_owned(),
             5 => if payload[0] == 0 { "FALSE" } else { "TRUE" }.into(),
             _ => continue,
         };
@@ -316,6 +317,15 @@ mod tests {
         .unwrap();
         assert!(t[0].heading);
         assert_eq!(t[0].rows, [["한글", "양"], ["A", "3%"]]);
+    }
+    #[test]
+    fn ragged_rows_keep_quoted_fields_and_their_own_width() {
+        let data = "\u{feff}잎,줄기,꽃\r\n\"1,2\",\r\n3\r\n";
+        let t = open(data.as_bytes()).unwrap();
+        assert_eq!(t[0].rows[0], ["잎", "줄기", "꽃"]);
+        assert_eq!(t[0].rows[1], ["1,2", ""]);
+        assert_eq!(t[0].rows[2], ["3"]);
+        assert!(!t[0].truncated);
     }
     #[test]
     fn excel_formats() {

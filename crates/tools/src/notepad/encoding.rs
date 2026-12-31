@@ -120,8 +120,12 @@ impl Encoding {
             }
             Self::Korean | Self::Western => {
                 let count = if self == Self::Korean && bytes.len() > 1 { 2 } else { 1 };
-                let text = self.decode(&bytes[..count]);
-                let ch = text.chars().next().unwrap_or(bad);
+                // Both code pages map to the BMP. Decode one character without
+                // allocating a String for each step through a legacy file.
+                let codec = if self == Self::Korean { EUC_KR } else { WINDOWS_1252 };
+                let mut units = [0xfffd; 2];
+                let _ = codec.new_decoder_without_bom_handling().decode_to_utf16(&bytes[..count], &mut units, true);
+                let ch = char::from_u32(units[0] as u32).unwrap_or(bad);
                 (ch, if ch == bad { 1 } else { count })
             }
             _ => {
@@ -137,6 +141,22 @@ impl Encoding {
                     (bad, 1)
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn legacy_scalars_match_decoding_including_incomplete_pairs() {
+    for first in 128..=255u8 {
+        for second in 0..=255u8 {
+            let pair = [first, second];
+            let expected = Encoding::Korean.decode(&pair).chars().next().unwrap();
+            let width = if expected == char::REPLACEMENT_CHARACTER { 1 } else { 2 };
+            assert_eq!(Encoding::Korean.scalar(&pair), (expected, width));
+        }
+        for codec in [Encoding::Korean, Encoding::Western] {
+            let expected = codec.decode(&[first]).chars().next().unwrap();
+            assert_eq!(codec.scalar(&[first]), (expected, 1));
         }
     }
 }

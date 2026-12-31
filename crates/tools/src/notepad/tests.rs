@@ -223,6 +223,36 @@ fn words_coalesce_without_crossing_a_save_or_a_move() {
 }
 
 #[test]
+fn edits_across_fragments_keep_offsets_and_line_breaks() {
+    let mut doc = Document::default();
+    let mut text = String::new();
+    let mut states = vec![text.clone()];
+    for (range, replacement) in [(0..0, "abc\r\ndef"), (1..1, "12"), (5..5, "!"), (2..7, "XYZ\r"), (3..4, ""), (0..2, "한글")] {
+        doc.replace(range.clone(), replacement).unwrap();
+        text.replace_range(range, replacement);
+        states.push(text.clone());
+    }
+    let check = |doc: &Document, expected: &str| {
+        assert_eq!(doc.text(0..doc.len()), expected);
+        for i in 0..=expected.len() {
+            let bytes = expected.as_bytes();
+            let newline = |c: &u8| matches!(*c, b'\r' | b'\n');
+            assert_eq!(doc.line_start(i), bytes[..i].iter().rposition(newline).map_or(0, |p| p + 1));
+            assert_eq!(doc.line_end(i), bytes[i..].iter().position(newline).map_or(bytes.len(), |p| i + p));
+        }
+    };
+    check(&doc, &text);
+    for expected in states.iter().rev().skip(1) {
+        doc.undo(false);
+        check(&doc, expected);
+    }
+    for expected in states.iter().skip(1) {
+        doc.undo(true);
+        check(&doc, expected);
+    }
+}
+
+#[test]
 fn transcode_and_fragmented_search_keep_file_offsets() {
     for codec in [Encoding::Utf8, Encoding::Le, Encoding::Be, Encoding::Korean] {
         let mut doc = Document::default();
