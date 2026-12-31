@@ -185,6 +185,46 @@ fn names_filters_sort_and_notifications() {
 }
 
 #[test]
+fn watch_follows_a_replacement_at_the_same_path() {
+    let tmp = Temp::new();
+    let path = tmp.0.join("here");
+    let replacement = tmp.0.join("new");
+    fs::create_dir(&path).unwrap();
+    fs::create_dir(&replacement).unwrap();
+    fs::write(replacement.join("new.csv"), b"one").unwrap();
+    let (files, rx) = engine();
+    let id = files.open_folder(&path, FolderView::default());
+    assert!(listing(&rx, id).entries.is_empty());
+    fs::rename(&path, tmp.0.join("old")).unwrap();
+    fs::rename(&replacement, &path).unwrap();
+    // The two renames are not atomic. A read between them can report the gap.
+    loop {
+        match next(&rx) {
+            FilesEvent::Folder {
+                id: got,
+                state: FolderState::Failed(failure),
+            } => {
+                assert_eq!(got, id);
+                assert_eq!(failure.reason, Reason::NotFound);
+            }
+            FilesEvent::Folder {
+                id: got,
+                state: FolderState::Listing(list),
+            } => {
+                assert_eq!(got, id);
+                assert_eq!(list.bytes, 3);
+                break;
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    // No more changes in the parent. Only the new watch can see this write.
+    fs::write(path.join("new.csv"), b"longer").unwrap();
+    assert_eq!(listing(&rx, id).bytes, 6);
+    files.close_folder(id);
+}
+
+#[test]
 fn long_path_ill_formed_utf16_and_nfd_search() {
     let temp = Temp::new();
     let p = temp.0.join("긴이름".repeat(55)).join("하위".repeat(40));

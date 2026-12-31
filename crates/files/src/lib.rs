@@ -142,6 +142,14 @@ impl Files {
         }
     }
 
+    /// Only these columns are in sight in the foreground window. Other columns
+    /// still follow changes, but can merge longer bursts before reading again.
+    pub fn set_visible_folders(&self, visible: &[FolderId]) {
+        for (id, handle) in self.state.folders.lock().unwrap().iter_mut() {
+            handle.set_visible(visible.contains(id));
+        }
+    }
+
     pub fn close_folder(&self, id: FolderId) {
         self.state.folders.lock().unwrap().remove(&id);
     }

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use trellis_actions::Actions;
 use trellis_actions::api::{ActionEvent, ClipboardFiles, Failure};
 use trellis_files::Files;
-use trellis_files::api::FilesEvent;
+use trellis_files::api::{FilesEvent, FolderId, FolderState};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
@@ -81,7 +81,17 @@ impl Results {
     }
 
     pub fn push(&self, event: Event) {
-        self.waiting.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(event);
+        // A modal operation can keep the window from draining its inbox. Each
+        // listing is a whole snapshot, not a delta. Keep the latest one per
+        // column, without crossing a failure, a first page or a file action.
+        let mut waiting = self.waiting.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let old = snapshot(&event).and_then(|id| {
+            let index = waiting.iter().rposition(|e| snapshot(e).is_none_or(|other| other == id))?;
+            (snapshot(&waiting[index]) == Some(id)).then(|| waiting.remove(index))
+        });
+        waiting.push(event);
+        drop(waiting);
+        drop(old);
         let window = self.window.load(Ordering::Acquire);
         if window != 0 && !self.announced.swap(true, Ordering::AcqRel) {
             self.post(window);
@@ -91,6 +101,48 @@ impl Results {
     fn post(&self, window: isize) {
         let _ = unsafe { PostMessageW(Some(HWND(window as *mut _)), WM_RESULTS, WPARAM(0), LPARAM(0)) };
     }
+}
+
+fn snapshot(event: &Event) -> Option<FolderId> {
+    match event {
+        Event::Files(FilesEvent::Folder { id, state: FolderState::Listing(list) }) if list.complete => Some(*id),
+        _ => None,
+    }
+}
+
+#[test]
+fn an_unread_folder_keeps_one_snapshot_without_crossing_actions() {
+    use trellis_files::api::Listing;
+    let results = Results::default();
+    let send = |id, revision| {
+        let list = Arc::new(Listing {
+            sections: vec![],
+            path: PathBuf::new(),
+            folders: 0,
+            files: 0,
+            bytes: 0,
+            entries: vec![],
+            complete: true,
+            revision,
+        });
+        let weak = Arc::downgrade(&list);
+        results.push(Event::Files(FilesEvent::Folder { id: FolderId(id), state: FolderState::Listing(list) }));
+        weak
+    };
+    let old = send(1, 1);
+    send(2, 1);
+    let first = send(1, 2);
+    assert!(old.upgrade().is_none());
+    results.push(Event::Changed(trellis_actions::api::ActionId(1)));
+    for revision in 3..=100 {
+        send(1, revision);
+    }
+    assert!(first.upgrade().is_some());
+    let events = results.take();
+    assert_eq!(events.iter().map(snapshot).collect::<Vec<_>>(), [Some(FolderId(2)), Some(FolderId(1)), None, Some(FolderId(1))]);
+    assert!(
+        matches!(&events[3], Event::Files(FilesEvent::Folder { state: FolderState::Listing(list), .. }) if list.revision == 100)
+    );
 }
 
 pub struct Engine {
