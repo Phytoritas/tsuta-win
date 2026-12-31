@@ -8,6 +8,7 @@ use crate::{
     column::{Column, PAGE, Plain, Section},
     index::{Index, Wide},
     journal,
+    ledger::Ledger,
     recent::Recent,
     source::Signals,
 };
@@ -24,14 +25,14 @@ use std::{
 // Version 6 adds transposed name rows, including visibility for folder searches.
 const VERSION: u32 = 6;
 const MAGIC: [u8; 8] = *b"TsutaIdx";
-const HEAD: usize = 48;
+pub(crate) const HEAD: usize = 48;
 /// Length and check sum in front of the tail.
 const TAIL_HEAD: usize = 16;
 /// No sound file comes near this.
 const LARGEST: u64 = 1 << 36;
 
 /// A quick check sum over four lanes of eight bytes.
-fn check(bytes: &[u8], seed: u64) -> u64 {
+pub(crate) fn check(bytes: &[u8], seed: u64) -> u64 {
     let mut lanes = lanes(seed);
     let (blocks, rest) = bytes.as_chunks::<32>();
     mix(&mut lanes, blocks);
@@ -139,8 +140,12 @@ impl Place {
     }
 
     /// The sum over the index, which a tail has to fit as well.
-    fn sum(&self) -> u64 {
+    pub(crate) fn sum(&self) -> u64 {
         self.number(32)
+    }
+
+    pub(crate) fn head(&self) -> &[u8; HEAD] {
+        &self.head
     }
 }
 
@@ -310,6 +315,9 @@ pub(crate) fn save(
     let result = written.and_then(|place| std::fs::rename(&fresh, file).map(|()| place));
     if result.is_err() {
         let _ = std::fs::remove_file(&fresh);
+    } else {
+        // It belongs to the index before. After a crash here its head tells the same.
+        Ledger::remove(file);
     }
     result
 }
@@ -374,6 +382,19 @@ pub(crate) struct Loaded {
     pub recent: Recent,
     pub bookmarks: Vec<(u32, Vec<u8>)>,
     pub place: Option<Place>,
+    /// How many changes the index had seen when it was written. Those of the ledger are newer.
+    pub written: u64,
+    pub ledger: Option<Ledger>,
+}
+
+impl Loaded {
+    /// Keeps the uses alone, for an index that has to be made again.
+    pub fn forget(&mut self) {
+        self.index = None;
+        self.place = None;
+        self.ledger = None;
+        self.bookmarks.clear();
+    }
 }
 
 /// The index of a file that this program has just written.
@@ -402,9 +423,22 @@ fn load_as(file: &Path, mapped: bool) -> Loaded {
     let mut loaded = Loaded::default();
     // Every failure means the same, that part has to be made again.
     let _ = read(file, mapped, &mut loaded);
+    if let (Some(index), Some(place)) = (&mut loaded.index, &loaded.place) {
+        loaded.written = index.altered;
+        match Ledger::read(file, place, index) {
+            Ok(None) => {}
+            Ok(Some((ledger, tail))) => {
+                loaded.bookmarks.clear();
+                if read_tail(&tail, &mut loaded).is_none() {
+                    loaded.index = None;
+                }
+                loaded.ledger = Some(ledger);
+            }
+            Err(()) => loaded.index = None,
+        }
+    }
     if loaded.index.is_none() {
-        loaded.bookmarks.clear();
-        loaded.place = None;
+        loaded.forget();
     }
     loaded
 }

@@ -351,9 +351,7 @@ fn keep(
             source.accepts_drives(bookmark)
         })
     {
-        loaded.index = None;
-        loaded.place = None;
-        loaded.bookmarks.clear();
+        loaded.forget();
     }
     // A bare marker is a memory checkpoint without any verified root.
     // After a crash, do not even briefly serve its unverified entries.
@@ -362,9 +360,7 @@ fn keep(
         .iter()
         .any(|(_, bytes)| bytes == crate::journal::PARTIAL)
     {
-        loaded.index = None;
-        loaded.place = None;
-        loaded.bookmarks.clear();
+        loaded.forget();
     }
     let index = loaded.index.take();
     let fresh = index.is_none();

@@ -29,6 +29,8 @@ const LATER: Duration = Duration::from_millis(1500);
 const LONGEST: Duration = Duration::from_secs(2);
 /// A change is reported within this time.
 const SETTLED: Duration = Duration::from_millis(400);
+/// While scan follows scan, the rest between them doubles up to this. One that comes alone never waits.
+const REST: Duration = Duration::from_secs(4);
 /// More single changes than this are cheaper to read as a whole.
 const MANY: usize = 20_000;
 /// Cap the UTF-16 buffers too. A long prefix is repeated in every absolute path.
@@ -181,6 +183,9 @@ pub(crate) struct Follower {
     wanted: Job,
     gathered: Gathered,
     scan: Option<JoinHandle<Vec<Failure>>>,
+    /// No new scan before.
+    rest: Instant,
+    pause: Duration,
     /// Start of coverage by a drive replay or the initial pass. For
     /// overflows only, never by itself a safe, saved bookmark.
     scanning_from: Vec<Mark>,
@@ -235,6 +240,8 @@ impl Follower {
             wanted: Job::default(),
             gathered: Gathered::default(),
             scan: None,
+            rest: Instant::now(),
+            pause: Duration::ZERO,
             scanning_from: Vec::new(),
             retries: HashMap::new(),
             retry_units: 0,
@@ -291,6 +298,7 @@ impl Follower {
                     .due
                     .into_iter()
                     .chain(self.retry_at)
+                    .chain((!self.wanted.is_empty()).then_some(self.rest))
                     .chain(self.later.filter(|_| !self.unfinished && self.is_level()))
                     .min()
                     .map(|due| due.saturating_duration_since(Instant::now()))
@@ -448,6 +456,7 @@ impl Follower {
             Wake::Done if self.desk.closed() => {}
             Wake::Done => {
                 if let Some(scan) = self.scan.take() {
+                    self.rest = Instant::now() + self.pause;
                     match scan.join() {
                         Ok(failures) => {
                             for failure in failures {
@@ -975,11 +984,18 @@ impl Follower {
             }
         }
         // While changes still pour in, reading would have to be repeated.
-        if self.wanted.is_empty() || self.gathered.due.is_some() {
+        if self.wanted.is_empty() || self.gathered.due.is_some() || Instant::now() < self.rest {
             return;
         }
         self.unfinished = true;
         let job = std::mem::take(&mut self.wanted);
+        // A scan that had to wait, or could start only just after the last, belongs to a long burst.
+        let begun = Instant::now();
+        self.pause = if begun.saturating_duration_since(self.rest) < SOON * 3 {
+            (self.pause * 2).clamp(SOON, REST)
+        } else {
+            Duration::ZERO
+        };
         // since() covers every changed directory on this drive up to at
         // least this position, or walks its roots in full. A burst during
         // that work should not enqueue the same long replay again. Never

@@ -968,6 +968,29 @@ fn changes_while_the_finder_was_closed_are_found() {
 }
 
 #[test]
+fn a_link_in_the_place_of_a_folder_leaves_nothing_of_it() {
+    let folder = Folder::new("replaced-by-link");
+    let root = folder.path().join("root");
+    let file = folder.path().join("index");
+    let place = root.join("place");
+    write(place.join("inner").join("harvest.txt"));
+    write(root.join("quiet").join("stays.txt"));
+    write(folder.path().join("elsewhere").join("foreign.txt"));
+    let watched = Watched::start(&file, &root);
+    watched.settled();
+    watched.expect("harvest", 1);
+    drop(watched);
+    fs::remove_dir_all(&place).expect("a removal");
+    crate::testing::junction(&place, &folder.path().join("elsewhere"));
+    let watched = Watched::start(&file, &root);
+    watched.expect("harvest", 0);
+    watched.settled();
+    watched.expect("place", 1);
+    watched.expect("foreign", 0);
+    watched.expect("stays", 1);
+}
+
+#[test]
 fn the_journal_spares_quiet_folders() {
     let folder = Folder::new("spare");
     let root = folder.path().join("root");

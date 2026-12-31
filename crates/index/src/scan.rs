@@ -104,6 +104,11 @@ impl Job {
                 continue;
             };
             touched.extend(changes.touched);
+            // A link can stand where a folder was. What that held is gone with it, and
+            // the look at the folder around it brings the link itself.
+            for link in changes.links.iter().filter(|link| plan.holds(link)) {
+                desk.deliver(Delivery::Gone(path_buf(link)));
+            }
             for folder in changes.arrived {
                 // Each root is read by itself, also one that came with a folder around it.
                 for root in plan

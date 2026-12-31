@@ -58,6 +58,19 @@ impl Drop for Folder {
     }
 }
 
+pub(crate) fn junction(link: &Path, target: &Path) {
+    use std::os::windows::process::CommandExt;
+    let made = std::process::Command::new("powershell.exe")
+        .creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0)
+        .args(["-NoProfile", "-NonInteractive", "-Command",
+            "$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path $env:LINK_PATH -Target $env:LINK_TARGET | Out-Null"])
+        .env("LINK_PATH", link)
+        .env("LINK_TARGET", target)
+        .output()
+        .expect("PowerShell");
+    assert!(made.status.success());
+}
+
 /// A failure scoped to one test's private tree and one kind of open.
 pub(crate) struct Denied(std::sync::Arc<Rule>);
 

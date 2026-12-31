@@ -169,7 +169,7 @@ fn wake_scanners() {
 #[derive(Default)]
 pub(crate) struct Signals {
     /// Saving the index must not become a change that asks for another save.
-    saving: Option<(Wide, [Wide; 4])>,
+    saving: Option<(Wide, [Wide; 5])>,
     closed: AtomicBool,
     quiet: Mutex<Option<Instant>>,
     resume: Condvar,
@@ -190,6 +190,7 @@ impl Signals {
                 [
                     path(file),
                     path(&file.with_extension("new")),
+                    path(&crate::ledger::beside(file)),
                     path(&file.with_added_extension(crate::saved::WORK[0])),
                     path(&file.with_added_extension(crate::saved::WORK[1])),
                 ],

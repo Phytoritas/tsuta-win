@@ -100,6 +100,8 @@ impl Port {
 
 /// Bytes for the changes of one folder while nobody looks. About a hundred names.
 const ROOM: usize = 16 * 1024;
+/// A whole drive has more of them. Too many for this cost a look at the journal.
+const DRIVE_ROOM: usize = 64 * 1024;
 
 /// How much of a folder a watch reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,12 +153,17 @@ impl Watch {
         let folder = disk::open_folder(path, FILE_FLAG_OVERLAPPED)?;
         unsafe { CreateIoCompletionPort(folder.0, Some(port.0.0), key, 0) }?;
         let ended = Owned(unsafe { CreateEventW(None, true, false, PCWSTR::null()) }?);
+        let room = if reach == Reach::Drive {
+            DRIVE_ROOM
+        } else {
+            ROOM
+        };
         let mut watch = Watch {
             folder,
             ended,
             path: path.to_vec(),
             reach,
-            room: vec![0; ROOM / 4].into_boxed_slice(),
+            room: vec![0; room / 4].into_boxed_slice(),
             overlapped: Box::default(),
             waiting: false,
         };
@@ -190,7 +197,7 @@ impl Watch {
             ReadDirectoryChangesW(
                 self.folder.0,
                 self.room.as_mut_ptr().cast(),
-                ROOM as u32,
+                size_of_val(&*self.room) as u32,
                 self.reach.recursive(),
                 changes,
                 None,
@@ -206,7 +213,7 @@ impl Watch {
     pub fn take(&mut self, bytes: u32) -> Option<Vec<Change>> {
         self.waiting = false;
         const NAME: usize = std::mem::offset_of!(FILE_NOTIFY_INFORMATION, FileName);
-        let end = (bytes as usize).min(ROOM);
+        let end = (bytes as usize).min(size_of_val(&*self.room));
         if end < NAME {
             return None;
         }

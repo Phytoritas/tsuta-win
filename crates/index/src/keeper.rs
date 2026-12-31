@@ -4,6 +4,7 @@ use crate::{
     disk::join,
     index::{Index, NONE, Wide, same_path},
     kind::Kind,
+    ledger::{self, Changes, Ledger},
     recent::Recent,
     saved::{self, Loaded, Place},
     source::{App, Delivery, Details, Listing, Signals},
@@ -20,6 +21,17 @@ use std::{
 const SPARE: usize = 6 << 20;
 /// The first change in a burst sets a deadline. More changes cannot move it.
 const SAVE_DELAY: Duration = Duration::from_secs(10 * 60);
+/// The same for adding the changes to the ledger, which writes little more than their paths.
+const NOTE_DELAY: Duration = Duration::from_secs(2 * 60);
+/// Below this size writing the index as a whole costs no more than looking after a ledger.
+#[cfg(not(test))]
+const LARGE: usize = 4 << 20;
+#[cfg(test)]
+const LARGE: usize = 1;
+/// A ledger grows up to a part of the index, so that a start never has much to repeat.
+const LEDGER: usize = 64 << 20;
+/// The most changes that wait in memory for a source to finish its reading.
+const WAITING: usize = 16 << 20;
 
 /// The index between those who read and the one who writes.
 pub(crate) struct Shelf {
@@ -90,6 +102,11 @@ impl Marks {
             .get(id as usize / 64)
             .is_some_and(|word| word >> (id % 64) & 1 == 1)
     }
+
+    fn first(&self) -> Option<u32> {
+        let at = self.0.iter().position(|&word| word != 0)?;
+        Some(at as u32 * 64 + self.0[at].trailing_zeros())
+    }
 }
 
 /// A source that is reading everything below some folders.
@@ -123,6 +140,12 @@ pub(crate) struct Keeper<'a> {
     bookmarks: Vec<(u32, Vec<u8>)>,
     /// Where the file ends its index, and the changes the index had seen by then.
     saved: Option<(Place, u64)>,
+    /// What was added beside the file since then.
+    ledger: Option<Ledger>,
+    /// What the ledger lacks. None when something changed that it cannot tell, such as the roots.
+    changes: Option<Changes>,
+    /// Programs by number with what opens them, until either changes.
+    programs: Option<Vec<(u32, Wide)>>,
     /// Whether uses or bookmarks are newer than the file.
     tail_changed: bool,
     settled: bool,
@@ -133,16 +156,8 @@ fn wide(path: &Path) -> Wide {
     path.as_os_str().encode_wide().collect()
 }
 
-fn split(path: &[u16]) -> Option<(&[u16], &[u16])> {
-    let gap = path.iter().rposition(|&unit| unit == 92)?;
-    // The root of a drive keeps its backslash, and the search ignores it elsewhere.
-    Some((&path[..gap], &path[gap + 1..]))
-}
-
 fn find_folder(index: &Index, path: &[u16]) -> Option<u32> {
-    index
-        .find_path(path)
-        .or_else(|| index.find_path(&[path, &[92]].concat()))
+    index.find_folder(path)
 }
 
 impl<'a> Keeper<'a> {
@@ -163,7 +178,10 @@ impl<'a> Keeper<'a> {
             sources,
             complete: HashSet::new(),
             bookmarks: loaded.bookmarks,
-            saved: loaded.place.map(|place| (place, altered)),
+            saved: loaded.place.map(|place| (place, loaded.written)),
+            ledger: loaded.ledger,
+            changes: Some(Changes::default()),
+            programs: None,
             tail_changed: false,
             settled: false,
             save_due: None,
@@ -200,14 +218,14 @@ impl<'a> Keeper<'a> {
             Delivery::Mounted(root) => {
                 let path = wide(&root.path);
                 let names: Vec<&str> = root.names.iter().map(String::as_str).collect();
-                self.shelf.write(|index| {
+                self.change_roots(|index| {
                     index.put_root(&names, &path, root.distance);
                 });
                 self.roots.entry(source).or_default().push(path);
                 true
             }
             Delivery::Roots(roots) => {
-                self.shelf.write(|index| {
+                self.change_roots(|index| {
                     for root in &roots {
                         let names: Vec<&str> = root.names.iter().map(String::as_str).collect();
                         index.put_root(&names, &wide(&root.path), root.distance);
@@ -249,9 +267,14 @@ impl<'a> Keeper<'a> {
                 false
             }
             Delivery::Shut(path) => {
+                let path = wide(&path);
                 let pass = self.passes.get_mut(&source);
+                let changes = &mut self.changes;
                 self.shelf.write(|index| {
-                    if let Some(id) = find_folder(index, &wide(&path)) {
+                    if let Some(id) = find_folder(index, &path) {
+                        if let Some(changes) = changes.as_mut().filter(|_| !index.is_shut(id)) {
+                            changes.shut(&path, true);
+                        }
                         index.shut(id, true);
                         // Journal replay can report a shut folder without
                         // a full walk of its parent. Forget its old contents.
@@ -335,8 +358,8 @@ impl<'a> Keeper<'a> {
 
     /// Entries below roots that no source has any more.
     fn forget_roots(&mut self) {
-        let known: Vec<&Wide> = self.roots.values().flatten().collect();
-        self.shelf.write(|index| {
+        let known: Vec<Wide> = self.roots.values().flatten().cloned().collect();
+        self.change_roots(|index| {
             let gone: Vec<u32> = index
                 .roots()
                 .iter()
@@ -352,6 +375,16 @@ impl<'a> Keeper<'a> {
         });
     }
 
+    /// Changes something that the ledger has no words for. The next save writes the whole index.
+    fn change_roots(&mut self, change: impl FnOnce(&mut Index)) {
+        let altered = self.altered();
+        self.shelf.write(change);
+        if self.altered() != altered {
+            self.changes = None;
+            self.programs = None;
+        }
+    }
+
     fn folder(&mut self, source: usize, path: &[u16], listing: &Listing, alone: bool) {
         // Only the keeper writes. The folder number survives a reader's turn, even
         // in a directory large enough to take many milliseconds in one go.
@@ -360,11 +393,15 @@ impl<'a> Keeper<'a> {
         let mut batch = 0usize;
         loop {
             let mut pass = self.passes.get_mut(&source);
+            let changes = &mut self.changes;
             let more = self.shelf.write(|index| {
                 if folder.is_none() {
                     let Some(id) = find_folder(index, path) else {
                         return false;
                     };
+                    if let Some(changes) = changes.as_mut().filter(|_| index.is_shut(id)) {
+                        changes.shut(path, false);
+                    }
                     index.shut(id, false);
                     if alone && let Some(pass) = &mut pass {
                         pass.looked.set(id);
@@ -376,9 +413,13 @@ impl<'a> Keeper<'a> {
                     let Some((name, details, hidden, away)) = items.next() else {
                         return false;
                     };
+                    let altered = index.altered;
                     let (id, _) =
                         index.put(folder, name, details.folder, details.size, details.modified);
                     index.visibility(id as usize, hidden, away);
+                    if let Some(changes) = changes.as_mut().filter(|_| index.altered != altered) {
+                        changes.put(&join(path, name), details, hidden, away);
+                    }
                     if let Some(pass) = &mut pass {
                         pass.seen.set(id);
                     }
@@ -388,6 +429,7 @@ impl<'a> Keeper<'a> {
             // Also check inside an unusually large directory. No disk work
             // occurs under the shelf's write lock.
             batch += 1;
+            self.bound_changes();
             if !more || batch.is_multiple_of(64) {
                 self.checkpoint(source);
             }
@@ -405,13 +447,19 @@ impl<'a> Keeper<'a> {
         let Some(pass) = self.passes.remove(&source) else {
             return;
         };
-        if !pass.folders.0.is_empty() || !pass.looked.0.is_empty() {
-            self.remove_missing(&pass);
+        let read = pass.folders.first().or_else(|| pass.looked.first());
+        if read.is_some() {
+            // What a folder holds always follows it, so nothing before the first one can be missing.
+            // For a new folder that leaves a few entries instead of the whole index.
+            let marks = [&pass.folders, &pass.looked, &pass.kept];
+            let first = marks.into_iter().filter_map(Marks::first).min();
+            let first = first.unwrap_or_default();
+            self.remove_missing(&pass, first);
             self.mark_used();
         }
     }
 
-    fn remove_missing(&mut self, pass: &Pass) {
+    fn remove_missing(&mut self, pass: &Pass, first: u32) {
         #[derive(Clone, Copy, PartialEq)]
         enum Side {
             Outside,
@@ -419,19 +467,19 @@ impl<'a> Keeper<'a> {
             Kept,
         }
         let missing = self.shelf.read(|index| {
-            let mut sides = vec![Side::Outside; index.len()];
+            let mut sides = vec![Side::Outside; index.len() - first as usize];
             let mut missing = Vec::new();
-            for id in 0..index.len() as u32 {
+            for id in first..index.len() as u32 {
                 if id % 16_384 == 0
                     && let Some(signals) = self.building
                 {
                     signals.yield_to_input();
                 }
                 let parent = index.parent[id as usize];
-                let around = if parent == NONE {
+                let around = if parent == NONE || parent < first {
                     Side::Outside
                 } else {
-                    sides[parent as usize]
+                    sides[(parent - first) as usize]
                 };
                 let read = around == Side::Inside || parent != NONE && pass.looked.has(parent);
                 let gone = read && !pass.seen.has(id) && index.exists(id);
@@ -439,7 +487,7 @@ impl<'a> Keeper<'a> {
                     missing.push(id);
                 }
                 // A shut folder holds nothing worth keeping, so it counts as read.
-                sides[id as usize] = if around == Side::Kept || pass.kept.has(id) {
+                sides[(id - first) as usize] = if around == Side::Kept || pass.kept.has(id) {
                     Side::Kept
                 } else if around == Side::Inside || pass.folders.has(id) {
                     Side::Inside
@@ -449,11 +497,20 @@ impl<'a> Keeper<'a> {
             }
             missing
         });
-        if !missing.is_empty() {
+        if let Some(&first) = missing.first() {
+            let changes = &mut self.changes;
             self.shelf.write(|index| {
+                if let Some(changes) = changes {
+                    // A folder takes along what it held.
+                    missing
+                        .iter()
+                        .filter(|&&id| missing.binary_search(&index.parent[id as usize]).is_err())
+                        .for_each(|&id| changes.gone(&index.path(id)));
+                }
                 missing.iter().for_each(|&id| index.remove(id));
-                index.sweep();
+                index.sweep_from(first);
             });
+            self.bound_changes();
         }
     }
 
@@ -531,6 +588,15 @@ impl<'a> Keeper<'a> {
     /// columns there can cost a gigabyte for one new name. Until we flush,
     /// keep BOTH the old columns and their old journal position on disk.
     fn autosave(&mut self, end: bool) {
+        if self.can_note() {
+            if self.is_ledger_full() || self.private() >= self.room() {
+                self.lean_on_file();
+            } else if self.tail_changed || self.changes.as_ref().is_some_and(|c| c.len() > 0) {
+                self.save_due
+                    .get_or_insert_with(|| Instant::now() + NOTE_DELAY);
+            }
+            return;
+        }
         let (count, bytes, private) = self.shelf.read(|index| {
             let memory = index.memory();
             (
@@ -573,14 +639,51 @@ impl<'a> Keeper<'a> {
         self.save_due.filter(|_| !self.is_reading())
     }
 
+    fn private(&self) -> usize {
+        let memory = self.shelf.read(Index::memory);
+        memory.names + memory.rest
+    }
+
+    /// How much changed memory is worth keeping rather than writing the index again.
+    fn room(&self) -> usize {
+        if self.can_note() {
+            (self.shelf.read(saved::footprint) / 8).clamp(SPARE, 128 << 20)
+        } else {
+            SPARE
+        }
+    }
+
+    /// Whether the file and a ledger together can tell what the index holds.
+    fn can_note(&self) -> bool {
+        self.building.is_none()
+            && !self.staged
+            && !self.is_reading()
+            && self.saved.is_some()
+            && self.changes.is_some()
+            && self.shelf.read(saved::footprint) >= LARGE
+    }
+
+    fn is_ledger_full(&self) -> bool {
+        let added = self
+            .ledger
+            .as_ref()
+            .map_or(0, |ledger| ledger.len() as usize);
+        let waiting = self.changes.as_ref().map_or(0, Changes::len);
+        added + waiting > (self.shelf.read(saved::footprint) / 8).min(LEDGER)
+    }
+
+    /// A long reading can change more than is worth keeping twice in memory.
+    fn bound_changes(&mut self) {
+        self.changes = self.changes.take().filter(|c| c.len() <= WAITING);
+    }
+
     /// Has the file take the place of the index in memory when much of it has changed.
     pub fn lean_on_file(&mut self) {
-        let private = |index: &Index| index.memory().names + index.memory().rest;
         // The numbers of a pass would lead elsewhere afterwards.
-        if !self.passes.is_empty() || self.shelf.read(private) < SPARE {
+        if !self.passes.is_empty() || (self.private() < self.room() && !self.is_ledger_full()) {
             return;
         }
-        self.save_if_changed();
+        self.save_whole();
         self.reopen();
     }
 
@@ -600,72 +703,63 @@ impl<'a> Keeper<'a> {
             index.altered = *altered;
             self.shelf.replace(index);
             self.staged = false;
+            self.programs = None;
             drop(renumber);
             self.mark_used();
         }
     }
 
     fn put(&mut self, path: &[u16], details: Details, hidden: bool, away: bool) {
-        let Some((folder, name)) = split(path) else {
-            return;
-        };
+        let changes = &mut self.changes;
         self.shelf.write(|index| {
-            // Entries of unknown folders lie in one that is left out or still to be read.
-            let folder = find_folder(index, folder).filter(|&folder| !index.is_shut(folder));
-            let Some(folder) = folder else { return };
-            let gone = index.gone();
-            let (id, _) = index.put(folder, name, details.folder, details.size, details.modified);
-            index.visibility(id as usize, hidden, away);
-            if index.gone() > gone {
-                index.sweep();
+            let altered = index.altered;
+            if let Some(old) = ledger::put(index, path, details, hidden, away) {
+                index.sweep_from(old);
+            }
+            if let Some(changes) = changes.as_mut().filter(|_| index.altered != altered) {
+                changes.put(path, details, hidden, away);
             }
         });
+        self.bound_changes();
     }
 
     fn gone(&mut self, path: &[u16]) {
+        let changes = &mut self.changes;
         let removed = self.shelf.write(|index| {
-            let id = index
-                .find_path(path)
-                .filter(|&id| index.parent[id as usize] != NONE)?;
-            let folder = index.kind(id) == Kind::Folder;
-            index.remove(id);
+            let (id, folder) = ledger::gone(index, path)?;
             if folder {
-                index.sweep();
+                index.sweep_from(id);
+            }
+            if let Some(changes) = changes {
+                changes.gone(path);
             }
             Some(())
         });
         if removed.is_some() {
+            self.bound_changes();
             self.compact_if_wasteful();
         }
     }
 
     fn renamed(&mut self, old: &[u16], new: &[u16]) {
-        let (Some((old_folder, _)), Some((new_folder, name))) = (split(old), split(new)) else {
-            return;
-        };
-        // Between two folders the entry is removed and read again in its new place.
-        if !same_path(old_folder, new_folder) {
-            return;
-        }
+        let changes = &mut self.changes;
         let done = self.shelf.write(|index| {
-            let id = index
-                .find_path(old)
-                .filter(|&id| index.parent[id as usize] != NONE)?;
-            if let Some(other) = index.find_path(new)
-                && other != id
-            {
-                index.remove(other);
-                index.sweep();
+            // Between two folders the entry is removed and read again in its new place.
+            if let Some(other) = ledger::renamed(index, old, new)? {
+                index.sweep_from(other);
             }
-            index.rename(id, name);
+            if let Some(changes) = changes {
+                changes.renamed(old, new);
+            }
             Some(())
         });
         if done.is_some() {
             for used in &mut self.recent.uses {
                 if same_path(&used.path, old) {
-                    used.path = join(new_folder, name);
+                    used.path = new.to_vec();
                 }
             }
+            self.bound_changes();
             self.compact_if_wasteful();
         }
     }
@@ -698,6 +792,8 @@ impl<'a> Keeper<'a> {
             true
         });
         if changed {
+            self.changes = None;
+            self.programs = None;
             self.mark_used();
         }
     }
@@ -711,20 +807,22 @@ impl<'a> Keeper<'a> {
     /// Finds the entries that were used lately. Their points fade from start to start.
     fn mark_used(&mut self) {
         let now = crate::finder::unix_now().clamp(0, i64::from(u32::MAX)) as u32;
+        let programs = &mut self.programs;
         let used = self.shelf.read(|index| {
-            let mut apps = Vec::new();
             self.recent
                 .uses
                 .iter()
                 .filter_map(|known| {
                     let id = index.find_path(&known.path).or_else(|| {
-                        if apps.is_empty() {
-                            apps = app_ids(index, None)
+                        // This looks at every entry, and it is asked after each small walk.
+                        let programs = programs.get_or_insert_with(|| {
+                            app_ids(index, None)
                                 .into_iter()
                                 .filter_map(|id| Some((id, index.opens(id)?)))
-                                .collect();
-                        }
-                        apps.iter()
+                                .collect()
+                        });
+                        programs
+                            .iter()
                             .find(|(_, opens)| same_path(opens, &known.path))
                             .map(|&(id, _)| id)
                     })?;
@@ -749,7 +847,7 @@ impl<'a> Keeper<'a> {
                     // A missing drive, a full disk or a reader arriving during
                     // the save must not turn every change into a full rewrite.
                     self.next_pack = altered.saturating_add(4096);
-                    self.save_if_changed();
+                    self.save_whole();
                     self.reopen();
                 }
             } else {
@@ -765,11 +863,42 @@ impl<'a> Keeper<'a> {
             // Searches go on while the copy is made.
             let fresh = self.shelf.read(Index::compact);
             self.shelf.replace(fresh);
+            self.programs = None;
         }
     }
 
     /// Writes what is newer than the file. Only uses and bookmarks when the index is the same.
     pub fn save_if_changed(&mut self) {
+        if self.can_note() && self.unsaved() != 0 && !self.is_ledger_full() {
+            self.note();
+        } else {
+            self.save_whole();
+        }
+    }
+
+    /// Adds the changes to the ledger. The file stays as it is.
+    fn note(&mut self) {
+        self.save_due = None;
+        let (Some((place, _)), Some(changes)) = (&self.saved, &mut self.changes) else {
+            return;
+        };
+        if changes.len() == 0 && !self.tail_changed {
+            return;
+        }
+        let tail = saved::tail(&self.recent, &self.bookmarks);
+        let ledger = self
+            .ledger
+            .get_or_insert_with(|| Ledger::new(&self.file, place));
+        if ledger.add(place, changes, &tail).is_ok() {
+            changes.clear();
+            self.tail_changed = false;
+        } else {
+            // A full or missing disk. The changes wait in memory for the next attempt.
+            self.save_due = Some(Instant::now() + SAVE_DELAY);
+        }
+    }
+
+    fn save_whole(&mut self) {
         // Only a marked checkpoint may be written during an unfinished walk.
         // This applies to the journal in the tail as well as to the columns.
         if self.is_reading()
@@ -783,6 +912,7 @@ impl<'a> Keeper<'a> {
         self.save_due = None;
         let tail = saved::tail(&self.recent, &self.bookmarks);
         if self.unsaved() == 0
+            && self.ledger.is_none()
             && let Some((place, _)) = &self.saved
             && (!self.tail_changed || saved::save_tail(&self.file, place, &tail).is_ok())
         {
@@ -795,6 +925,8 @@ impl<'a> Keeper<'a> {
         // A full or missing disk costs a slower start next time, nothing else.
         if let Ok(saved) = result {
             self.saved = Some(saved);
+            self.ledger = None;
+            self.changes = Some(Changes::default());
             self.tail_changed = false;
         }
     }

@@ -5,13 +5,16 @@
 //! again takes a hundred times as long.
 
 use crate::{
-    disk::{Owned, path_buf, verbatim},
+    disk::{self, Owned, path_buf, verbatim},
     index::{Wide, same_path},
 };
-use std::{collections::HashSet, os::windows::ffi::OsStrExt};
+use std::{
+    collections::{HashMap, HashSet},
+    os::windows::ffi::OsStrExt,
+};
 use windows::{
     Win32::{
-        Foundation::HANDLE,
+        Foundation::{ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_PATH_NOT_FOUND, HANDLE},
         Storage::FileSystem::*,
         System::{IO::DeviceIoControl, Ioctl::*},
     },
@@ -91,6 +94,8 @@ pub(crate) struct Changes {
     pub touched: Vec<Wide>,
     /// They came to their place, so that everything below them is new.
     pub arrived: Vec<Wide>,
+    /// They came as links, which hold nothing themselves. The folders that hold them are touched.
+    pub links: Vec<Wide>,
 }
 
 /// What changed since a mark. None when the journal no longer reaches back that far.
@@ -119,6 +124,8 @@ pub(crate) fn since(
         | USN_REASON_BASIC_INFO_CHANGE;
     let mut touched = HashSet::new();
     let mut arrived = HashSet::new();
+    // The folders around those that came or changed their access.
+    let mut changed = HashMap::new();
     let mut request = READ_USN_JOURNAL_DATA_V0 {
         StartUsn: mark.next,
         ReasonMask: REASONS,
@@ -156,15 +163,12 @@ pub(crate) fn since(
             }
             touched.insert(record.ParentFileReferenceNumber);
             let came = record.Reason & (USN_REASON_FILE_CREATE | USN_REASON_RENAME_NEW_NAME) != 0;
-            if record.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0 {
-                if record.Reason & (USN_REASON_REPARSE_POINT_CHANGE | USN_REASON_SECURITY_CHANGE)
-                    != 0
-                {
-                    // A new link target or a denied directory need not
-                    // resolve by ID any more. Walk from its parent instead.
-                    arrived.insert(record.ParentFileReferenceNumber);
-                } else if came {
-                    arrived.insert(record.FileReferenceNumber);
+            let access =
+                record.Reason & (USN_REASON_REPARSE_POINT_CHANGE | USN_REASON_SECURITY_CHANGE) != 0;
+            if record.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0 && (came || access) {
+                arrived.insert(record.FileReferenceNumber);
+                if access {
+                    changed.insert(record.FileReferenceNumber, record.ParentFileReferenceNumber);
                 }
             }
             at += record.RecordLength as usize;
@@ -184,13 +188,26 @@ pub(crate) fn since(
     // A populated new directory occurs in both sets. Resolve its ID only
     // once: each lookup opens a handle and asks Windows for a final path.
     let mut changes = Changes::default();
+    let mut around = HashSet::new();
     for &number in touched.union(&arrived) {
         if stop() {
             return None;
         }
         // A folder that is gone again was noticed in the one that held it.
-        let Some(path) = path_of(drive.0, number).filter(|path| wanted(path)) else {
-            continue;
+        let path = match path_of(drive.0, number) {
+            Place::Folder(path) if wanted(&path) => path,
+            // Many tools leave a link beside every folder they make. Reading all
+            // around it each time would take far longer than the change is worth.
+            Place::Link(path) if wanted(&path) => {
+                changes.links.push(path);
+                continue;
+            }
+            // A denied folder need not tell its place. Walk from its parent instead.
+            Place::Unknown => {
+                around.extend(changed.get(&number));
+                continue;
+            }
+            _ => continue,
         };
         if arrived.contains(&number) {
             if touched.contains(&number) {
@@ -201,10 +218,25 @@ pub(crate) fn since(
             changes.touched.push(path);
         }
     }
+    for number in around {
+        if let Place::Folder(path) = path_of(drive.0, number)
+            && wanted(&path)
+        {
+            changes.arrived.push(path);
+        }
+    }
     Some(changes)
 }
 
-fn path_of(drive: HANDLE, number: u64) -> Option<Wide> {
+enum Place {
+    Folder(Wide),
+    Link(Wide),
+    Gone,
+    Unknown,
+}
+
+/// Where a folder is now. A link is not followed.
+fn path_of(drive: HANDLE, number: u64) -> Place {
     let id = FILE_ID_DESCRIPTOR {
         dwSize: size_of::<FILE_ID_DESCRIPTOR>() as u32,
         Type: FileIdType,
@@ -219,10 +251,41 @@ fn path_of(drive: HANDLE, number: u64) -> Option<Wide> {
             FILE_READ_ATTRIBUTES.0,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             None,
-            FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
         )
     };
-    real_path(&Owned(folder.ok()?))
+    let folder = match folder {
+        Ok(folder) => Owned(folder),
+        // Windows calls a number that is no longer in use invalid.
+        Err(error)
+            if [
+                ERROR_INVALID_PARAMETER,
+                ERROR_FILE_NOT_FOUND,
+                ERROR_PATH_NOT_FOUND,
+            ]
+            .iter()
+            .any(|code| error.code() == code.to_hresult()) =>
+        {
+            return Place::Gone;
+        }
+        Err(_) => return Place::Unknown,
+    };
+    let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
+    let told = unsafe {
+        GetFileInformationByHandleEx(
+            folder.0,
+            FileAttributeTagInfo,
+            (&raw mut tag).cast(),
+            size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+        )
+    };
+    match real_path(&folder) {
+        Some(path) if told.is_ok() && disk::away(tag.FileAttributes, tag.ReparseTag) => {
+            Place::Link(path)
+        }
+        Some(path) if told.is_ok() => Place::Folder(path),
+        _ => Place::Unknown,
+    }
 }
 
 /// Whether a path is the real one, without links on the way.
@@ -374,5 +437,31 @@ mod tests {
             ..mark
         };
         assert!(since(&wrong, &|| false, &|_| true).is_none());
+    }
+
+    #[test]
+    fn a_new_link_asks_for_a_look_and_not_for_a_walk_around_it() {
+        let folder = Folder::new("links");
+        let wide = |path: &std::path::Path| path.as_os_str().encode_wide().collect::<Wide>();
+        let (target, run) = (folder.path().join("target"), folder.path().join("run"));
+        std::fs::create_dir_all(run.join("kept")).expect("a folder");
+        std::fs::create_dir_all(&target).expect("a folder");
+        let Some(mark) = drive_of(&wide(&run)).and_then(|drive| now(&drive)) else {
+            return;
+        };
+        let link = run.join("current");
+        crate::testing::junction(&link, &target);
+        let Some(changes) = since(&mark, &|| false, &|_| true) else {
+            return;
+        };
+        let has = |list: &[Wide], path: &std::path::Path| {
+            list.iter().any(|known| same_path(known, &wide(path)))
+        };
+        assert!(has(&changes.links, &link) && has(&changes.touched, &run));
+        for path in [&run, &link, &target] {
+            assert!(!has(&changes.arrived, path), "{path:?}");
+        }
+        let places = changes.touched.iter().chain(&changes.arrived);
+        assert!(!places.into_iter().any(|path| same_path(path, &wide(&link))));
     }
 }

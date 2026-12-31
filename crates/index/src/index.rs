@@ -483,12 +483,29 @@ impl Index {
 
     /// Removes what lies in removed folders.
     pub fn sweep(&mut self) {
-        for id in 0..self.len() {
+        self.sweep_from(0);
+    }
+
+    /// The same when nothing before this entry was removed. What a folder holds always follows it,
+    /// so for a new folder this looks at a few entries instead of millions.
+    pub fn sweep_from(&mut self, first: u32) {
+        for id in first as usize..self.len() {
             let parent = self.parent[id];
             if parent != NONE && self.about[parent as usize] & KIND == GONE {
                 self.remove(id as u32);
             }
         }
+    }
+
+    /// Whether nothing lies around an entry.
+    pub fn is_top(&self, id: u32) -> bool {
+        self.parent[id as usize] == NONE
+    }
+
+    /// The entry of a folder. A path that was split has lost the backslash of a drive.
+    pub fn find_folder(&self, path: &[u16]) -> Option<u32> {
+        self.find_path(path)
+            .or_else(|| self.find_path(&[path, &[92]].concat()))
     }
 
     /// Whether every byte and slot belongs to an entry, so that the columns can be written as they are.
