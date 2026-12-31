@@ -197,6 +197,8 @@ pub(crate) struct Follower {
     owed: Owed,
     later: Option<Instant>,
     checking: bool,
+    /// What the last run still owed is looked at before anything is called finished.
+    owing: bool,
     changed: bool,
     around_missing: bool,
     unfinished: bool,
@@ -251,7 +253,8 @@ impl Follower {
             retry_units: 0,
             retry_at: None,
             delay: SOON,
-            later: (!owed.is_empty()).then(|| Instant::now() + SOON),
+            later: None,
+            owing: !owed.is_empty(),
             owed,
             checking: false,
             changed: false,
@@ -313,7 +316,10 @@ impl Follower {
                     .map(|due| due.saturating_duration_since(Instant::now()))
             };
             let wake = self.port.wait(wait);
-            if wake == Wake::Nothing && self.unfinished && self.is_level() && !self.desk.closed() {
+            let idle = wake == Wake::Nothing && self.unfinished && self.is_level();
+            if idle && !self.desk.closed() && std::mem::take(&mut self.owing) {
+                self.check_owed();
+            } else if idle && !self.desk.closed() {
                 self.unfinished = false;
                 self.delay = SOON;
                 self.checking = false;
@@ -351,17 +357,7 @@ impl Follower {
                     && self.is_level()
                     && self.later.is_some_and(|due| due <= Instant::now())
                 {
-                    self.later = None;
-                    self.checking = true;
-                    self.unfinished = true;
-                    if self.around_missing {
-                        self.watch_around();
-                    }
-                    self.changed = !self.owed.is_empty();
-                    for path in std::mem::take(&mut self.owed).into_paths(&self.plan) {
-                        self.revisit(path, true);
-                    }
-                    self.gathered.due = Some(Instant::now());
+                    self.check_owed();
                 }
                 if self.gathered.due.is_some_and(|due| due <= Instant::now()) {
                     self.pass_on();
@@ -372,6 +368,21 @@ impl Follower {
         if let Some(scan) = self.scan.take() {
             let _ = scan.join();
         }
+    }
+
+    /// Looks once more at everything that could not be read.
+    fn check_owed(&mut self) {
+        self.later = None;
+        self.checking = true;
+        self.unfinished = true;
+        if self.around_missing {
+            self.watch_around();
+        }
+        self.changed |= !self.owed.is_empty();
+        for path in std::mem::take(&mut self.owed).into_paths(&self.plan) {
+            self.revisit(path, true);
+        }
+        self.gathered.due = Some(Instant::now());
     }
 
     fn revisit(&mut self, path: Wide, added: bool) {
