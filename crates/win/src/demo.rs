@@ -214,6 +214,12 @@ pub fn state_of(screen: Option<Screen>, part: Part, dark: bool) -> State {
     state
 }
 
+/// A version that is newer than this program came out in the morning. Nobody has seen the news yet.
+pub fn new_version(state: &mut State) {
+    let morning = Moment { minute: 540, ..state.now };
+    state.updates = crate::updates::Updates::sample(when::seconds(morning) as u64);
+}
+
 /// The preview pictures and titles here are the ones used by search.
 pub fn switcher(state: &mut State, programs: usize, windows: usize) {
     tidy_monitors(state, "three", (3840, 2160), 2.0);

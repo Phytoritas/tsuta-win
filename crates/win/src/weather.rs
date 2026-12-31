@@ -2,14 +2,13 @@
 //! coordinates of that city leave this PC. The data are free for private use under CC BY 4.0, so the menu names
 //! their source.
 
-use crate::words;
+use crate::{web, words};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tsuta_index::{Date, Moment};
 use tsuta_ui::icons::Icon;
-use windows::Win32::Networking::WinHttp::*;
-use windows::core::{HSTRING, PCWSTR, Result, w};
+use windows::core::w;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct City {
@@ -193,7 +192,7 @@ pub struct Forecast {
 const FRESH: Duration = Duration::from_secs(30 * 60);
 const FILE: &str = "weather.json";
 
-fn seconds() -> u64 {
+pub(crate) fn seconds() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
@@ -260,7 +259,7 @@ pub fn kept(home: &Path) -> Option<Forecast> {
 /// Asks the service on a thread of its own and keeps the answer in a file.
 pub fn ask(home: PathBuf, city: City, answer: impl FnOnce(Option<Forecast>) + Send + 'static) {
     let work = move || {
-        let forecast = fetch(&city).ok().and_then(|text| read(&text, city));
+        let forecast = fetch(&city).and_then(|text| read(&text, city));
         if let Some(bytes) = forecast.as_ref().and_then(|forecast| serde_json::to_vec(forecast).ok()) {
             let _ = std::fs::create_dir_all(&home).and_then(|()| std::fs::write(home.join(FILE), bytes));
         }
@@ -304,50 +303,14 @@ fn read(text: &[u8], city: City) -> Option<Forecast> {
     (!hours.is_empty()).then_some(Forecast { city, asked: seconds(), date, current, hours, days, air })
 }
 
-/// Closes with the last user.
-struct Handle(*mut std::ffi::c_void);
-
-impl Handle {
-    fn new(made: *mut std::ffi::c_void) -> Result<Handle> {
-        if made.is_null() { Err(windows::core::Error::from_thread()) } else { Ok(Handle(made)) }
-    }
-}
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        let _ = unsafe { WinHttpCloseHandle(self.0) };
-    }
-}
-
-fn fetch(city: &City) -> Result<Vec<u8>> {
-    const MOST: usize = 256 * 1024;
+fn fetch(city: &City) -> Option<Vec<u8>> {
     let fields = "temperature_2m,apparent_temperature,weather_code,is_day";
-    let path = HSTRING::from(format!(
+    let path = format!(
         "/v1/forecast?latitude={:.2}&longitude={:.2}&current={fields},relative_humidity_2m,wind_speed_10m&hourly={fields}\
          &daily=temperature_2m_max,temperature_2m_min,sunrise,sunset&forecast_days=3&timezone=auto",
         city.latitude, city.longitude
-    ));
-    unsafe {
-        let automatic = WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
-        let session = Handle::new(WinHttpOpen(w!("TsutaWin/0.1"), automatic, PCWSTR::null(), PCWSTR::null(), 0))?;
-        WinHttpSetTimeouts(session.0, 8_000, 8_000, 8_000, 8_000)?;
-        let server = Handle::new(WinHttpConnect(session.0, w!("api.open-meteo.com"), INTERNET_DEFAULT_HTTPS_PORT, 0))?;
-        let (none, secure) = (PCWSTR::null(), WINHTTP_FLAG_SECURE);
-        let request = Handle::new(WinHttpOpenRequest(server.0, w!("GET"), &path, none, none, std::ptr::null(), secure))?;
-        WinHttpSendRequest(request.0, None, None, 0, 0, 0)?;
-        WinHttpReceiveResponse(request.0, std::ptr::null_mut())?;
-        let mut answer = Vec::new();
-        let mut piece = [0u8; 8 * 1024];
-        while answer.len() < MOST {
-            let mut read = 0;
-            WinHttpReadData(request.0, piece.as_mut_ptr().cast(), piece.len() as u32, &mut read)?;
-            if read == 0 {
-                break;
-            }
-            answer.extend_from_slice(&piece[..read as usize]);
-        }
-        Ok(answer)
-    }
+    );
+    web::get(w!("api.open-meteo.com"), &path, 256 * 1024)
 }
 
 #[cfg(test)]

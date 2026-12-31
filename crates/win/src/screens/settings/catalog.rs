@@ -326,7 +326,24 @@ pub(super) fn search(query: &str) -> Vec<Row> {
         add(Row::page(page, either(names[0], names[1])), &names);
     }
     for (page, aliases) in [
-        (Page::Tsuta, &["bar", "단축키", "shortcuts", "Alt+Tab", "분할", "snap", "Windows 대신", "shell", "바탕 화면 메뉴"][..]),
+        (
+            Page::Tsuta,
+            &[
+                "bar",
+                "단축키",
+                "shortcuts",
+                "Alt+Tab",
+                "분할",
+                "snap",
+                "Windows 대신",
+                "shell",
+                "바탕 화면 메뉴",
+                "새 버전",
+                "new version",
+                "츠타 윈 업데이트",
+                "Tsuta Win update",
+            ][..],
+        ),
         (Page::Detail("defaultapps"), &["메모장 기본 앱", "Notepad defaults", "txt", "md", "markdown", "log"]),
         (Page::Sound, &["음소거", "mute"]),
         (Page::Detail("apps-volume"), &["앱별 볼륨", "mixer"]),

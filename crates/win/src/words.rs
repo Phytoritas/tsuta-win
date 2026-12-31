@@ -10,6 +10,7 @@ pub fn copy_failed() -> &'static str {
     either("클립보드에 복사하지 못했어요", "Couldn’t copy to the clipboard.")
 }
 
+use crate::updates::Version;
 use tsuta_index::{Date, Moment};
 use tsuta_ui::emblems::Tone;
 
@@ -161,6 +162,12 @@ words! {
     no_weather: "날씨 끄기", "Turn weather off";
     weather_source: "날씨 자료 Open-Meteo.com", "Weather data by Open-Meteo.com";
     quit: "Tsuta Win 끝내기", "Quit Tsuta Win";
+    update_news: "새 버전 알려 주기", "Tell me about new versions";
+    update_source: "하루에 한 번 GitHub에서 확인", "Checks GitHub once a day";
+    update_check: "Tsuta Win 새 버전 확인", "Check for a new Tsuta Win";
+    update_checking: "확인하는 중", "Checking";
+    update_page: "새로운 기능 보기", "See what’s new";
+    update_skip: "이 버전 건너뛰기", "Skip this version";
 
     // Messages at the lower edge.
     key_taken: "Alt+Space는 다른 프로그램이 쓰고 있어요", "Another program uses Alt+Space";
@@ -172,6 +179,8 @@ words! {
     not_allowed: "Windows가 이 창을 바꾸지 못하게 했어요", "Windows did not let this window change";
     not_started: "프로그램을 시작하지 못했어요", "The program did not start";
     not_opened: "열지 못했어요", "It could not be opened";
+    up_to_date: "지금 버전이 최신이에요", "You have the latest version";
+    update_failed: "새 버전을 확인하지 못했어요", "Couldn’t check for a new version";
     noted: "할 일에 넣었어요", "Added to your tasks";
     planned: "일정에 넣었어요", "Added to your plans";
     calendars: "캘린더 연결", "Calendars";
@@ -315,6 +324,28 @@ pub fn feels(degrees: i32) -> String {
 /// 창 3개.
 pub fn windows(count: usize) -> String {
     if is_korean() { format!("창 {count}개") } else { format!("{count} windows") }
+}
+
+/// Tsuta Win 0.3.15 버전이 나왔어요.
+pub fn version_out(version: Version) -> String {
+    if is_korean() { format!("Tsuta Win {version} 버전이 나왔어요") } else { format!("Tsuta Win {version} is available") }
+}
+
+/// 새 버전 0.3.15, for a name.
+pub fn version_new(version: Version) -> String {
+    format!("{} {version}", either("새 버전", "New version"))
+}
+
+pub fn version_here(version: Version) -> String {
+    if is_korean() { format!("지금은 {version} 버전을 쓰고 있어요") } else { format!("You have {version}") }
+}
+
+pub fn version_skipped(version: Version) -> String {
+    if is_korean() {
+        format!("{version} 버전은 다시 알리지 않아요")
+    } else {
+        format!("You won’t hear about {version} again")
+    }
 }
 
 /// After windows were arranged, with the number of those Windows did not let us move and of those that are gone.

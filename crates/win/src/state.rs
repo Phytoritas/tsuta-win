@@ -6,6 +6,7 @@ use crate::notes::Notes;
 use crate::scenery::{Scene, Scenery};
 use crate::screens::Screen;
 use crate::settings::{Settings, ThemeChoice};
+use crate::updates::{Updates, Version};
 use crate::weather::{City, Weather};
 use crate::words;
 use std::collections::HashMap;
@@ -326,6 +327,7 @@ pub struct State {
     pub graphics_available: bool,
     pub programs: crate::screens::load::Programs,
     pub alerts: crate::alerts::Inbox,
+    pub updates: Updates,
     pub quiet: Quiet,
     /// Pinned clips first, then the newest.
     pub clips: Vec<Clip>,
@@ -383,6 +385,11 @@ impl State {
         shown
     }
 
+    /// The newer version the user wants to hear about. Like all news it stays away while the screen is shared.
+    pub fn new_version(&self) -> Option<Version> {
+        self.updates.news().filter(|_| self.settings.update_news && !self.tidying.sharing)
+    }
+
     /// Nobody has answered the card of the first start yet. A program that is only tried does not ask.
     pub fn is_new(&self) -> bool {
         self.starts.is_some() && !self.settings.welcomed
@@ -419,6 +426,7 @@ impl State {
             graphics_available: true,
             programs: Default::default(),
             alerts: Default::default(),
+            updates: Updates::default(),
             quiet: Quiet::Off,
             clips: Vec::new(),
             notes,
@@ -503,6 +511,8 @@ pub enum What {
     Load,
     Programs,
     Alerts,
+    /// What is known of a newer version.
+    Updates,
     Quiet,
     Clips,
     Notes,
@@ -767,6 +777,9 @@ pub enum Command {
     RestoreAlerts,
     /// The time to take it back is over.
     ForgetAlerts,
+    Updates(crate::updates::Wish),
+    /// Whether to ask for a newer version once a day.
+    UpdateNews(bool),
     NetworkSettings,
     BluetoothSettings,
     LocationSettings,

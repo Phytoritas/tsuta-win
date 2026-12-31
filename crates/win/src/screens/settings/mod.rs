@@ -412,6 +412,7 @@ impl Panel for Pane {
         ) || (what == What::Day && self.page == Page::Privacy)
             || (matches!(self.page, Page::Detail(_) | Page::Panel(_))
                 && matches!(what, What::Day | What::Clock | What::Alerts | What::Quiet | What::Clips | What::Input))
+            || (what == What::Updates && matches!(self.category(), Page::Tsuta | Page::System | Page::Control))
             || (what == What::Tray && self.page == Page::Detail("taskbar"))
             || (what == What::Find
                 && matches!(

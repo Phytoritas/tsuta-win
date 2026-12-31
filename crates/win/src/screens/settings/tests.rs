@@ -457,3 +457,28 @@ fn every_registered_system_destination_is_explicitly_available_in_the_hub() {
     assert!(!open_applet("../unknown.cpl"));
     assert!(!open_applet("Microsoft.Invalid"));
 }
+
+#[test]
+fn the_version_its_news_and_the_question_stand_together() {
+    use crate::updates::{Version, Wish as About};
+    let _turn = words::speak(Language::Korean);
+    for query in ["새 버전", "new version", "Tsuta Win update"] {
+        assert!(matches!(catalog::search(query)[0].act, Act::Go(Page::Tsuta)), "{query}");
+    }
+    for page in [Page::Tsuta, Page::About] {
+        let mut walk = Walk::new(page, 1280., 1000.);
+        let named = |walk: &Walk, name: &str| walk.named().iter().any(|n| n.name.contains(name));
+        assert!(named(&walk, &Version::own().to_string()));
+        walk.click(words::update_check());
+        assert!(matches!(walk.shown.orders.commands.pop(), Some(Command::Updates(About::Check))));
+        assert!(!named(&walk, words::update_page()));
+        crate::demo::new_version(&mut walk.state);
+        walk.shown.ask(&walk.state, &mut walk.canvas, |p, cx| p.changed(What::Updates, cx));
+        walk.click(&words::version_out(walk.state.updates.newer().unwrap()));
+        assert!(matches!(walk.shown.orders.commands.pop(), Some(Command::Updates(About::Open))));
+        if page == Page::Tsuta {
+            walk.click(words::update_news());
+            assert!(matches!(walk.shown.orders.commands.pop(), Some(Command::UpdateNews(false))));
+        }
+    }
+}

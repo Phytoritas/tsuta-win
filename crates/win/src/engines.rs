@@ -10,6 +10,7 @@ mod links;
 mod personal;
 mod programs;
 mod tasks;
+mod updates;
 mod wallpaper;
 use crate::engine::{Attention, Engine, Reply};
 use crate::screens::Screen;
@@ -118,6 +119,8 @@ enum News {
     ColoursFailed(usize),
     Files(FilesEvent),
     Weather(Option<Forecast>),
+    /// The latest release. None when nobody could tell.
+    Updates(Option<crate::updates::Version>),
     AlertIcon(u64, String, Option<Arc<Picture>>),
     AlertAccess(u64, Result<(), tsuta_shell::system::alerts::Problem>),
     Look {
@@ -239,6 +242,8 @@ pub struct Engines {
     weather_asked: Option<Instant>,
     /// The user has just chosen a city and wants to know when that fails.
     weather_wanted: bool,
+    /// From then on GitHub may be asked for a newer version.
+    updates_at: Instant,
     tray_at: Instant,
     watch: Option<LoadWatch>,
     program_watch: programs::Watch,
@@ -287,6 +292,7 @@ impl Engines {
             shell.start(Service::Bars);
         }
         state.moments.folders = kept.download_folders();
+        state.updates = kept.updates();
         let colours = colours::Colours::new(home, keeps_room);
         let pins = Pins::open(home);
         let (errands, waiting) = channel::<Errand>();
@@ -363,6 +369,7 @@ impl Engines {
             forecast: weather::kept(home),
             weather_asked: None,
             weather_wanted: false,
+            updates_at: Instant::now() + updates::FIRST,
             tray_at: Instant::now() + Duration::from_secs(2),
             watch: None,
             program_watch: Default::default(),
@@ -1190,6 +1197,7 @@ impl Engines {
                 self.see_weather(state);
                 reply.change(What::Weather);
             }
+            News::Updates(latest) => self.updates_answer(state, latest, reply),
             News::AlertAccess(visit, status) => self.alert_access_answer(state, visit, status, reply),
             News::AlertIcon(visit, app, icon) => {
                 if visit == state.alerts.visit
@@ -1731,6 +1739,7 @@ impl Engine for Engines {
             Command::AlertAccess => self.request_alert_access(state, &mut reply),
             Command::VisitAlerts(open) => self.visit_alerts(state, open, &mut reply),
             Command::Alert(wish) => self.ask_alerts(state, wish, &mut reply),
+            Command::Updates(wish) => self.update_wish(state, wish, &mut reply),
             Command::DismissAlerts(keys) => self.dismiss_alerts(state, &keys, &mut reply),
             Command::RestoreAlerts => self.restore_alerts(state, &mut reply),
             Command::ForgetAlerts => {
@@ -1885,6 +1894,9 @@ impl Engine for Engines {
         if reply.changed.contains(&What::Notes) {
             self.kept.keep_notes(&state.notes);
         }
+        if reply.changed.contains(&What::Updates) {
+            self.kept.keep_updates(&state.updates);
+        }
         reply
     }
 
@@ -1931,6 +1943,7 @@ impl Engine for Engines {
         if state.weather != before {
             reply.change(What::Weather);
         }
+        self.follow_updates(state, &mut reply);
         // The task manager can switch it off as well.
         self.own_entry(state, None);
         reply
@@ -2159,7 +2172,7 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     /// Engines without services. The window is nobody's, so no message arrives anywhere.
-    fn quiet() -> (Engines, State, PathBuf) {
+    pub(super) fn quiet() -> (Engines, State, PathBuf) {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let number = COUNT.fetch_add(1, Ordering::Relaxed);
         let home = std::env::temp_dir().join(format!("tsuta-win-engines-{}-{number}", std::process::id()));
@@ -2168,7 +2181,7 @@ mod tests {
     }
 
     /// A thread of the engines may still finish a file of its own in there.
-    fn away(home: &Path) {
+    pub(super) fn away(home: &Path) {
         let until = Instant::now() + Duration::from_secs(3);
         while let Err(error) = std::fs::remove_dir_all(home) {
             assert!(Instant::now() < until, "{error}");

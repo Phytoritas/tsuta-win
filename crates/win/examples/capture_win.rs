@@ -10,6 +10,7 @@
 //!     screen=connections [with=crowded|empty|hotspot|mixed]
 //!     screen=settings [part=control|system|display|sound|power|mouse|keyboard|apps|software|access|tsuta]
 //!     screen=load [part=cpu|ram|gpu|startup] [with=empty|crowded]
+//!     screen=alerts with=new-version, or without a screen for the mark on the bar
 //!     screen=snap [with=top|lit|keys|drag] or screen=plate
 //!     screen=picker [with=many|one|long|quarter] [size=900x1600]
 //!     screen=desktop [with=folder|file|program|bin|corner|keyboard] key:home key:right
@@ -149,6 +150,7 @@ fn main() -> Result<()> {
             }
         }
         Some("drawer") => demo::drawer(&mut state),
+        Some("new-version") => demo::new_version(&mut state),
         Some(which) if matches!(screen, Some(Screen::Connections | Screen::Settings)) => demo::connections(&mut state, which),
         Some(which @ ("desktops" | "crowded-desktops")) => demo::virtual_desktops(&mut state, which == "crowded-desktops"),
         Some(which) if screen == Some(Screen::Calendars) => demo::calendars(&mut state, which),
