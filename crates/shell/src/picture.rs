@@ -69,9 +69,8 @@ impl Picture {
 
     /// Icons come with colours that are not multiplied by alpha yet, which leaves bright cracks around their edges.
     /// No colour of a finished picture is brighter than its alpha.
-    fn multiplied(self) -> Picture {
-        let mut pixels = self.pixels.to_vec();
-        let all = pixels.as_chunks_mut::<4>().0;
+    fn multiplied(mut self) -> Picture {
+        let all = Arc::make_mut(&mut self.pixels).as_chunks_mut::<4>().0;
         if all.iter().all(|pixel| pixel[3] == 0) {
             // Old icons say nothing about what is see-through.
             all.iter_mut().for_each(|pixel| pixel[3] = 255);
@@ -92,10 +91,7 @@ impl Picture {
                 }
             }
         }
-        Picture {
-            pixels: pixels.into(),
-            ..self
-        }
+        self
     }
 
     /// Explorer sets an icon that has no large size into the middle of an empty frame.
@@ -190,19 +186,32 @@ impl Picture {
             return None;
         }
         let stride = self.width as usize * 4;
+        // The screen reader normally receives exactly the selected rectangle.
+        if area == whole && stride.checked_mul(self.height as usize) == Some(self.pixels.len()) {
+            return Some(self.clone());
+        }
         let (left, right) = (area.left as usize * 4, area.right as usize * 4);
         let rows = self
             .pixels
             .chunks_exact(stride)
             .skip(area.top as usize)
             .take(area.height() as usize);
-        let pixels: Vec<u8> = rows.flat_map(|row| &row[left..right]).copied().collect();
+        let width = right - left;
+        let mut pixels = blank(rows.len() * width);
+        for (to, row) in Arc::make_mut(&mut pixels).chunks_exact_mut(width).zip(rows) {
+            to.copy_from_slice(&row[left..right]);
+        }
         Some(Picture {
             width: area.width() as u32,
             height: area.height() as u32,
-            pixels: pixels.into(),
+            pixels,
         })
     }
+}
+
+// Fill the shared storage directly rather than copying a full frame out of a Vec.
+fn blank(bytes: usize) -> Arc<[u8]> {
+    std::iter::repeat_n(0, bytes).collect()
 }
 
 fn factory() -> Result<IWICImagingFactory> {
@@ -230,12 +239,12 @@ fn read(
         let format = &GUID_WICPixelFormat32bppPBGRA;
         let palette = WICBitmapPaletteTypeCustom;
         converter.Initialize(&source, format, WICBitmapDitherTypeNone, None, 0.0, palette)?;
-        let mut pixels = vec![0u8; width as usize * height as usize * 4];
-        converter.CopyPixels(std::ptr::null(), width * 4, &mut pixels)?;
+        let mut pixels = blank(width as usize * height as usize * 4);
+        converter.CopyPixels(std::ptr::null(), width * 4, Arc::make_mut(&mut pixels))?;
         Ok(Picture {
             width,
             height,
-            pixels: pixels.into(),
+            pixels,
         })
     }
 }
@@ -279,6 +288,9 @@ mod tests {
 
     #[test]
     fn a_part_is_cut_out() {
+        let image = squares();
+        let whole = image.cut(Rect::new(-1, -1, 6, 6)).unwrap();
+        assert!(Arc::ptr_eq(&whole.pixels, &image.pixels));
         let part = squares().cut(Rect::new(2, 1, 9, 2)).unwrap();
         assert_eq!((part.width, part.height), (2, 2));
         let blue: Vec<u8> = part.pixels.chunks(4).map(|pixel| pixel[0]).collect();

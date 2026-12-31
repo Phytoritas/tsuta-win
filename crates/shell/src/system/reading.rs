@@ -169,15 +169,14 @@ pub fn picture_of_screen(area: Rect) -> Result<Picture> {
         let _ = DeleteDC(canvas);
         ReleaseDC(Some(desktop), screen);
         // The screen has no alpha, which would read as fully transparent.
-        picture.map(|picture| Picture {
-            pixels: picture
-                .pixels
-                .as_chunks::<4>()
+        picture.map(|mut picture| {
+            for pixel in std::sync::Arc::make_mut(&mut picture.pixels)
+                .as_chunks_mut::<4>()
                 .0
-                .iter()
-                .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
-                .collect(),
-            ..picture
+            {
+                pixel[3] = 255;
+            }
+            picture
         })
     }
 }

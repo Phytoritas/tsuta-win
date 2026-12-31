@@ -61,9 +61,10 @@ struct Bar {
 impl Bar {
     fn new(list: &List, pins: &[Pin]) -> Self {
         let mut bar = Bar::default();
+        let pinned_at = Pin::lookup(pins);
         for entry in &list.entries {
             let mut program = (*entry.program).clone();
-            if let Some(place) = Pin::place(pins, &program) {
+            if let Some(place) = pinned_at(&program) {
                 program.key = pins[place].key();
             }
             let program = Arc::new(program);

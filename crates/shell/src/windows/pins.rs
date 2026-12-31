@@ -3,6 +3,7 @@
 use super::{Program, Start, Target};
 use crate::store;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -44,16 +45,66 @@ impl Pin {
         self.window_id.clone().unwrap_or_else(|| self.target.key())
     }
 
+    fn identifies(&self, id: &str) -> bool {
+        self.window_id
+            .as_ref()
+            .is_some_and(|known| known.eq_ignore_ascii_case(id))
+            || matches!(&self.target, Target::App(known) if known.eq_ignore_ascii_case(id))
+    }
+
+    /// Index a snapshot once for a batch of windows. Only narrow the candidates:
+    /// the tool arguments and the system Explorer path still have to match.
+    pub fn lookup(pins: &[Pin]) -> impl Fn(&Program) -> Option<usize> + '_ {
+        let mut by_key: HashMap<String, Vec<usize>> = HashMap::new();
+        for (place, pin) in pins.iter().enumerate() {
+            let mut key = pin.target.key();
+            key.make_ascii_lowercase();
+            by_key.entry(key).or_default().push(place);
+            if let Some(id) = &pin.window_id {
+                by_key
+                    .entry(id.to_ascii_lowercase())
+                    .or_default()
+                    .push(place);
+            }
+        }
+        move |program| {
+            if by_key.is_empty() {
+                return None;
+            }
+            let candidates = |key: &str| by_key.get(key).into_iter().flatten().copied();
+            if let Some(id) = &program.app_id
+                && let Some(place) =
+                    candidates(&id.to_ascii_lowercase()).find(|&i| pins[i].identifies(id))
+            {
+                return Some(place);
+            }
+            let key = program.key.to_ascii_lowercase();
+            let file = program
+                .path
+                .as_ref()
+                .map(|path| path.to_string_lossy().to_lowercase());
+            let path = file.as_deref().filter(|&path| path != key);
+            let explorer = file
+                .as_deref()
+                .is_some_and(|path| path.ends_with("explorer.exe"));
+            candidates(&key)
+                .chain(path.into_iter().flat_map(candidates))
+                .chain(
+                    explorer
+                        .then_some("microsoft.windows.explorer")
+                        .into_iter()
+                        .flat_map(candidates),
+                )
+                .filter(|&i| pins[i].covers(program))
+                .min_by_key(|&i| (pins[i].window_id.is_some(), i))
+        }
+    }
+
     /// Prefer the window's own shortcut. A profile without one shares the
     /// program's pin, or the first pin for that file if all are profiles.
     pub fn place(pins: &[Pin], program: &Program) -> Option<usize> {
         if let Some(id) = &program.app_id
-            && let Some(place) = pins.iter().position(|pin| {
-                pin.window_id
-                    .as_ref()
-                    .is_some_and(|known| known.eq_ignore_ascii_case(id))
-                    || matches!(&pin.target, Target::App(known) if known.eq_ignore_ascii_case(id))
-            })
+            && let Some(place) = pins.iter().position(|pin| pin.identifies(id))
         {
             return Some(place);
         }
@@ -257,6 +308,52 @@ mod tests {
             Pin::place(&pins, &Program::new(Some(r"C:\Other.exe".into()), None)),
             None
         );
+    }
+
+    #[test]
+    fn batch_lookup_keeps_profile_priority_and_path_checks() {
+        let profile = Pin {
+            window_id: Some("Profile.A".into()),
+            ..pin("browser")
+        };
+        let explorer = Pin {
+            target: Target::App("Microsoft.Windows.Explorer".into()),
+            ..pin("explorer")
+        };
+        let pins = [
+            profile,
+            pin("browser"),
+            pin("Éditor"),
+            explorer,
+            pin("tsuta-tools"),
+        ];
+        let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        let programs = [
+            Program::new(
+                Some(r"C:\Tools\browser.exe".into()),
+                Some("Profile.B".into()),
+            ),
+            Program::new(
+                Some(r"C:\Tools\browser.exe".into()),
+                Some("PROFILE.A".into()),
+            ),
+            Program::new(Some(r"C:\Tools\éditeur.exe".into()), None),
+            Program::new(Some(r"C:\Tools\ÉDITOR.exe".into()), Some("App".into())),
+            Program::new(Some(PathBuf::from(windows).join("EXPLORER.EXE")), None),
+            Program::new(Some(r"D:\Tools\explorer.exe".into()), None),
+            Program::new(
+                Some(r"C:\Tools\tsuta-tools.exe".into()),
+                Some(tsuta_takeover::Tool::Tasks.app_id().into()),
+            ),
+            Program::new(None, Some("profile.a".into())),
+        ];
+        for length in 0..=pins.len() {
+            let pins = &pins[..length];
+            let lookup = Pin::lookup(pins);
+            for program in &programs {
+                assert_eq!(lookup(program), Pin::place(pins, program));
+            }
+        }
     }
 
     #[test]
