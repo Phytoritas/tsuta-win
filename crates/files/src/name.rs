@@ -75,7 +75,10 @@ impl Reader {
         let Ok(lease) = self.gate.enter(dir, None) else {
             return;
         };
-        let result = scan::visit(dir, |entry, _| {
+        // Read the starting folder like a column. Asking for a large transfer
+        // in every subfolder slows down trees of many small directories.
+        let root = results.level == 1;
+        let accept = |entry: Entry, _: &[u16]| {
             if !self.ticket.current() || lease.cancelled() {
                 return false;
             }
@@ -100,7 +103,12 @@ impl Reader {
                 }
             }
             true
-        });
+        };
+        let result = if root {
+            scan::column(dir, accept)
+        } else {
+            scan::visit(dir, accept)
+        };
         if result.is_ok() && !lease.cancelled() {
             results.read += 1
         }

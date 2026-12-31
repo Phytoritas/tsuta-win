@@ -4,7 +4,7 @@ use crate::api::{
     SectionKind::{self, *},
 };
 use std::{
-    cmp::{Ordering, Reverse},
+    cmp::Reverse,
     collections::HashMap,
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
@@ -88,7 +88,7 @@ pub(super) fn arrange(
     shown: &mut Vec<usize>,
     entries: &[Entry],
     group: GroupBy,
-    compare: impl Fn(&usize, &usize) -> Ordering,
+    sort: impl Fn(&mut [usize]),
 ) -> Vec<Section> {
     let now = 116444736000000000
         + SystemTime::now()
@@ -124,7 +124,7 @@ pub(super) fn arrange(
     groups
         .into_iter()
         .map(|(kind, mut rows)| {
-            rows.sort_unstable_by(&compare);
+            sort(&mut rows);
             let section = Section {
                 kind,
                 start: shown.len(),

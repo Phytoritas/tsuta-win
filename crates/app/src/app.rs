@@ -1748,7 +1748,14 @@ impl App {
         let column = &mut shown.columns[index];
         column.reveal = Some(Reveal { names, rename, since, ..Reveal::default() });
         if let Some(listing) = column.listing.clone() {
+            let complete = listing.complete;
             let received = column.receive(listing);
+            // A busy watcher can be waiting to merge another burst. Don't leave the old name
+            // selected after an action has already returned its new name.
+            if complete && column.reveal.is_some() && !trellis_files::is_wsl(&column.path) {
+                let id = column.id;
+                self.engine.files.refresh_folder(id);
+            }
             if received.revealed {
                 self.revealed(self.tab, pane, index, received.rename);
             }

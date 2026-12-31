@@ -156,7 +156,8 @@ impl App {
                 let has_picture = |entry: &Entry| !entry.folder && Kind::of(&entry.name).has_thumbnail();
                 column.pictures = !column.only_folders && listing.entries.iter().any(has_picture);
                 let names = listing.entries.iter().take(3_000).map(|entry| entry.name.to_string_lossy());
-                let longest = names.map(|name| canvas.rough_width(&name, BODY_BOLD)).fold(0.0, f32::max);
+                let mut measure = canvas.rough_widths(BODY_BOLD);
+                let longest = names.map(|name| measure(&name)).fold(0.0, f32::max);
                 column.content = (longest + name_start(column.pictures) + 34.0 + dots[index]).ceil();
             }
             if fit == Some(index) {

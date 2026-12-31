@@ -98,8 +98,11 @@ impl App {
             let size = if listing.bytes > 0 { format!(" · {}", format::size(listing.bytes)) } else { String::new() };
             return (words().items_status)(count, &size, more);
         }
-        let sizes = shown.chosen().filter(|entry| !entry.folder).map(|entry| entry.size);
-        let bytes = sizes.fold(0, u64::saturating_add);
+        let bytes = if chosen == listing.entries.len() && shown.selection.chosen.last().is_some_and(|&row| row < chosen) {
+            listing.bytes
+        } else {
+            shown.chosen().filter(|entry| !entry.folder).map(|entry| entry.size).fold(0, u64::saturating_add)
+        };
         let size = if bytes > 0 { format!(" · {}", format::size(bytes)) } else { String::new() };
         (words().items_selected)(count, &format::count(chosen as u64), &size, more)
     }
