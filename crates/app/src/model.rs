@@ -2,7 +2,7 @@
 
 use crate::geometry::{Glide, Rect};
 use crate::lines::{Line, Lines, Tiles};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -54,24 +54,44 @@ impl Selection {
     /// when its file is gone. A folder that takes the name of a file is something else.
     pub fn follow(&mut self, old: &[Entry], new: &[Entry]) {
         let known = |row: usize| old.get(row).map(identity);
-        let chosen: HashSet<_> = self.chosen.iter().filter_map(|row| known(*row)).collect();
         let (lead, anchor) = (self.lead.and_then(known), self.anchor.and_then(known));
-        let mut wanted = chosen.clone();
-        wanted.extend(lead);
-        wanted.extend(anchor);
-        if wanted.is_empty() {
+        let last = new.len().checked_sub(1);
+        let locate = |file| new.iter().rposition(|entry| identity(entry) == file);
+        let place =
+            |found: Option<usize>, before: Option<usize>| found.or_else(|| before.zip(last).map(|(row, last)| row.min(last)));
+        // One file is the usual case. A scan needs neither a hash table nor a new set for an unchanged row.
+        if self.chosen.len() == 1 && self.chosen.first().copied() == self.lead && self.lead == self.anchor {
+            if let Some(file) = lead {
+                let found = locate(file);
+                if found != self.lead {
+                    self.chosen.clear();
+                    self.chosen.extend(found);
+                    self.lead = place(found, self.lead);
+                    self.anchor = self.lead;
+                }
+            }
             return;
         }
-        let rows = new.iter().enumerate().map(|(row, entry)| (identity(entry), row));
-        let rows: HashMap<_, usize> = rows.filter(|(entry, _)| wanted.contains(entry)).collect();
-        let last = new.len().checked_sub(1);
-        let place = |entry: Option<_>, before: Option<usize>| match entry.and_then(|entry| rows.get(&entry)) {
-            Some(row) => Some(*row),
-            None => before.zip(last).map(|(row, last)| row.min(last)),
-        };
-        self.lead = place(lead, self.lead);
-        self.anchor = place(anchor, self.anchor);
-        self.chosen = rows.iter().filter(|(entry, _)| chosen.contains(*entry)).map(|(_, row)| *row).collect();
+        let mut chosen: HashSet<_> = self.chosen.iter().filter_map(|row| known(*row)).collect();
+        if chosen.is_empty() && lead.is_none() && anchor.is_none() {
+            return;
+        }
+        self.lead = place(lead.and_then(locate), self.lead);
+        self.anchor = place(anchor.and_then(locate), self.anchor);
+        // A scan may encounter the same name twice. As for the keyboard position, keep the last one.
+        let mut rows = Vec::with_capacity(chosen.len());
+        for (row, entry) in new.iter().enumerate().rev() {
+            if chosen.is_empty() {
+                break;
+            }
+            if chosen.remove(&identity(entry)) {
+                rows.push(row);
+            }
+        }
+        rows.reverse();
+        if !self.chosen.iter().copied().eq(rows.iter().copied()) {
+            self.chosen = rows.into_iter().collect();
+        }
     }
 
     /// This choice after every row between two heights, counted in lines, changed sides.
@@ -243,6 +263,10 @@ impl Column {
         self.revision = listing.revision;
         self.failure = None;
         if let Some(old) = old {
+            // Size and timestamp changes alone don't affect the longest name or the icon gutter.
+            if self.measured == Some(old.revision) && old.entries.iter().map(identity).eq(listing.entries.iter().map(identity)) {
+                self.measured = Some(listing.revision);
+            }
             self.selection.follow(&old.entries, &listing.entries);
         }
         self.arrange();
@@ -749,6 +773,24 @@ mod tests {
     }
 
     #[test]
+    fn column_width_survives_a_save_but_not_a_rename() {
+        let mut column = column();
+        let old = listing(&["a.txt", "b.txt"], true);
+        column.receive(old.clone());
+        column.measured = Some(0);
+        let mut saved = (*old).clone();
+        saved.revision = 1;
+        saved.entries[0].size += 1;
+        column.receive(Arc::new(saved));
+        assert_eq!(column.measured, Some(1));
+        let mut renamed = (*old).clone();
+        renamed.revision = 2;
+        renamed.entries[1].name = "b.png".into();
+        column.receive(Arc::new(renamed));
+        assert_ne!(column.measured, Some(2));
+    }
+
+    #[test]
     fn the_choice_follows_the_names() {
         let mut column = column();
         column.receive(listing(&["가", "나", "다.txt", "라.txt"], true));
@@ -761,6 +803,21 @@ mod tests {
         assert!(column.selection.chosen.is_empty());
         column.receive(listing(&[], true));
         assert_eq!(column.selection.lead, None);
+    }
+
+    #[test]
+    fn a_duplicate_name_uses_the_last_matching_row_and_keeps_keyboard_positions() {
+        let old = listing(&["a.txt", "b.txt", "c.txt"], true);
+        let new = listing(&["b.txt", "a.txt", "a.txt"], true);
+        let mut sel = Selection::default();
+        sel.only(0);
+        sel.follow(&old.entries, &new.entries);
+        assert_eq!(sel.chosen, BTreeSet::from([2]));
+        assert_eq!((sel.lead, sel.anchor), (Some(2), Some(2)));
+        sel.all(3);
+        sel.follow(&old.entries, &new.entries);
+        assert_eq!(sel.chosen, BTreeSet::from([0, 2]));
+        assert_eq!((sel.lead, sel.anchor), (Some(2), Some(2)));
     }
 
     #[test]

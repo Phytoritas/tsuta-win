@@ -96,6 +96,7 @@ struct Window {
     state: RefCell<State>,
     /// A synchronous resize arrived while a command or picture held the state.
     resized: Cell<bool>,
+    minimized: Cell<bool>,
     drops: RefCell<Option<shell::DropRegistration>>,
     /// When the timer fires.
     timer: Cell<Option<Instant>>,
@@ -333,6 +334,7 @@ fn create(mut app: App, opening: Opening, warm: Option<ID3D11Device>) -> Result<
                 half: None,
             }),
             resized: Cell::new(false),
+            minimized: Cell::new(false),
             drops: RefCell::new(None),
             bin_watch: if detached || browser || system::trial() { 0 } else { watch_bin(handle) },
             timer: Cell::new(None),
@@ -829,10 +831,11 @@ impl Window {
         let hidden = state.app.hidden;
         let ready = state.surface.is_some();
         drop(state);
-        if dirty && !hidden {
+        let out_of_sight = hidden || self.minimized.get();
+        if dirty && !out_of_sight {
             let _ = unsafe { InvalidateRect(Some(self.handle), None, false) };
         } else {
-            self.wake_at(if ready || hidden { wake } else { Some(Instant::now() + Duration::from_secs(1)) });
+            self.wake_at(if ready || out_of_sight { wake } else { Some(Instant::now() + Duration::from_secs(1)) });
         }
         for request in requests {
             self.fulfil(request);
@@ -948,7 +951,9 @@ impl Window {
             }
             WM_TIMER if wparam.0 == TIMER => {
                 self.wake_at(None);
-                self.with(|state| match state.app.hidden {
+                // A minimized window has no drawable area. Waiting for paint to run a due task
+                // would keep rearming the timer for the same expired deadline.
+                self.with(|state| match state.app.hidden || self.minimized.get() {
                     true => state.app.tick(Instant::now()),
                     false => state.app.dirty = true,
                 });
@@ -970,6 +975,12 @@ impl Window {
                 self.with(|state| {
                     if state.app.hidden {
                         state.rest();
+                    } else if self.minimized.get() {
+                        // Keep the last surface for taskbar previews. The device may be drawing
+                        // another window, so leave its shared driver resources alone.
+                        state.canvas.rest();
+                        state.app.thumbnails.clear();
+                        state.app.asked_thumbnails.clear();
                     }
                 });
                 DONE
@@ -981,7 +992,9 @@ impl Window {
                 DONE
             }
             WM_SIZE => {
-                if wparam.0 as u32 == SIZE_MINIMIZED {
+                self.minimized.set(wparam.0 as u32 == SIZE_MINIMIZED);
+                if self.minimized.get() {
+                    unsafe { SetTimer(Some(handle), REST_TIMER, 5000, None) };
                     self.with(|state| state.app.engine.files.set_visible_folders(&[]));
                 } else {
                     let updated = self.with(|state| {

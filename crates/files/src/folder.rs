@@ -250,7 +250,9 @@ fn sort(entries: &mut [Entry], view: FolderView, previous: &mut Previous) -> Vec
         shown.sort_unstable_by(compare);
         Vec::new()
     } else {
-        groups::arrange(&mut shown, entries, view.group, compare)
+        groups::arrange(&mut shown, entries, view.group, |rows| {
+            rows.sort_unstable_by(compare)
+        })
     };
     previous.view = view;
     previous.order.clone_from(&shown);
@@ -273,6 +275,34 @@ enum Update {
 }
 
 impl Previous {
+    // An ungrouped listing already gives the exact Windows order, including its
+    // tie-breaks. Regrouping or reversing it doesn't need another set of sort keys.
+    fn rearrange(&mut self, old: &Listing, view: FolderView) -> Option<(Vec<Entry>, Vec<Section>)> {
+        let before = self.view;
+        if !old.complete
+            || before.group != GroupBy::None
+            || before.sort != view.sort
+            || before.show_hidden != view.show_hidden
+            || self.order.len() != old.entries.len()
+        {
+            return None;
+        }
+        let mut rows: Vec<_> = (0..old.entries.len()).collect();
+        if before.descending != view.descending {
+            rows[..old.folders].reverse();
+            rows[old.folders..].reverse();
+        }
+        let sections = if view.group == GroupBy::None {
+            Vec::new()
+        } else {
+            groups::arrange(&mut rows, &old.entries, view.group, |_| {})
+        };
+        let entries = rows.iter().map(|&i| old.entries[i].clone()).collect();
+        self.order = rows.into_iter().map(|i| self.order[i]).collect();
+        self.view = view;
+        Some((entries, sections))
+    }
+
     fn update(&mut self, entries: &[Entry], view: FolderView, old: &Listing) -> Option<Update> {
         if self.view != view
             || view.group == GroupBy::Modified
@@ -420,6 +450,11 @@ impl Session {
         let Some(FolderState::Listing(list)) = &self.last else {
             return;
         };
+        if let Some((entries, sections)) = self.previous.rearrange(list, self.view) {
+            let list = listing(entries, &self.path, sections, true, self.revision + 1);
+            self.send(FolderState::Listing(Arc::new(list)));
+            return;
+        }
         let mut entries = list.entries.clone();
         if self.view.show_hidden {
             entries.append(hidden);
@@ -808,6 +843,48 @@ fn a_changed_row_keeps_the_same_order_and_totals_as_a_full_sort() {
                 disk.swap(0, 1);
                 assert!(previous.update(&disk, view, &old).is_none());
             }
+        }
+    }
+}
+
+#[test]
+fn regrouping_keeps_folder_order_and_the_next_disk_permutation() {
+    let sample: Vec<_> = ["r10.png", "folder2", "r2.PNG", "folder10", "가", "나.txt"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| Entry {
+            name: name.into(),
+            folder: name.starts_with("folder"),
+            size: i as u64 % 2,
+            modified: FileTime(0),
+            created: FileTime(0),
+            attributes: 0,
+            hidden: false,
+            link: false,
+            online_only: false,
+        })
+        .collect();
+    for sort_by in [SortBy::Name, SortBy::Kind, SortBy::Size, SortBy::Modified] {
+        let view = FolderView {
+            sort: sort_by,
+            ..Default::default()
+        };
+        for group in [GroupBy::None, GroupBy::Extension, GroupBy::Modified] {
+            let mut previous = Previous::default();
+            let mut entries = sample.clone();
+            let sections = sort(&mut entries, view, &mut previous);
+            let old = listing(entries, Path::new("sample"), sections, true, 1);
+            let next = FolderView {
+                group,
+                descending: true,
+                ..view
+            };
+            let (entries, sections) = previous.rearrange(&old, next).unwrap();
+            let mut expected = sample.clone();
+            let mut full = Previous::default();
+            assert_eq!(sections, sort(&mut expected, next, &mut full));
+            assert_eq!(entries, expected);
+            assert_eq!(previous.order, full.order);
         }
     }
 }

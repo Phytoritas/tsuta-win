@@ -110,6 +110,9 @@ const BASELINE: f32 = 1.05;
 const UNLIMITED: f32 = 100_000.0;
 /// So many bytes pictures may take before those out of sight make room.
 const MOST_BYTES: usize = 224 << 20;
+// Each shaped line also owns DirectWrite allocations. A rapid scroll can see
+// thousands of different names before the old 240-frame window expires.
+const MAX_LAYOUTS: usize = 2048;
 
 struct Layout {
     text: Box<str>,
@@ -306,8 +309,9 @@ impl Canvas {
         self.scale = scale;
         self.frame += 1;
         let oldest = self.frame.saturating_sub(240);
-        if self.layouts.len() > 2_000 {
-            self.layouts.retain(|_, layout| layout.used.get() >= oldest);
+        if self.layouts.len() >= MAX_LAYOUTS {
+            let recent = self.frame.saturating_sub(2);
+            self.layouts.retain(|_, layout| layout.used.get() >= recent);
         }
         // A preview can be replaced on every opening. Once only the canvas
         // holds it, no caller can reuse its address to find the bitmap.
@@ -1530,6 +1534,26 @@ impl Canvas {
         composed(text).chars().map(|letter| self.advance(letter, style)).sum()
     }
 
+    /// Thousands of names in one column use the same style. Look up the common advances
+    /// just once, keeping the same order of additions as rough_width.
+    pub fn rough_widths(&mut self, style: Style) -> impl FnMut(&str) -> f32 + '_ {
+        let mut widths = [None; 130];
+        move |text| {
+            composed(text)
+                .chars()
+                .map(|letter| {
+                    let index = match letter {
+                        '\0'..='\x7f' => letter as usize,
+                        '가'..='힣' => 128,
+                        '\u{4E00}'..='\u{9FFF}' => 129,
+                        _ => return self.advance(letter, style),
+                    };
+                    *widths[index].get_or_insert_with(|| self.advance(letter, style))
+                })
+                .sum()
+        }
+    }
+
     /// The width of one character.
     pub fn advance(&mut self, letter: char, style: Style) -> f32 {
         // All syllables are as wide as each other, and so are all Chinese characters.
@@ -1603,7 +1627,9 @@ impl Canvas {
             return Some(layout.clone());
         }
         let layout = Rc::new(self.build(text, style, width, wrap)?);
-        self.layouts.insert(key, layout.clone());
+        if self.layouts.len() < MAX_LAYOUTS {
+            self.layouts.insert(key, layout.clone());
+        }
         Some(layout)
     }
 
@@ -1911,6 +1937,15 @@ fn trace(data: &str, filled: bool, sink: &ID2D1GeometrySink) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn column_widths_match_individual_measurements() {
+        let mut canvas = Canvas::new(Device::quick().unwrap()).unwrap();
+        let style = Style::new(14.0, Weight::Bold);
+        let names = ["한글 1.txt", "한글 11.txt", "한글 🙂", "植物の葉", "café", "é", "한글 1.txt"];
+        let widths = names.map(|name| canvas.rough_width(name, style));
+        assert_eq!(names.map(canvas.rough_widths(style)), widths);
+    }
 
     #[test]
     fn replacing_a_preview_keeps_only_the_pictures_still_in_use() {
