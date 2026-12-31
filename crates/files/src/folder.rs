@@ -27,13 +27,21 @@ use windows::{
 pub(crate) enum Command {
     View(FolderView),
     Refresh,
+    Visible(bool),
 }
 pub(crate) struct Handle {
     tx: Sender<Command>,
     wake: Option<Arc<Wake>>,
     closed: Arc<AtomicBool>,
+    visible: bool,
 }
 impl Handle {
+    pub fn set_visible(&mut self, visible: bool) {
+        if self.visible != visible {
+            self.visible = visible;
+            self.send(Command::Visible(visible));
+        }
+    }
     pub fn resume(&self) {
         if let Some(w) = &self.wake {
             w.signal()
@@ -200,28 +208,43 @@ fn reorder<T>(entries: &mut [T], order: &mut [usize]) {
     }
 }
 
-fn sort(entries: &mut [Entry], view: FolderView) -> Vec<Section> {
+fn compare(
+    x: &Entry,
+    y: &Entry,
+    view: FolderView,
+    kind: impl FnOnce() -> std::cmp::Ordering,
+    name: impl FnOnce() -> std::cmp::Ordering,
+) -> std::cmp::Ordering {
+    y.folder.cmp(&x.folder).then_with(|| {
+        let order = match view.sort {
+            SortBy::Name => std::cmp::Ordering::Equal,
+            SortBy::Size => x.size.cmp(&y.size),
+            SortBy::Modified => x.modified.cmp(&y.modified),
+            SortBy::Kind => kind(),
+        }
+        .then_with(name)
+        .then_with(|| x.name.cmp(&y.name));
+        if view.descending {
+            order.reverse()
+        } else {
+            order
+        }
+    })
+}
+
+fn sort(entries: &mut [Entry], view: FolderView, previous: &mut Previous) -> Vec<Section> {
     let parts = prepare(entries, view.sort == SortBy::Kind);
     let mut keys = Vec::with_capacity(entries.len());
     keys.extend(parts.iter().flat_map(Keys::pairs));
     let mut shown: Vec<_> = (0..entries.len()).collect();
     let compare = |&a: &usize, &b: &usize| {
-        let (x, y) = (&entries[a], &entries[b]);
-        y.folder.cmp(&x.folder).then_with(|| {
-            let order = match view.sort {
-                SortBy::Name => std::cmp::Ordering::Equal,
-                SortBy::Size => x.size.cmp(&y.size),
-                SortBy::Modified => x.modified.cmp(&y.modified),
-                SortBy::Kind => keys[a].1.cmp(keys[b].1),
-            }
-            .then_with(|| keys[a].0.cmp(keys[b].0))
-            .then_with(|| x.name.cmp(&y.name));
-            if view.descending {
-                order.reverse()
-            } else {
-                order
-            }
-        })
+        compare(
+            &entries[a],
+            &entries[b],
+            view,
+            || keys[a].1.cmp(keys[b].1),
+            || keys[a].0.cmp(keys[b].0),
+        )
     };
     let sections = if view.group == GroupBy::None {
         shown.sort_unstable_by(compare);
@@ -229,18 +252,97 @@ fn sort(entries: &mut [Entry], view: FolderView) -> Vec<Section> {
     } else {
         groups::arrange(&mut shown, entries, view.group, compare)
     };
+    previous.view = view;
+    previous.order.clone_from(&shown);
     reorder(entries, &mut shown);
     sections
 }
 
-fn listing(
-    mut entries: Vec<Entry>,
-    path: &Path,
+// A directory scan need not be in display order, or even the same order twice.
+// Keep only the permutation, and verify every name and type before using it.
+// Calendar groups can move even when no timestamp changed.
+#[derive(Default)]
+struct Previous {
     view: FolderView,
+    order: Vec<usize>,
+}
+
+enum Update {
+    Unchanged,
+    Ordered(Vec<Section>),
+}
+
+impl Previous {
+    fn update(&mut self, entries: &[Entry], view: FolderView, old: &Listing) -> Option<Update> {
+        if self.view != view
+            || view.group == GroupBy::Modified
+            || !old.complete
+            || self.order.len() != entries.len()
+            || old.entries.len() != entries.len()
+        {
+            return None;
+        }
+        let mut changed = false;
+        let mut moving = None;
+        for (row, (before, &i)) in old.entries.iter().zip(&self.order).enumerate() {
+            let after = &entries[i];
+            if before.name != after.name || before.folder != after.folder {
+                return None;
+            }
+            changed |= before != after;
+            let moves = match view.sort {
+                SortBy::Modified => before.modified != after.modified,
+                SortBy::Size => before.size != after.size,
+                _ => false,
+            };
+            if moves && moving.replace(row).is_some() {
+                return None;
+            }
+        }
+        if !changed {
+            return Some(Update::Unchanged);
+        }
+        // Everything except this one row is still sorted within its section.
+        let mut sections = old.sections.clone();
+        if let Some(row) = moving {
+            let range = sections
+                .iter()
+                .find(|s| (s.start..s.start + s.count).contains(&row))
+                .map_or(0..entries.len(), |s| s.start..s.start + s.count);
+            let row = row - range.start;
+            let group = &mut self.order[range];
+            let item = group[row];
+            let name = |entry: &Entry| key(&entry.name.encode_wide().collect::<Vec<_>>());
+            let earlier = |&i: &usize| {
+                let (x, y) = (&entries[i], &entries[item]);
+                compare(x, y, view, || unreachable!(), || name(x).cmp(&name(y))).is_lt()
+            };
+            let start = group[..row].partition_point(earlier);
+            if start != row {
+                group[start..=row].rotate_right(1);
+            } else {
+                let end = row + group[row + 1..].partition_point(earlier);
+                group[row..=end].rotate_left(1);
+            }
+        }
+        for section in &mut sections {
+            section.bytes = self.order[section.start..section.start + section.count]
+                .iter()
+                .map(|&i| &entries[i])
+                .filter(|e| !e.folder)
+                .fold(0u64, |sum, e| sum.saturating_add(e.size));
+        }
+        Some(Update::Ordered(sections))
+    }
+}
+
+fn listing(
+    entries: Vec<Entry>,
+    path: &Path,
+    sections: Vec<Section>,
     complete: bool,
     revision: u64,
 ) -> Listing {
-    let sections = sort(&mut entries, view);
     let (mut folders, mut bytes) = (0, 0u64);
     for entry in &entries {
         if entry.folder {
@@ -268,6 +370,8 @@ struct Session {
     view: FolderView,
     revision: u64,
     last: Option<FolderState>,
+    previous: Previous,
+    visible: bool,
 }
 impl Session {
     fn closed(&self) -> bool {
@@ -292,8 +396,22 @@ impl Session {
         self.last = Some(state.clone());
         (self.sink)(FilesEvent::Folder { id: self.id, state });
     }
-    fn publish(&mut self, entries: Vec<Entry>, complete: bool) {
-        let list = listing(entries, &self.path, self.view, complete, self.revision + 1);
+    fn publish(&mut self, mut entries: Vec<Entry>, complete: bool) {
+        let update = match &self.last {
+            Some(FolderState::Listing(old)) if complete => {
+                self.previous.update(&entries, self.view, old)
+            }
+            _ => None,
+        };
+        let sections = match update {
+            Some(Update::Unchanged) => return,
+            Some(Update::Ordered(sections)) => {
+                reorder(&mut entries, &mut self.previous.order.clone());
+                sections
+            }
+            None => sort(&mut entries, self.view, &mut self.previous),
+        };
+        let list = listing(entries, &self.path, sections, complete, self.revision + 1);
         self.send(FolderState::Listing(Arc::new(list)));
     }
 
@@ -365,11 +483,7 @@ impl Session {
                 unsafe {
                     WaitForMultipleObjects(&[wake.handle()], false, INFINITE);
                 }
-                for command in rx.try_iter() {
-                    if let Command::View(view) = command {
-                        self.view = view
-                    }
-                }
+                self.commands(&rx);
                 continue;
             }
             match gate.enter(&self.path, Some(wake.clone())) {
@@ -379,14 +493,22 @@ impl Session {
                     unsafe {
                         WaitForMultipleObjects(&[wake.handle()], false, timeout(Some(end)));
                     }
-                    for command in rx.try_iter() {
-                        if let Command::View(view) = command {
-                            self.view = view;
-                        }
-                    }
+                    self.commands(&rx);
                 }
             }
         }
+    }
+
+    fn commands(&mut self, rx: &Receiver<Command>) -> bool {
+        let mut refresh = false;
+        for command in rx.try_iter() {
+            match command {
+                Command::View(view) => self.view = view,
+                Command::Refresh => refresh = true,
+                Command::Visible(visible) => self.visible = visible,
+            }
+        }
+        refresh
     }
 
     // Never leave a handle or a retry timer on a WSL share. Even a dormant tab
@@ -396,12 +518,7 @@ impl Session {
         let mut refresh = true;
         while !self.closed() {
             let old = self.view;
-            for cmd in rx.try_iter() {
-                match cmd {
-                    Command::View(view) => self.view = view,
-                    Command::Refresh => refresh = true,
-                }
-            }
+            refresh |= self.commands(&rx);
             let mut due = None;
             if refresh && !gate.resting() {
                 match gate.enter(&self.path, Some(wake.clone())) {
@@ -441,29 +558,26 @@ impl Session {
         };
         let mut data = self.read(lease);
         let mut check = Instant::now() + RETRY;
-        let mut next_read = Instant::now();
-        let mut dirty = false;
+        let mut due = None;
+        let mut pace = Pace::default();
         while !self.closed() && !lease.cancelled() {
             let poll = remote
                 || watch.is_none()
                 || data.is_none()
                 || (parent.is_none() && self.path.parent().is_some());
-            let deadline = if dirty {
-                Some(next_read)
-            } else {
-                poll.then_some(check)
-            };
+            let deadline = due.or_else(|| poll.then_some(check));
             let mut handles = [wake.handle(), HANDLE::default(), HANDLE::default()];
             let mut len = 1;
             let mut parent_index = None;
-            if !dirty {
-                if let Some(w) = &watch {
-                    handles[len] = w.0;
-                    len += 1;
-                }
+            if due.is_none() {
+                // Check the parent first even if the old directory stays busy.
                 if let Some(p) = &parent {
                     parent_index = Some(len as u32);
                     handles[len] = p.0;
+                    len += 1;
+                }
+                if let Some(w) = &watch {
+                    handles[len] = w.0;
                     len += 1;
                 }
             }
@@ -474,12 +588,11 @@ impl Session {
             }
             let mut force = false;
             if result == WAIT_OBJECT_0 {
-                let old = self.view;
-                for cmd in rx.try_iter() {
-                    match cmd {
-                        Command::View(view) => self.view = view,
-                        Command::Refresh => force = true,
-                    }
+                let (old, visible) = (self.view, self.visible);
+                force = self.commands(rx);
+                if !visible && self.visible {
+                    force |= due.is_some() || poll;
+                    pace = Pace::default();
                 }
                 if !force
                     && self.view != old
@@ -488,7 +601,7 @@ impl Session {
                     self.change_view(hidden);
                 }
             } else if result == WAIT_TIMEOUT {
-                if !dirty {
+                if due.is_none() {
                     force = true;
                     if data.is_none() {
                         watch = None;
@@ -501,29 +614,25 @@ impl Session {
                 if !parent.as_ref().is_some_and(Watch::rearm) {
                     parent = None;
                 }
-                if data.is_none() || !self.path.is_dir() {
-                    watch = None;
-                    force = true;
-                }
-            } else if result.0 == 1 {
-                if !watch.as_ref().is_some_and(Watch::rearm) {
-                    watch = None;
-                }
-                // Merge the create and first write from a single file operation.
-                next_read = next_read.max(Instant::now() + Duration::from_millis(8));
-                dirty = true;
+                // A replacement may already exist at the same path. Reopen its
+                // watch before reading it, even if the path still looks valid.
+                watch = None;
+                due = Some(pace.changed(Instant::now(), self.visible));
+            } else if result.0 == len as u32 - 1 && watch.is_some() {
+                due = Some(pace.changed(Instant::now(), self.visible));
             } else {
                 // Broken redirects can invalidate notification handles.
                 watch = None;
                 parent = None;
-                check = Instant::now() + RETRY;
-                continue;
+                force = true;
             }
-            if force || (dirty && Instant::now() >= next_read) {
+            if force || due.is_some_and(|at| Instant::now() >= at) {
                 if self.closed() || lease.cancelled() {
                     return;
                 }
-                if watch.is_none() {
+                // While waiting, changes coalesce on the signalled handle.
+                // Rearm just before the scan so nothing during it is lost.
+                if watch.is_none() || (due.is_some() && !watch.as_ref().is_some_and(Watch::rearm)) {
                     watch = Watch::new(&self.path, false);
                 }
                 let start = Instant::now();
@@ -531,13 +640,41 @@ impl Session {
                 if data.is_none() {
                     watch = None;
                 }
-                let rest =
-                    (start.elapsed() * 3).clamp(Duration::from_millis(65), Duration::from_secs(2));
-                next_read = Instant::now() + rest;
+                pace.read(start, Instant::now());
                 check = Instant::now() + RETRY;
-                dirty = false;
+                due = None;
             }
         }
+    }
+}
+
+#[derive(Default)]
+struct Pace {
+    last: Option<Instant>,
+    rest: Duration,
+}
+impl Pace {
+    fn changed(&mut self, now: Instant, visible: bool) -> Instant {
+        // Merge the create and first write. A quiet folder never waits for
+        // the long interval left over from an earlier burst.
+        let first = now + Duration::from_millis(8);
+        let Some(last) = self
+            .last
+            .filter(|&end| now.duration_since(end) < Duration::from_millis(250))
+        else {
+            self.rest = Duration::ZERO;
+            return first;
+        };
+        let rest = if visible { self.rest } else { self.rest * 4 };
+        first.max(last + rest.min(Duration::from_secs(3)))
+    }
+
+    fn read(&mut self, start: Instant, end: Instant) {
+        let cost = (end.duration_since(start) * 3).min(Duration::from_secs(2));
+        self.rest = (self.rest * 2)
+            .clamp(Duration::from_millis(65), Duration::from_millis(750))
+            .max(cost);
+        self.last = Some(end);
     }
 }
 
@@ -582,6 +719,8 @@ pub(crate) fn open(
         closed: closed.clone(),
         revision: 0,
         last: None,
+        previous: Previous::default(),
+        visible: true,
     };
     let wake = match Wake::new() {
         Ok(w) => {
@@ -596,7 +735,97 @@ pub(crate) fn open(
             None
         }
     };
-    Handle { tx, closed, wake }
+    Handle {
+        tx,
+        closed,
+        wake,
+        visible: true,
+    }
+}
+
+#[test]
+fn a_changed_row_keeps_the_same_order_and_totals_as_a_full_sort() {
+    let sample: Vec<_> = [
+        "item10.csv",
+        "report.txt",
+        "item2.CSV",
+        "folder",
+        "item1.csv",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, name)| Entry {
+        name: name.into(),
+        folder: name == "folder",
+        size: i as u64,
+        modified: FileTime(i as u64),
+        created: FileTime(0),
+        attributes: 0,
+        hidden: false,
+        link: false,
+        online_only: false,
+    })
+    .collect();
+    for group in [GroupBy::None, GroupBy::Extension] {
+        for by in [SortBy::Name, SortBy::Kind, SortBy::Modified, SortBy::Size] {
+            for descending in [false, true] {
+                let view = FolderView {
+                    group,
+                    sort: by,
+                    descending,
+                    show_hidden: true,
+                };
+                let mut disk = sample.clone();
+                let mut previous = Previous::default();
+                let mut entries = disk.clone();
+                let sections = sort(&mut entries, view, &mut previous);
+                let mut old = listing(entries, Path::new("sample"), sections, true, 1);
+                assert!(matches!(
+                    previous.update(&disk, view, &old),
+                    Some(Update::Unchanged)
+                ));
+                for n in [u64::MAX, 0, 2, 3, 4] {
+                    disk[0].size = n;
+                    disk[0].modified = FileTime(n);
+                    disk[0].hidden = !disk[0].hidden;
+                    let Some(Update::Ordered(sections)) = previous.update(&disk, view, &old) else {
+                        panic!("missed a one-row change");
+                    };
+                    let mut entries = disk.clone();
+                    reorder(&mut entries, &mut previous.order.clone());
+                    let mut expected = disk.clone();
+                    let full = sort(&mut expected, view, &mut Previous::default());
+                    assert_eq!(entries, expected);
+                    assert_eq!(sections, full);
+                    old = listing(
+                        entries,
+                        Path::new("sample"),
+                        sections,
+                        true,
+                        old.revision + 1,
+                    );
+                }
+                disk.swap(0, 1);
+                assert!(previous.update(&disk, view, &old).is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn sustained_changes_slow_down_but_a_lone_change_does_not() {
+    let mut pace = Pace::default();
+    let mut now = Instant::now();
+    let first = pace.changed(now, true) - now;
+    assert_eq!(first, Duration::from_millis(8));
+    for expected in [65, 130, 260, 520, 750, 750] {
+        pace.read(now, now);
+        let due = pace.changed(now, true);
+        assert_eq!(due - now, Duration::from_millis(expected));
+        assert!(pace.changed(now, false) > due);
+        now = due;
+    }
+    assert_eq!(pace.changed(now, false) - now, first);
 }
 
 #[test]
@@ -617,14 +846,18 @@ fn parallel_keys_follow_their_own_rows() {
             }
         })
         .collect();
-    sort(&mut entries, FolderView::default());
+    sort(
+        &mut entries,
+        FolderView::default(),
+        &mut Previous::default(),
+    );
     assert!(entries.iter().enumerate().all(|(i, e)| i as u64 == e.size));
     let view = FolderView {
         sort: SortBy::Kind,
         descending: true,
         ..Default::default()
     };
-    sort(&mut entries, view);
+    sort(&mut entries, view, &mut Previous::default());
     assert!(
         entries
             .iter()

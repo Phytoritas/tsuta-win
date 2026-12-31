@@ -981,7 +981,9 @@ impl Window {
                 DONE
             }
             WM_SIZE => {
-                if wparam.0 as u32 != SIZE_MINIMIZED {
+                if wparam.0 as u32 == SIZE_MINIMIZED {
+                    self.with(|state| state.app.engine.files.set_visible_folders(&[]));
+                } else {
                     let updated = self.with(|state| {
                         state.app.maximized = wparam.0 as u32 == SIZE_MAXIMIZED;
                         state.app.dirty = true;
@@ -1020,9 +1022,13 @@ impl Window {
             }
             WM_ACTIVATE => {
                 if wparam.0 & 0xFFFF == WA_INACTIVE as usize {
-                    self.with(|state| state.app.left_alone());
+                    self.with(|state| {
+                        state.app.engine.files.set_visible_folders(&[]);
+                        state.app.left_alone();
+                    });
                 } else {
                     self.with(|state| {
+                        state.visible_folders(true);
                         state.app.see_usual_tone();
                         state.app.read_bin();
                     });
@@ -1827,6 +1833,25 @@ impl State {
         unsafe { SetCursor(LoadCursorW(None, shape).ok()) };
     }
 
+    fn visible_folders(&self, foreground: bool) {
+        let app = &self.app;
+        let mut visible = Vec::new();
+        if foreground && !app.hidden {
+            let tab = app.tab();
+            for (i, pane) in tab.panes.iter().enumerate() {
+                if (i == 1 && !tab.split) || app.find.as_ref().is_some_and(|find| find.pane == i) {
+                    continue;
+                }
+                for column in &pane.columns {
+                    if !column.area.overlap(pane.area).is_empty() {
+                        visible.push(column.id);
+                    }
+                }
+            }
+        }
+        app.engine.files.set_visible_folders(&visible);
+    }
+
     fn paint(&mut self, handle: HWND) {
         let mut area = RECT::default();
         let known = unsafe { GetClientRect(handle, &mut area) }.is_ok();
@@ -1835,16 +1860,16 @@ impl State {
             return;
         }
         let size = (area.right as u32, area.bottom as u32);
-        if self.draw(size).is_ok() {
-            return;
-        }
-        // At the start, and when the graphics card was reset, everything on it has to be made anew.
-        self.surface = None;
-        let made = self.build(handle, size).and_then(|()| self.draw(size));
-        if made.is_err() {
+        if self.draw(size).is_err() {
+            // At the start, and when the graphics card was reset, everything on it has to be made anew.
             self.surface = None;
-            self.app.dirty = false;
+            let made = self.build(handle, size).and_then(|()| self.draw(size));
+            if made.is_err() {
+                self.surface = None;
+                self.app.dirty = false;
+            }
         }
+        self.visible_folders(unsafe { GetForegroundWindow() == handle && !IsIconic(handle).as_bool() });
     }
 
     fn build(&mut self, handle: HWND, size: (u32, u32)) -> Result<()> {
