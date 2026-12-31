@@ -416,7 +416,7 @@ After its first start Windows knows the program by this name, so the Run dialog 
 
 ## Privacy and local files
 
-You don’t need an account, and the programs don’t track you. Trellis has no network code. Tsuta Win asks Open-Meteo for the weather only after you pick a city, sending the coordinates of that city. Choosing **Search the web** opens a search in your browser. If you connect a calendar, Tsuta Win talks to Google or Kakao directly and signs you in through your browser. Your clipboard history stays local. Pinned items survive a restart. Recording the day is off by default. When enabled, Pick up work keeps the last 30 days of activity on this PC.
+You don’t need an account, and the programs don’t track you. Trellis has no network code. Tsuta Win asks Open-Meteo for the weather only after you pick a city, sending the coordinates of that city. Once a day it asks GitHub whether a newer version is out. That request contains nothing that identifies you or your PC, though GitHub sees your IP address as with any web request. You can turn it off with **Tell me about new versions** in Settings. Choosing **Search the web** opens a search in your browser. If you connect a calendar, Tsuta Win talks to Google or Kakao directly and signs you in through your browser. Your clipboard history stays local. Pinned items survive a restart. Recording the day is off by default. When enabled, Pick up work keeps the last 30 days of activity on this PC.
 
 Tsuta Win uses `%LOCALAPPDATA%\Tsuta Win` by default.
 
@@ -428,8 +428,9 @@ Tsuta Win uses `%LOCALAPPDATA%\Tsuta Win` by default.
 | `clipboard\pinned.json`, `clipboard\*.png` | Pinned clips and their pictures |
 | `drawer.json`, `drawer\` | Items in Drawer and local copies of dropped content |
 | `desks\`, `days\` | Saved desks and the optional activity record |
-| `index.bin`, `index-tables.bin` | The local search index for your folders or all NTFS drives. The first full index can take several minutes to build in the background. Until then, results are incomplete. |
+| `index.bin`, `index-tables.bin`, `index.changes`, `index-tables.changes` | The local search index for your folders or all NTFS drives. The first full index can take several minutes to build in the background. Until then, results are incomplete. |
 | `weather.json`, `download-folders.json` | Cached forecast and recent destinations |
+| `updates.json` | Last check for a new version, and the versions you have seen or skipped |
 | `icons\`, `folder-icons.json`, `desktop-folders.json`, `place-icons.json` | Folder and location icons and the original values to restore |
 | `taskbar.json` | What to restore while the Windows taskbar is hidden |
 | `Tools\` | Tool settings and unsaved Notepad tabs |

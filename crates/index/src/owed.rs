@@ -12,7 +12,7 @@ const PREFIX: &[u8] = b"RetryV1\0";
 const LIMIT: usize = 1024;
 const UNITS: usize = 256 * 1024;
 
-#[derive(Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub(crate) struct Owed {
     paths: BTreeSet<Wide>,
     units: usize,

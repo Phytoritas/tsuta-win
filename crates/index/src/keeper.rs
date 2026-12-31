@@ -23,6 +23,11 @@ const SPARE: usize = 6 << 20;
 const SAVE_DELAY: Duration = Duration::from_secs(10 * 60);
 /// The same for adding the changes to the ledger, which writes little more than their paths.
 const NOTE_DELAY: Duration = Duration::from_secs(2 * 60);
+/// Changes that never stop are saved this often.
+#[cfg(not(test))]
+const PROGRESS: Duration = NOTE_DELAY;
+#[cfg(test)]
+const PROGRESS: Duration = Duration::ZERO;
 /// Below this size writing the index as a whole costs no more than looking after a ledger.
 #[cfg(not(test))]
 const LARGE: usize = 4 << 20;
@@ -150,6 +155,8 @@ pub(crate) struct Keeper<'a> {
     tail_changed: bool,
     settled: bool,
     save_due: Option<Instant>,
+    /// When the file last took the changes of a source that is never done.
+    noted: Instant,
 }
 
 fn wide(path: &Path) -> Wide {
@@ -185,6 +192,7 @@ impl<'a> Keeper<'a> {
             tail_changed: false,
             settled: false,
             save_due: None,
+            noted: Instant::now(),
         };
         keeper.mark_used();
         keeper
@@ -337,7 +345,34 @@ impl<'a> Keeper<'a> {
                 self.autosave(false);
                 false
             }
+            Delivery::Progress(bookmark) => {
+                self.keep_progress(source as u32, bookmark);
+                false
+            }
         }
+    }
+
+    /// Changes that never stop would put off every save, and the journal soon forgets where to go on.
+    fn keep_progress(&mut self, source: u32, bookmark: Vec<u8>) {
+        if self.building.is_some() {
+            return;
+        }
+        match self.bookmarks.iter_mut().find(|(n, _)| *n == source) {
+            Some((_, known)) if known.starts_with(crate::journal::PARTIAL) => return,
+            Some((_, known)) => *known = bookmark,
+            None => self.bookmarks.push((source, bookmark)),
+        }
+        self.tail_changed = true;
+        if self.noted.elapsed() < PROGRESS || !self.passes.is_empty() {
+            return;
+        }
+        if self.fits_ledger() && !self.is_ledger_full() && self.private() < self.room() {
+            self.note();
+        } else {
+            self.write_whole();
+            self.reopen();
+        }
+        self.noted = Instant::now();
     }
 
     fn keep_bookmark(&mut self, source: u32, bookmark: Vec<u8>) {
@@ -646,7 +681,7 @@ impl<'a> Keeper<'a> {
 
     /// How much changed memory is worth keeping rather than writing the index again.
     fn room(&self) -> usize {
-        if self.can_note() {
+        if self.fits_ledger() {
             (self.shelf.read(saved::footprint) / 8).clamp(SPARE, 128 << 20)
         } else {
             SPARE
@@ -655,9 +690,12 @@ impl<'a> Keeper<'a> {
 
     /// Whether the file and a ledger together can tell what the index holds.
     fn can_note(&self) -> bool {
+        !self.is_reading() && self.fits_ledger()
+    }
+
+    fn fits_ledger(&self) -> bool {
         self.building.is_none()
             && !self.staged
-            && !self.is_reading()
             && self.saved.is_some()
             && self.changes.is_some()
             && self.shelf.read(saved::footprint) >= LARGE
@@ -909,6 +947,10 @@ impl<'a> Keeper<'a> {
         {
             return;
         }
+        self.write_whole();
+    }
+
+    fn write_whole(&mut self) {
         self.save_due = None;
         let tail = saved::tail(&self.recent, &self.bookmarks);
         if self.unsaved() == 0

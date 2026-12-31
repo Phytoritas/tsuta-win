@@ -208,6 +208,10 @@ pub(crate) struct Follower {
     safe: Vec<Mark>,
     /// Marks from the last rounds that are not safe yet.
     recent: VecDeque<(Instant, Vec<Mark>)>,
+    /// Everything up to these marks was looked at, and what is left of it is wanted.
+    looked: Option<Vec<Mark>>,
+    /// The same for what the running scan was given.
+    covered: Option<Vec<Mark>>,
     /// Whether the roots have had their first look.
     begun: bool,
 }
@@ -257,6 +261,8 @@ impl Follower {
             was_lost,
             safe,
             recent: VecDeque::new(),
+            looked: None,
+            covered: None,
             begun: false,
         }
     }
@@ -280,6 +286,9 @@ impl Follower {
         // from the start of this pass, even when the saved journal expired.
         self.scanning_from = marks.clone();
         self.begun = true;
+        if !self.desk.is_fresh() {
+            self.looked = Some(marks.clone());
+        }
         self.watch_around();
         loop {
             self.start_scan();
@@ -455,10 +464,13 @@ impl Follower {
             // in place until shutdown so settle cannot advance the journal past it.
             Wake::Done if self.desk.closed() => {}
             Wake::Done => {
+                let covered = self.covered.take();
+                let mut finished = false;
                 if let Some(scan) = self.scan.take() {
                     self.rest = Instant::now() + self.pause;
                     match scan.join() {
                         Ok(failures) => {
+                            finished = true;
                             for failure in failures {
                                 if failure.denied {
                                     self.defer(failure.path);
@@ -479,6 +491,10 @@ impl Follower {
                 // Apply the sweep before any queued changes, but do not tell
                 // the keeper it is current until the follow-up work is done.
                 self.desk.deliver(Delivery::Scanned);
+                // Changes may go on for hours without a quiet moment.
+                if finished && let Some(marks) = covered {
+                    self.leave_progress(marks);
+                }
                 // Another round moves the marks past what was read.
                 self.gathered.wait(SOON);
             }
@@ -531,13 +547,33 @@ impl Follower {
             let bookmark = self.owed.write(&self.plan, lost, &marks);
             self.changed = false;
             self.desk.deliver(Delivery::Bookmark(bookmark));
-            // An older mark from the settling queue may be the last durable
-            // one. Don't move an overflow cursor backwards to match it.
-            self.scanning_from.retain(|start| {
-                journal::mark_for(&marks, &start.drive)
-                    .is_none_or(|safe| safe.journal != start.journal || safe.next < start.next)
-            });
-            self.safe = marks;
+            self.move_on(marks);
+        }
+    }
+
+    fn move_on(&mut self, marks: Vec<Mark>) {
+        // An older mark from the settling queue may be the last durable
+        // one. Don't move an overflow cursor backwards to match it.
+        self.scanning_from.retain(|start| {
+            journal::mark_for(&marks, &start.drive)
+                .is_none_or(|safe| safe.journal != start.journal || safe.next < start.next)
+        });
+        self.safe = marks;
+    }
+
+    /// Tells how far a finished scan came although more changes are waiting. The journal has those.
+    /// What else is still to be read goes along by name.
+    fn leave_progress(&mut self, marks: Vec<Mark>) {
+        let known = self.wanted.gone.is_empty() && self.forget.is_empty();
+        if known && !self.desk.closed() && marks != self.safe {
+            let mut owed = self.owed.clone();
+            for path in self.retries.keys().chain(&self.wanted.whole) {
+                owed.add(&self.plan, path.clone());
+            }
+            let lost = self.lost.iter().fold(0, |lost, &number| lost | bit(number));
+            let bookmark = owed.write(&self.plan, lost, &marks);
+            self.desk.deliver(Delivery::Progress(bookmark));
+            self.move_on(marks);
         }
     }
 
@@ -916,9 +952,6 @@ impl Follower {
                 Err(()) => self.retry(path, added),
             }
         }
-        if !self.is_level() {
-            return;
-        }
         let mut safe = None;
         while let Some((_, marks)) = self
             .recent
@@ -926,8 +959,17 @@ impl Follower {
         {
             safe = Some(marks);
         }
-        if let Some(marks) = safe {
-            self.leave_bookmark(marks);
+        match safe {
+            Some(marks) if self.wanted.is_empty() => {
+                self.looked = None;
+                if self.unfinished || !self.is_level() {
+                    self.leave_progress(marks);
+                } else {
+                    self.leave_bookmark(marks);
+                }
+            }
+            Some(marks) => self.looked = Some(marks),
+            None => {}
         }
         self.recent.push_back((Instant::now(), self.marks()));
     }
@@ -989,6 +1031,7 @@ impl Follower {
         }
         self.unfinished = true;
         let job = std::mem::take(&mut self.wanted);
+        self.covered = self.looked.take();
         // A scan that had to wait, or could start only just after the last, belongs to a long burst.
         let begun = Instant::now();
         self.pause = if begun.saturating_duration_since(self.rest) < SOON * 3 {

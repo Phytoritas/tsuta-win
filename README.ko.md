@@ -416,7 +416,7 @@ gh attestation verify .\Tsuta-Win-Setup.exe --repo Phytoritas/tsuta-win
 
 ## 개인정보와 저장 파일
 
-계정 없이 쓸 수 있으며 사용자를 추적하지 않습니다. Trellis에는 네트워크 통신 코드가 없습니다. Tsuta Win은 날씨를 볼 도시를 고른 뒤에만 그 도시의 좌표를 Open-Meteo에 보내 날씨를 받아 옵니다. **웹에서 찾기**를 고르면 브라우저에서 검색합니다. 캘린더를 연결하면 Google이나 카카오와 직접 통신하고, 로그인은 브라우저에서 합니다. 클립보드 기록은 내 PC에 남고, 고정한 항목은 다시 켜도 보입니다. 작업 이어하기의 활동 기록은 처음에는 꺼져 있습니다. 켜면 이 PC에 30일치만 보관합니다.
+계정 없이 쓸 수 있으며 사용자를 추적하지 않습니다. Trellis에는 네트워크 통신 코드가 없습니다. Tsuta Win은 날씨를 볼 도시를 고른 뒤에만 그 도시의 좌표를 Open-Meteo에 보내 날씨를 받아 옵니다. 하루에 한 번 GitHub에 새 버전이 나왔는지 확인합니다. 요청에는 사용자나 PC를 식별하는 정보를 넣지 않지만, 다른 웹 요청처럼 GitHub에 IP 주소가 보입니다. 설정의 **새 버전 알려 주기**에서 끌 수 있습니다. **웹에서 찾기**를 고르면 브라우저에서 검색합니다. 캘린더를 연결하면 Google이나 카카오와 직접 통신하고, 로그인은 브라우저에서 합니다. 클립보드 기록은 내 PC에 남고, 고정한 항목은 다시 켜도 보입니다. 작업 이어하기의 활동 기록은 처음에는 꺼져 있습니다. 켜면 이 PC에 30일치만 보관합니다.
 
 Tsuta Win은 기본으로 `%LOCALAPPDATA%\Tsuta Win`에 저장합니다.
 
@@ -428,8 +428,9 @@ Tsuta Win은 기본으로 `%LOCALAPPDATA%\Tsuta Win`에 저장합니다.
 | `clipboard\pinned.json`, `clipboard\*.png` | 고정한 클립보드 항목과 그림 |
 | `drawer.json`, `drawer\` | 서랍 목록과 담은 자료의 사본 |
 | `desks\`, `days\` | 저장한 책상과 선택 사항인 활동 기록 |
-| `index.bin`, `index-tables.bin` | 내 폴더 또는 모든 NTFS 드라이브의 검색 색인. 처음 전체 색인을 백그라운드에서 만드는 데 몇 분이 걸릴 수 있습니다. 그동안 일부 파일은 검색 결과에 나타나지 않습니다. |
+| `index.bin`, `index-tables.bin`, `index.changes`, `index-tables.changes` | 내 폴더 또는 모든 NTFS 드라이브의 검색 색인. 처음 전체 색인을 백그라운드에서 만드는 데 몇 분이 걸릴 수 있습니다. 그동안 일부 파일은 검색 결과에 나타나지 않습니다. |
 | `weather.json`, `download-folders.json` | 받아 둔 일기예보와 최근 파일을 옮긴 폴더 |
+| `updates.json` | 새 버전을 마지막으로 확인한 때와 이미 보았거나 건너뛴 버전 |
 | `icons\`, `folder-icons.json`, `desktop-folders.json`, `place-icons.json` | 폴더와 주요 위치의 아이콘 그림, 되돌릴 때 쓰는 원래 값 |
 | `taskbar.json` | Windows 작업 표시줄을 숨긴 동안 보관하는 복구 정보 |
 | `Tools\` | 도구 설정과 메모장에서 저장하지 않은 탭 |

@@ -126,6 +126,8 @@ pub enum Delivery {
     /// Everything up to here was delivered. The next run gets these bytes back when the index it
     /// begins with holds all of it.
     Bookmark(Vec<u8>),
+    /// The same, while changes after it are still on their way.
+    Progress(Vec<u8>),
 }
 
 pub(crate) enum Message {

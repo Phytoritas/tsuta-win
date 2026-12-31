@@ -991,6 +991,69 @@ fn a_link_in_the_place_of_a_folder_leaves_nothing_of_it() {
 }
 
 #[test]
+fn changes_that_never_stop_are_saved_and_a_crash_among_them_loses_nothing() {
+    let folder = Folder::new("endless");
+    let root = folder.path().join("root");
+    let (file, copy) = (folder.path().join("index"), folder.path().join("copy"));
+    for number in 0..200 {
+        write(root.join("kept").join(format!("leaf {number}.txt")));
+    }
+    // Without a journal there is no place to go on from.
+    if crate::journal::drive_of(&wide(root.to_str().unwrap()))
+        .and_then(|drive| crate::journal::now(&drive))
+        .is_none()
+    {
+        return;
+    }
+    let watched = Watched::start(&file, &root);
+    watched.settled();
+    watched.expect("leaf", 200);
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let entries = |file: &Path| saved::load(file).index.map_or(0, |index| index.count());
+    let first = entries(&file);
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            let mut number = 200;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let place = root.join(format!("run {number}"));
+                write(place.join("deep").join(format!("leaf {number}.txt")));
+                if number % 5 == 0 {
+                    fs::remove_dir_all(root.join(format!("run {}", number - 4)))
+                        .unwrap_or_default();
+                }
+                number += 1;
+                std::thread::sleep(Duration::from_millis(8));
+            }
+        });
+        let end = Instant::now() + Duration::from_secs(20);
+        let mut saves = 0;
+        let mut last = first;
+        while saves < 3 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+            let now = entries(&file);
+            saves += usize::from(now != last);
+            last = now;
+        }
+        // As a crash would leave it, in the middle of the changes.
+        fs::copy(&file, &copy).expect("a copy");
+        let _ = fs::copy(crate::ledger::beside(&file), crate::ledger::beside(&copy));
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        writer.join().expect("the changes");
+        assert_eq!(saves, 3, "nothing was saved while changes went on");
+    });
+    drop(watched);
+    let mut left = 0;
+    for run in fs::read_dir(&root).expect("the root").flatten() {
+        let deep = run.path().join("deep");
+        left += usize::from(deep.exists());
+    }
+    let watched = Watched::start(&copy, &root);
+    watched.settled();
+    watched.expect("leaf", 200 + left);
+    watched.expect("deep", left);
+}
+
+#[test]
 fn the_journal_spares_quiet_folders() {
     let folder = Folder::new("spare");
     let root = folder.path().join("root");
