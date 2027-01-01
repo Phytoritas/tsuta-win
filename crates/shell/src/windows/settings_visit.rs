@@ -136,7 +136,10 @@ impl Images {
     }
 
     fn id(&self, window: HWND, path: &std::path::Path) -> Option<Id> {
-        let pid = process_of(window);
+        self.process_id(process_of(window), path)
+    }
+
+    fn process_id(&self, pid: u32, path: &std::path::Path) -> Option<Id> {
         let process = Process::open(pid)?;
         if !process
             .path()?
@@ -234,6 +237,14 @@ pub struct SettingsVisit {
 }
 
 impl SettingsVisit {
+    /// Only a new Settings server belonging to the desktop user counts.
+    /// Do not confuse a server that is waiting for Explorer with a shown page.
+    pub(crate) fn pending(pid: u32, since: u64) -> Option<Id> {
+        let images = Images::system()?;
+        let app = images.process_id(pid, &images.settings)?;
+        (app.started >= since && images.frames(&windows()?).is_empty()).then_some(app)
+    }
+
     /// Take the baseline immediately before dispatch. A reused or ambiguous
     /// window belongs to the user, even if activation navigated it to a new page.
     pub fn open(uri: &str, current: impl Fn() -> bool) -> io::Result<Self> {

@@ -15,6 +15,7 @@ mod visibility;
 mod wallpaper;
 mod watch;
 pub(crate) use browser::current;
+pub(crate) use defaults::Watch as DefaultBrowser;
 pub use defaults::whale_defaults;
 pub(crate) use icons::explorer_view;
 pub use keys::on_settings;

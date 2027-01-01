@@ -14,6 +14,7 @@ mod trace;
 mod wire;
 
 pub(crate) use host::{Host, appbar, recover_work};
+pub use live::Balloon;
 pub(crate) use live::Link;
 use trace::trace;
 

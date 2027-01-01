@@ -3,6 +3,30 @@ use std::cell::RefCell;
 use windows::Win32::Foundation::E_FAIL;
 
 #[test]
+fn banner_wakeups_ignore_history_and_repeated_delivery_of_the_same_key() {
+    let start = 200_000_000;
+    let mut last = (start, u32::MAX);
+    let now = start + 10_000_000;
+    assert!(!fresh(&mut last, (start - 1, 4), now));
+    assert!(fresh(&mut last, (now, 5), now));
+    assert!(!fresh(&mut last, (now, 5), now));
+    assert!(!fresh(&mut last, (now + 1, 6), now + 200_000_000));
+    assert!(fresh(&mut last, (now + 2, 5), now + 2));
+}
+
+#[test]
+fn banner_never_logs_sender_or_app_identity() {
+    let banner = Banner {
+        name: "Private sender".to_owned(),
+        source: BannerSource::Toast {
+            app: "Private.App".to_owned(),
+            key: None,
+        },
+    };
+    assert!(!format!("{:?}", Event::Alerts(Change::Banner(banner))).contains("Private"));
+}
+
+#[test]
 fn only_undecided_permission_can_still_be_requested() {
     assert_eq!(
         permission(Ok(Access::Unspecified)),

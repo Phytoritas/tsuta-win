@@ -550,6 +550,9 @@ impl<F: Frames> Program<F> {
         if pane.shown.screen == Some(Screen::Desktop) {
             self.state.desktop = None;
         }
+        if pane.shown.screen == Some(Screen::Banner) {
+            self.state.banner = None;
+        }
         if matches!(pane.shown.screen, Some(Screen::Snap | Screen::SnapPicker))
             && self.state.split.as_ref().is_some_and(|split| !split.dragging())
         {
@@ -632,6 +635,7 @@ impl<F: Frames> Program<F> {
         if locked {
             self.close(Screen::Preview);
             self.close(Screen::Notice);
+            self.close(Screen::Banner);
             self.stop_splitting();
         }
         self.allow_switching();
@@ -689,6 +693,7 @@ impl<F: Frames> Program<F> {
                     Screen::Desktop,
                     Screen::Volume,
                     Screen::Notice,
+                    Screen::Banner,
                     Screen::Switcher,
                     Screen::Snap,
                     Screen::SnapPlate,
@@ -806,17 +811,14 @@ impl<F: Frames> Program<F> {
             }
             Command::Banner(alert) => {
                 if !self.locked
+                    && !self.state.tidying.sharing
+                    && self.state.quiet == tsuta_shell::system::quiet::Quiet::Off
                     && !tsuta_shell::system::quiet::is_busy()
                     && self.sites.get(self.home).is_some_and(|site| !site.covered)
                 {
-                    // Leave message text in the inbox, not in the notice or accessibility history.
-                    let message = words::either("새 알림", "New notification");
-                    self.state.notice =
-                        if alert.name.trim().is_empty() { message.to_owned() } else { format!("{}  ·  {message}", alert.name) };
-                    if alert.inbox && self.state.settings.notification_shortcuts {
-                        self.state.notice.push_str("  ·  Win+N");
-                    }
-                    self.open(Screen::Notice, Part::Usual, None);
+                    self.close(Screen::Banner);
+                    self.state.banner = Some(alert);
+                    self.open(Screen::Banner, Part::Usual, None);
                 }
             }
             Command::DragThings(ids) => {

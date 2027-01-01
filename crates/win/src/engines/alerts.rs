@@ -1,5 +1,5 @@
 use super::*;
-use tsuta_shell::system::alerts::{Change, Key, Problem, Wish};
+use tsuta_shell::system::alerts::{Banner, BannerSource, Change, Key, Problem, Wish};
 
 pub(super) const SETTINGS_ID: &str = "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
 
@@ -15,6 +15,27 @@ fn shown_as(app: &str) -> &str {
 }
 
 impl Engines {
+    pub(super) fn open_banner(&self, state: &State, alert: Banner, reply: &mut Reply) {
+        if state.tidying.sharing || state.quiet != tsuta_shell::system::quiet::Quiet::Off {
+            return;
+        }
+        match alert.source {
+            BannerSource::Toast { app, .. } => {
+                let id = shown_as(&app);
+                if id.is_empty() || id.contains(['/', '\\', ':', '\0']) {
+                    reply.commands.push(Command::Open(Screen::Alerts, Part::Usual));
+                } else if !self.bring_app(id) {
+                    self.launch(Start::from(Target::App(id.to_owned())));
+                }
+            }
+            BannerSource::Balloon(callback) => {
+                if !callback.open() {
+                    reply.commands.push(Command::Open(Screen::Tray, Part::Usual));
+                }
+            }
+        }
+    }
+
     pub(super) fn request_alert_access(&self, state: &mut State, reply: &mut Reply) {
         if !state.is_open(Screen::Alerts) || state.tidying.sharing || state.alerts.pending.is_some() {
             return;
@@ -120,7 +141,7 @@ impl Engines {
         let visible = state.is_open(Screen::Alerts) && !state.tidying.sharing;
         match change {
             Change::Banner(alert)
-                if (!visible || !alert.inbox)
+                if (!visible || matches!(alert.source, BannerSource::Balloon(_)))
                     && !state.tidying.sharing
                     && state.quiet == tsuta_shell::system::quiet::Quiet::Off =>
             {
@@ -133,9 +154,16 @@ impl Engines {
                     reply.change(What::Alerts);
                 }
             }
-            Change::Removed(id) if visible => {
-                state.alerts.lost(id);
-                reply.change(What::Alerts);
+            Change::Removed(id) => {
+                if matches!(state.banner.as_ref().map(|b| &b.source),
+                    Some(BannerSource::Toast { key: Some(key), .. }) if key.id == id)
+                {
+                    reply.commands.push(Command::Close(Screen::Banner));
+                }
+                if visible {
+                    state.alerts.lost(id);
+                    reply.change(What::Alerts);
+                }
             }
             Change::Dismissed(keys, refused) => {
                 state.alerts.dismissed(&keys, &refused, reply);

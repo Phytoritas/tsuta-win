@@ -25,17 +25,26 @@ static NEXT: AtomicUsize = AtomicUsize::new(1);
 static ROUTES: Mutex<Vec<(usize, Teller<News>)>> = Mutex::new(Vec::new());
 
 // Without Explorer the platform still delivers toasts but the shell may
-// never publish SHEL_TOAST_PUBLISHED. Only use this event as a wakeup.
-// Read the notification itself through the consent-checked listener.
+// never publish SHEL_TOAST_PUBLISHED. Read content only through the
+// consent-checked listener. A submission alone never proves delivery.
 pub(super) struct Delivery(usize, EVT_HANDLE);
+
+fn filter(session: u32, user: Option<&str>) -> String {
+    let delivery = format!("System[EventID=3153] and EventData[Data[@Name='SessionId']={session}]");
+    let Some(user) = user else {
+        return format!("*[{delivery}]");
+    };
+    format!(
+        "*[({delivery}) or (System[EventID=2418 and Security[@UserID='{user}']] and EventData[Data[@Name='NotificationType']='toast'])]"
+    )
+}
 
 impl Delivery {
     pub(super) fn watch(teller: Teller<News>) -> Option<Self> {
         let mut session = 0;
         unsafe { ProcessIdToSessionId(std::process::id(), &mut session) }.ok()?;
-        let query = windows::core::HSTRING::from(format!(
-            "*[System[EventID=3153] and EventData[Data[@Name='SessionId']={session}]]"
-        ));
+        let user = crate::workspace::link::user_sid().ok();
+        let query = windows::core::HSTRING::from(filter(session, user.as_deref()));
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         lock(&ROUTES).push((id, teller));
         let handle = unsafe {
@@ -60,15 +69,51 @@ impl Delivery {
     }
 }
 
+// Render just the event kind and sender. No XML or notification payload.
+fn delivery(event: EVT_HANDLE) -> Option<String> {
+    let paths = [
+        w!("Event/System/EventID"),
+        w!("Event/EventData/Data[@Name='AppUserModelId']"),
+    ];
+    let mut values = [EVT_VARIANT::default(); 64];
+    let (mut size, mut count) = (0, 0);
+    unsafe {
+        let context = EvtCreateRenderContext(Some(&paths), EvtRenderContextValues.0).ok()?;
+        let rendered = EvtRender(
+            Some(context),
+            event,
+            EvtRenderEventValues.0,
+            size_of_val(&values) as u32,
+            Some(values.as_mut_ptr().cast()),
+            &mut size,
+            &mut count,
+        );
+        let _ = EvtClose(context);
+        rendered.ok()?;
+        if count != 2
+            || values[0].Type != EvtVarTypeUInt16.0 as u32
+            || values[0].Anonymous.UInt16Val != 3153
+            || values[1].Type != EvtVarTypeString.0 as u32
+            || values[1].Anonymous.StringVal.is_null()
+        {
+            return None;
+        }
+        values[1].Anonymous.StringVal.to_string().ok()
+    }
+}
+
 unsafe extern "system" fn delivered(
     action: EVT_SUBSCRIBE_NOTIFY_ACTION,
     context: *const c_void,
-    _: EVT_HANDLE,
+    event: EVT_HANDLE,
 ) -> u32 {
     if action == EvtSubscribeActionDeliver
-        && let Some((_, teller)) = lock(&ROUTES).iter().find(|(id, _)| *id == context as usize)
+        && let Some(teller) = lock(&ROUTES)
+            .iter()
+            .find(|(id, _)| *id == context as usize)
+            .map(|(_, t)| t.clone())
     {
-        teller.tell(News::Added);
+        teller.tell(delivery(event).map_or(News::Added, News::Delivered));
     }
     0
 }

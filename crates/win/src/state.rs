@@ -350,6 +350,7 @@ pub struct State {
     pub menu: Menu,
     pub(crate) desktop: Option<Arc<tsuta_shell::desk_menu::Menu>>,
     pub notice: String,
+    pub banner: Option<tsuta_shell::system::alerts::Banner>,
     pub hint: Option<Hint>,
     /// The pointer is over the preview, so it stays.
     pub hint_held: bool,
@@ -444,6 +445,7 @@ impl State {
             menu: Menu::default(),
             desktop: None,
             notice: String::new(),
+            banner: None,
             hint: None,
             hint_held: false,
             level: Rc::new(|_| 0.0),
@@ -582,6 +584,7 @@ pub enum Command {
     /// A short message at the lower edge.
     Say(String),
     Banner(tsuta_shell::system::alerts::Banner),
+    OpenBanner(tsuta_shell::system::alerts::Banner),
 
     // Windows of all programs.
     Bring(WindowId),

@@ -67,6 +67,7 @@ fn classic(page: &str) -> Option<(&'static str, &'static str)> {
 
 struct Visit<'a> {
     owner: HWND,
+    whale: bool,
     returning: bool,
     bar: Option<&'a Child>,
     settings: Option<SettingsVisit>,
@@ -140,9 +141,17 @@ impl Visit<'_> {
 unsafe extern "system" fn lifetime(window: HWND, message: u32, _: WPARAM, _: LPARAM, data: isize) -> HRESULT {
     // TaskDialogIndirect calls us synchronously while the borrowed Visit is live.
     let visit = unsafe { &*(data as *const Visit<'_>) };
-    if message == TDN_CREATED.0 as u32 && std::env::var_os("TSUTA_SHELL_PROBE").is_some() {
-        let stage = if visit.returning { RESUME } else { VISIT };
-        let _ = unsafe { SetPropW(window, w!("Tsuta.Win.SettingsStage"), Some(HANDLE(stage as usize as _))) };
+    if message == TDN_CREATED.0 as u32 {
+        if visit.whale && !visit.returning {
+            // An out-of-process visitor cannot count on Windows giving it the
+            // foreground. Make the choice visible over the browser, not behind it.
+            let flags = SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            let _ = unsafe { SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) };
+        }
+        if std::env::var_os("TSUTA_SHELL_PROBE").is_some() {
+            let stage = if visit.returning { RESUME } else { VISIT };
+            let _ = unsafe { SetPropW(window, w!("Tsuta.Win.SettingsStage"), Some(HANDLE(stage as usize as _))) };
+        }
     }
     if message == TDN_TIMER.0 as u32 {
         visit.tick(window);
@@ -207,6 +216,7 @@ fn visit(uri: &str) -> io::Result<()> {
     );
     let desktop_now = Visit {
         owner: unsafe { GetShellWindow() },
+        whale,
         returning: false,
         bar: None,
         settings: None,

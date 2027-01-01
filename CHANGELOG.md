@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.19
+
+### Fixed
+
+- On the Tsuta desktop, choosing **Make default** in Naver Whale’s Settings could leave you waiting for a Windows error that took 45 seconds to arrive. If Windows starts Settings without showing a window, Tsuta now offers to open Whale’s default apps page through Explorer. Confirm the browser change in Windows.
+- Notification banners on the Tsuta desktop now appear at the top center. Click the banner to open the sending app, or **×** to hide just the banner. It stays visible while you hover. Classic tray balloons also respond to clicks.
+
 ## 0.3.18
 
 ### Added

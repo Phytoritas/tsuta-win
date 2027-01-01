@@ -1,6 +1,7 @@
 //! The table of all panels. A new screen gets a line in [Screen], one in [Screen::panel] and a file here.
 
 pub mod alerts;
+mod banner;
 mod calendars;
 pub(crate) mod desktop;
 pub mod drawer;
@@ -64,10 +65,12 @@ pub enum Screen {
     Walls,
     /// A short message at the lower edge.
     Notice,
+    /// An interactive notification at the top of the work area.
+    Banner,
 }
 
 impl Screen {
-    pub const ALL: [Screen; 28] = [
+    pub const ALL: [Screen; 29] = [
         Screen::Sheet,
         Screen::Sound,
         Screen::Tidy,
@@ -96,6 +99,7 @@ impl Screen {
         Screen::Tray,
         Screen::Walls,
         Screen::Notice,
+        Screen::Banner,
     ];
 
     pub fn panel(self) -> Box<dyn Panel> {
@@ -128,6 +132,7 @@ impl Screen {
             Screen::Tray => Box::new(tray::Tray::default()),
             Screen::Walls => Box::new(walls::Walls::default()),
             Screen::Notice => Box::new(notice::Notice::default()),
+            Screen::Banner => Box::new(banner::Pane::default()),
         }
     }
 
@@ -162,6 +167,7 @@ impl Screen {
             Screen::Tray => "tray",
             Screen::Walls => "walls",
             Screen::Notice => "notice",
+            Screen::Banner => "banner",
         }
     }
 

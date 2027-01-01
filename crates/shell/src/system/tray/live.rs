@@ -100,6 +100,7 @@ fn of_the_bar(key: &Option<String>) -> bool {
 #[derive(Clone)]
 struct Client {
     id: String,
+    balloon: Option<Arc<()>>,
     key: Option<String>,
     application: Option<Arc<str>>,
     recipient: Recipient,
@@ -111,6 +112,56 @@ struct Client {
     picture: Option<Picture>,
     plain: bool,
     activity: Activity,
+}
+
+/// An opaque, single-use callback tied to this registration and balloon.
+/// A replacement, withdrawal or deleted icon invalidates the previous token.
+#[derive(Clone)]
+pub struct Balloon {
+    book: std::sync::Weak<Mutex<Book>>,
+    token: Arc<()>,
+}
+
+impl Balloon {
+    fn notify(&self, event: u32) -> bool {
+        let Some(book) = self.book.upgrade() else {
+            return false;
+        };
+        let mut book = lock(&book);
+        let Some(client) = book.clients.iter_mut().find(|c| {
+            c.balloon
+                .as_ref()
+                .is_some_and(|id| Arc::ptr_eq(id, &self.token))
+        }) else {
+            return false;
+        };
+        if event != NIN_BALLOONSHOW {
+            client.balloon = None;
+        }
+        let recipient = client.recipient;
+        drop(book);
+        recipient.ready()
+            && recipient.exists()
+            && recipient
+                .post(&[event], event == NIN_BALLOONUSERCLICK)
+                .is_ok()
+    }
+
+    pub fn shown(&self) {
+        self.notify(NIN_BALLOONSHOW);
+    }
+
+    pub fn open(&self) -> bool {
+        self.notify(NIN_BALLOONUSERCLICK)
+    }
+
+    pub fn closed(&self, timed_out: bool) {
+        self.notify(if timed_out {
+            NIN_BALLOONTIMEOUT
+        } else {
+            NIN_BALLOONHIDE
+        });
+    }
 }
 
 /// Count different pictures, never the first registration or a repeated MODIFY.
@@ -151,13 +202,19 @@ impl Recipient {
         if !self.ready() || !self.exists() {
             return Ok(());
         }
+        self.post(
+            events(wish, self.version),
+            matches!(
+                wish,
+                TrayWish::Press(_) | TrayWish::Double(_) | TrayWish::Menu(_)
+            ),
+        )
+    }
+
+    fn post(self, events: &[u32], foreground: bool) -> windows::core::Result<()> {
         let mut point = POINT::default();
         let _ = unsafe { GetCursorPos(&mut point) };
-        let events = events(wish, self.version);
-        if matches!(
-            wish,
-            TrayWish::Press(_) | TrayWish::Double(_) | TrayWish::Menu(_)
-        ) {
+        if foreground {
             let _ = unsafe { AllowSetForegroundWindow(self.process) };
         }
         for (index, &event) in events.iter().enumerate() {
@@ -463,6 +520,7 @@ impl Link {
             let id = format!("live-{}", book.next);
             book.clients.push(Client {
                 id,
+                balloon: None,
                 key,
                 application,
                 recipient: Recipient {
@@ -486,6 +544,7 @@ impl Link {
                 return false;
             }
             client.registered = true;
+            client.balloon = None;
             client.recipient.address = address;
             client.recipient.message = 0;
             if process != client.recipient.process {
@@ -540,17 +599,35 @@ impl Link {
             fresh = true;
         }
         let accepted = client.registered || client.recipient.ready();
-        let balloon = (accepted && update.balloon && crate::desktop::active())
-            .then(|| client.application.as_deref().unwrap_or_default().to_owned());
+        if update.flags.contains(NIF_INFO) {
+            client.balloon = None;
+        }
+        let balloon = (accepted && update.balloon && crate::desktop::active()).then(|| {
+            let token = Arc::new(());
+            client.balloon = Some(token.clone());
+            let callback = Balloon {
+                book: Arc::downgrade(&self.0),
+                token,
+            };
+            (
+                client.application.as_deref().unwrap_or_default().to_owned(),
+                callback,
+            )
+        });
         if fresh || structure {
             book.changed(structure);
         }
-        if let Some(name) = balloon
+        if let Some((name, callback)) = balloon
             && let Some(sink) = book.sink.clone()
         {
-            use crate::system::alerts::{Banner, Change};
+            use crate::system::alerts::{Banner, BannerSource, Change, notifications_enabled};
             drop(book);
-            sink(Event::Alerts(Change::Banner(Banner { name, inbox: false })));
+            if notifications_enabled() {
+                sink(Event::Alerts(Change::Banner(Banner {
+                    name,
+                    source: BannerSource::Balloon(callback),
+                })));
+            }
         }
         accepted
     }
@@ -683,6 +760,89 @@ fn merge(icons: &mut Vec<TrayIcon>, clients: &[Client], pins: &snapshots::Pins) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn balloon_click_reaches_its_owner_once_and_not_after_withdrawal() {
+        let window = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                None,
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let link = Link::default();
+        let address = Address {
+            window: window.into(),
+            uid: 12,
+            guid: None,
+        };
+        let message = WM_APP + 57;
+        assert!(link.update(
+            Update {
+                message: NIM_ADD,
+                address,
+                callback: Some(message),
+                ..Default::default()
+            },
+            None
+        ));
+        assert!(link.update(
+            Update {
+                message: NIM_SETVERSION,
+                address,
+                version: Some(NOTIFYICON_VERSION_4),
+                ..Default::default()
+            },
+            None
+        ));
+        let arrival = || {
+            let token = Arc::new(());
+            lock(&link.0).clients[0].balloon = Some(token.clone());
+            Balloon {
+                book: Arc::downgrade(&link.0),
+                token,
+            }
+        };
+        let first = arrival();
+        first.shown();
+        assert!(first.open());
+        assert!(!first.open());
+        let second = arrival();
+        second.closed(true);
+        assert!(!second.open());
+        let last = arrival();
+        assert!(link.update(
+            Update {
+                message: NIM_MODIFY,
+                address,
+                flags: NIF_INFO,
+                ..Default::default()
+            },
+            None
+        ));
+        assert!(!last.open());
+        let mut msg = MSG::default();
+        let mut next = || {
+            unsafe { PeekMessageW(&mut msg, Some(window), message, message, PM_REMOVE) }
+                .as_bool()
+                .then_some(msg.lParam.0 as u32)
+        };
+        for event in [NIN_BALLOONSHOW, NIN_BALLOONUSERCLICK, NIN_BALLOONTIMEOUT] {
+            assert_eq!(next(), Some((address.uid << 16) | event));
+        }
+        assert_eq!(next(), None);
+        unsafe { DestroyWindow(window) }.unwrap();
+    }
 
     #[test]
     fn only_the_installed_control_center_gets_its_own_launcher() {
@@ -983,6 +1143,7 @@ mod tests {
         };
         let client = |id: &str| Client {
             id: id.into(),
+            balloon: None,
             registered: true,
             key: Some(id.into()),
             application: None,

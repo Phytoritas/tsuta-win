@@ -1793,6 +1793,7 @@ impl Engine for Engines {
             }
             Command::Capture => self.capture(crate::apps::Capture::Area),
             Command::AlertAccess => self.request_alert_access(state, &mut reply),
+            Command::OpenBanner(alert) => self.open_banner(state, alert, &mut reply),
             Command::VisitAlerts(open) => self.visit_alerts(state, open, &mut reply),
             Command::Alert(wish) => self.ask_alerts(state, wish, &mut reply),
             Command::Updates(wish) => self.update_wish(state, wish, &mut reply),

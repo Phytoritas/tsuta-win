@@ -64,8 +64,17 @@ pub enum Problem {
 #[derive(Clone)]
 pub struct Banner {
     pub name: String,
-    /// Classic tray balloons do not have a corresponding entry in Windows history.
-    pub inbox: bool,
+    pub source: BannerSource,
+}
+
+#[derive(Clone)]
+pub enum BannerSource {
+    Toast {
+        app: String,
+        key: Option<Key>,
+    },
+    /// A tray balloon has a callback instead of an entry in notification history.
+    Balloon(super::tray::Balloon),
 }
 
 impl std::fmt::Debug for Banner {
@@ -88,6 +97,7 @@ enum News {
     Request(u64, Wish),
     Dismiss(Vec<Key>),
     Added,
+    Delivered(String),
     Removed(u32),
 }
 
@@ -170,19 +180,16 @@ fn now_ticks() -> i64 {
     (i64::from(time.dwHighDateTime) << 32) | i64::from(time.dwLowDateTime)
 }
 
-fn wants_banner(app: &str) -> bool {
+fn enabled(path: &str, name: &str) -> bool {
     use windows::Win32::System::Registry::*;
-    use windows::core::{HSTRING, w};
-    let path = HSTRING::from(format!(
-        r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\{app}"
-    ));
+    use windows::core::HSTRING;
     let mut value = 0u32;
     let mut size = size_of_val(&value) as u32;
     unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
-            &path,
-            w!("ShowBanner"),
+            &HSTRING::from(path),
+            &HSTRING::from(name),
             RRF_RT_REG_DWORD,
             None,
             Some((&raw mut value).cast()),
@@ -193,39 +200,86 @@ fn wants_banner(app: &str) -> bool {
         || value != 0
 }
 
+pub(super) fn notifications_enabled() -> bool {
+    enabled(
+        r"Software\Microsoft\Windows\CurrentVersion\PushNotifications",
+        "ToastEnabled",
+    )
+}
+
+fn wants_banner(app: &str) -> bool {
+    let path = format!(r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\{app}");
+    notifications_enabled() && enabled(&path, "Enabled") && enabled(&path, "ShowBanner")
+}
+
+fn toast(
+    app: String,
+    key: Option<Key>,
+    info: Option<windows::ApplicationModel::AppInfo>,
+) -> Option<Banner> {
+    if !wants_banner(&app) {
+        return None;
+    }
+    let name = info
+        .and_then(|i| i.DisplayInfo().and_then(|d| d.DisplayName()).ok())
+        .unwrap_or_default()
+        .to_string_lossy();
+    Some(Banner {
+        name,
+        source: BannerSource::Toast { app, key },
+    })
+}
+
+fn fresh(last: &mut (i64, u32), position: (i64, u32), now: i64) -> bool {
+    if position <= *last || now.abs_diff(position.0) > 150_000_000 {
+        return false;
+    }
+    *last = position;
+    true
+}
+
 impl Watch {
     // Never poll history. Only inspect keys after an arrival and read the
     // newest item once, even if WinRT and the delivery signal both fire.
-    fn banner(&mut self) -> Option<Banner> {
-        let items = self
-            .connect()
-            .ok()?
-            .GetNotificationsAsync(NotificationKinds::Toast)
-            .ok()?
-            .join()
-            .ok()?;
-        let (position, item) = items
+    fn banner(&mut self, delivered: Option<String>) -> Option<Banner> {
+        let items = self.connect().ok().and_then(|listener| {
+            listener
+                .GetNotificationsAsync(NotificationKinds::Toast)
+                .ok()?
+                .join()
+                .ok()
+        });
+        let newest = items
             .into_iter()
+            .flatten()
             .filter_map(|item| {
                 let k = key(&item).ok()?;
                 Some(((k.stamp, k.id), item))
             })
-            .max_by_key(|entry| entry.0)?;
-        if position <= self.last || now_ticks().abs_diff(position.0) > 150_000_000 {
+            .max_by_key(|entry| entry.0);
+        let Some((position, item)) = newest else {
+            // Delivery identifies the app, never the contents. Only use a real
+            // delivery in this session, not a submission or an anonymous wakeup.
+            let app = delivered?;
+            let info = windows::ApplicationModel::AppInfo::GetFromAppUserModelId(
+                &windows::core::HSTRING::from(&app),
+            )
+            .ok();
+            return toast(app, None, info);
+        };
+        if !fresh(&mut self.last, position, now_ticks()) {
             return None;
         }
-        self.last = position;
         let info = item.AppInfo().ok()?;
         let app = info.AppUserModelId().ok()?.to_string_lossy();
-        if !wants_banner(&app) {
-            return None;
-        }
-        let name = info
-            .DisplayInfo()
-            .and_then(|d| d.DisplayName())
-            .unwrap_or_default()
-            .to_string_lossy();
-        Some(Banner { name, inbox: true })
+        toast(
+            app,
+            Some(Key {
+                stamp: position.0,
+                id: position.1,
+            }),
+            Some(info),
+        )
     }
 
     fn connect(&mut self) -> std::result::Result<&Listener, Problem> {
@@ -257,7 +311,9 @@ impl Watch {
                 }))
                 .ok();
             // Unpackaged Windows 11 apps can read the list but get 0x80070490 registering the event.
-            let fallback = if token.is_none() {
+            // A successful registration can also be silent without Explorer.
+            // Duplicate wakeups are coalesced and never replay the last key.
+            let fallback = if token.is_none() || crate::desktop::active() {
                 published::Signal::new(self.teller.clone())
             } else {
                 None
@@ -295,7 +351,7 @@ impl Reader for Watch {
     type News = News;
     const KIND: Woke = Woke::Alerts;
     fn pause(news: &News) -> Duration {
-        if matches!(news, News::Added) {
+        if matches!(news, News::Added | News::Delivered(_)) {
             Duration::from_millis(100)
         } else {
             Duration::ZERO
@@ -303,9 +359,14 @@ impl Reader for Watch {
     }
     fn read(&mut self, news: Vec<News>) {
         let mut added = false;
+        let mut delivered = None;
         for n in news {
             match n {
                 News::Added => added = true,
+                News::Delivered(app) => {
+                    delivered = Some(app);
+                    added = true;
+                }
                 News::Removed(id) => (self.sink)(Event::Alerts(Change::Removed(id))),
                 News::Dismiss(keys) => self.dismiss(keys),
                 News::Request(visit, wish) => {
@@ -319,7 +380,7 @@ impl Reader for Watch {
         if added {
             (self.sink)(Event::Alerts(Change::Added));
             if crate::desktop::active()
-                && let Some(alert) = self.banner()
+                && let Some(alert) = self.banner(delivered)
             {
                 (self.sink)(Event::Alerts(Change::Banner(alert)));
             }

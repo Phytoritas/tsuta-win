@@ -57,6 +57,7 @@ pub(crate) struct Tracker {
     pub(super) opened: Option<Box<dyn Fn(WindowId) + Send>>,
     _watch: Watch,
     visibility: Option<Watch>,
+    browser: crate::desktop::DefaultBrowser,
 }
 
 impl Tracker {
@@ -96,6 +97,7 @@ impl Tracker {
             frames: None,
             opened: None,
             _watch: watch,
+            browser: Default::default(),
             // A shell notification can precede WS_VISIBLE or never arrive.
             // As the shell, we cannot delegate a missed Alt+Tab to Explorer.
             visibility: crate::desktop::active()
@@ -185,6 +187,10 @@ impl Tracker {
             .into_iter()
             .find(|id| lock(list).get(*id).is_some());
         let changes = lock(&self.list).activate(shown);
+        if self.visibility.is_some() {
+            let entry = lock(&self.list).get(front.into()).cloned();
+            self.browser.focus(entry.as_ref());
+        }
         changes.into_iter().for_each(&self.tell);
     }
 
