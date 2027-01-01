@@ -431,7 +431,7 @@ public static class FrameProbe {
                 if(before.Contains(w) || !IsWindowVisible(w) ||
                    !GetClientRect(w, out Bounds rect) || rect.right < 180 || rect.bottom < 90) return true;
                 GetClassName(w,name,name.Capacity);
-                if(kind.Length > 0 && name.ToString() != kind) return true;
+                if(kind.Length > 0 && Array.IndexOf(kind.Split('|'), name.ToString()) < 0) return true;
                 try {
                     using var process = Process.GetProcessById(Owner(w));
                     foreach (string owner in owners) {
@@ -518,6 +518,9 @@ function Wait-Name([IntPtr]$Handle, [string]$Name, [int]$Timeout) {
     } while ($clock.ElapsedMilliseconds -lt $Timeout)
     return $false
 }
+
+# Trellis keeps the tabs of a hidden window and opens another folder in a window of the second class.
+$trellisWindows = 'TsutaTrellisWindow|TsutaTrellisExtra'
 
 function Measure-Window([string]$Program,[string[]]$Arguments,[string[]]$Owners,[string]$Class,[string]$Expected,[string]$DataFolder) {
     if ((Get-Remaining 1) -eq 0) { return @{ unavailable='hosted time budget exhausted' } }
@@ -956,14 +959,14 @@ function Measure-Desktop {
             $value = if ($side -eq 'Explorer') {
                 Measure-Window "$env:SystemRoot\explorer.exe" @($place) @('explorer') 'CabinetWClass' $marker
             } else {
-                Measure-Window "$Bin\tsuta-trellis.exe" @($place) @('tsuta-trellis') 'TsutaTrellisWindow' $marker
+                Measure-Window "$Bin\tsuta-trellis.exe" @($place) @('tsuta-trellis') $trellisWindows $marker
             }
             Add-Sample 'same folder' $side $i $value
         }
         $value = if ($Shell -eq 'Windows') {
             Measure-Window '' @() @('explorer') 'CabinetWClass'
         } else {
-            Measure-Window '' @() @('tsuta-trellis') 'TsutaTrellisWindow'
+            Measure-Window '' @() @('tsuta-trellis') $trellisWindows
         }
         Add-Sample 'Win+E' $Shell $i $value
     }

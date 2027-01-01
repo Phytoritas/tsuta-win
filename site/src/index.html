@@ -136,6 +136,8 @@
       <p>{{speed.measured}} · Tsuta Win {{speed.version}}</p>
       <p>{{speed.machine}}</p>
       <p>{{speed.method}}</p>
+      <p>{{speed.again}}</p>
+      <p><a href="{{speed.url}}">{{speed.all}}</a></p>
       <p><a href="{{speed.tools}}">{{ui.tools}}</a></p>
     </div>
   </div>
@@ -160,6 +162,31 @@
         {{#speed.shortcut}}<p>{{.}}</p>{{/speed.shortcut}}
         <p>{{speed.files}}</p>
         {{#speed.find}}<p>{{.}}</p>{{/speed.find}}
+      </div>
+    </div>
+  </div>
+  <div class="versions" id="versions">
+    <div class="speed-in win-speed">
+      <header>
+        <h2>{{versions.title}}</h2>
+        <p class="lead">{{versions.lead}}</p>
+      </header>
+      <table>
+        <thead><tr><th scope="col">{{versions.task}}</th><th scope="col">{{versions.before}}</th><th scope="col">{{versions.after}}</th></tr></thead>
+        <tbody>
+          {{#versions.rows}}
+          <tr><th scope="row">{{name}}</th><td>{{old}}</td><td><strong>{{now}}</strong></td></tr>
+          {{/versions.rows}}
+        </tbody>
+      </table>
+      <div class="method">
+        <p>{{versions.measured}} · {{versions.machine}}</p>
+        <p>{{versions.method}}</p>
+        <p>{{versions.scope}}</p>
+        <p>{{versions.index}}</p>
+        <p>{{versions.same}}</p>
+        <p>{{versions.live}}</p>
+        <p><a href="{{versions.url}}">{{versions.source}}</a></p>
       </div>
     </div>
   </div>

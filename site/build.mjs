@@ -219,6 +219,35 @@ function memoryCharts(data, words, release) {
   };
 }
 
+function versionTable(data, words) {
+  const labels = words.versions;
+  const locale = words.locale.replace("_", "-");
+  const number = new Intl.NumberFormat(locale);
+  const percent = new Intl.NumberFormat(locale, { style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  // Three digits are enough, and whole numbers above that.
+  const figure = (value) => new Intl.NumberFormat(locale,
+    value >= 100 ? { maximumFractionDigits: 0 } : { maximumSignificantDigits: value < 1 ? 2 : 3 }).format(value);
+  const [before, after] = data.versions;
+  const [old, now] = data.live;
+  const values = {
+    before, after, entries: number.format(data.index.entries), added: number.format(data.index.added),
+    liveBefore: old.version, beforeMinutes: old.minutes, beforePercent: percent.format(old.corePercent / 100),
+    liveAfter: now.version, afterMinutes: now.minutes, afterPercent: percent.format(now.corePercent / 100),
+  };
+  return {
+    ...Object.fromEntries(["title", "lead", "method", "scope", "index", "live"].map((key) => [key, fill(labels[key], values)])),
+    task: labels.task, same: labels.same, source: labels.source, before, after,
+    measured: day(data.date, words.locale),
+    machine: data.machine,
+    url: REPOSITORY + "/blob/main/site/data/versions.json",
+    rows: data.rows.map((row) => ({
+      name: fill(labels.tasks[row.case], values),
+      old: figure(row.before) + " " + row.unit,
+      now: figure(row.after) + " " + row.unit,
+    })),
+  };
+}
+
 function speeds(data, words) {
   const labels = words.speed;
   const locale = words.locale.replace("_", "-");
@@ -242,6 +271,9 @@ function speeds(data, words) {
     measured: day(data.date, words.locale),
     machine: data.machine[words.lang],
     method: fill(labels.method, { runs: data.trials }),
+    again: fill(labels.again, { machines: data.others.length + 1 }),
+    all: fill(labels.all, { machines: data.others.length + 1 }),
+    url: REPOSITORY + "/blob/main/site/data/benchmarks.json",
     tools: REPOSITORY + "/blob/main/scripts/benchmark.ps1",
     launches: data.tools.map(launch),
     files: fill(labels.files, { files: number.format(data.files), bytes: number.format(data.bytesPerFile) }),
@@ -277,7 +309,7 @@ async function build() {
   await rm(DIST, { recursive: true, force: true });
   await mkdir(path.join(DIST, "ko"), { recursive: true });
 
-  const [template, missing, style, script, first, known, plate, benchmarks, memory, scene, plateTemplate, featureTemplate] = await Promise.all([
+  const [template, missing, style, script, first, known, plate, benchmarks, versions, memory, scene, plateTemplate, featureTemplate] = await Promise.all([
     read("src", "index.html"),
     read("src", "404.html"),
     read("src", "style.css"),
@@ -286,6 +318,7 @@ async function build() {
     json("src", "fonts", "characters.json"),
     json("src", "plate.json"),
     json("data", "benchmarks.json"),
+    json("data", "versions.json"),
     json("data", "memory.json"),
     json("src", "scene.json"),
     read("src", "plate.html"),
@@ -347,6 +380,7 @@ async function build() {
       winFeatures: render(featureTemplate, { features: features(text.winFeatures, language, root), win: true, listen: text.listen, root }),
       small: { ...text.small, list: text.small.list.map((thing) => ({ command: null, ...thing })) },
       speed: { ...text.speed, ...speeds(benchmarks, text) },
+      versions: versionTable(versions, text),
       memory: memoryCharts(memory, text, version),
       release: {
         version: fill(text.download.version, { version }),

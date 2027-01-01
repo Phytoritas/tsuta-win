@@ -194,6 +194,28 @@
       }
     ]
   },
+  "versions": {
+    "title": "Less time and memory in {after}",
+    "lead": "We gave {before} and {after} the same work and compared time, peak memory and data written to disk.",
+    "task": "Task",
+    "tasks": {
+      "typing": "Type 25,000 characters in Notepad",
+      "replaced": "Type 10 characters right after replacing a million words",
+      "undo": "Undo 1,000 edits in Notepad",
+      "zip": "Number 2,000 files with the same name for a ZIP",
+      "pins": "Match 400 windows to apps pinned to the taskbar",
+      "reverse": "Reverse the name order of 50,000 files",
+      "minimized": "Memory of six minimized Trellis windows",
+      "csv": "Peak memory while previewing a 44 MB CSV",
+      "saving": "Data written to add {added} new files to the search index"
+    },
+    "method": "We alternated both versions on one PC. Figures are medians of 7 runs for sorting, 3 for minimized windows and 5 for everything else except saving the index. Other builds were running at the same time.",
+    "scope": "The Notepad figures cover editing the text, and the ZIP figure covers numbering the names. Drawing and compression are not included. For minimized windows, the {before} figure comes from a build in between that already refreshed folders less often.",
+    "index": "We measured saving once, on a copy of a real index with {entries} file records. {before} writes the whole index again, so its figure is the size of that file.",
+    "live": "On a PC in everyday use, Tsuta Win used {beforePercent} of one processor core over {beforeMinutes} minutes with {liveBefore} and {afterPercent} over {afterMinutes} minutes with {liveAfter}. The PC was doing different work each time, so take this only as an indication.",
+    "same": "Opening the programs and copying files took about as long as before.",
+    "source": "View measurements"
+  },
   "memory": {
     "title": "Memory use with millions of files",
     "lead": "Version {candidate} used {reduction} less peak private memory than {version} when indexing and saving {files} file records.",
@@ -234,6 +256,8 @@
       }
     },
     "method": "We show medians from {runs} trials per program on the same machine. We include only comparisons with all trials complete on both sides. Times are truncated to tenths of a millisecond.",
+    "again": "We repeated the measurement on {machines} fresh virtual machines. The figures here come from the first one. For Notepad and Registry Editor the faster side changed from machine to machine. Tsuta was faster in everything else on all of them.",
+    "all": "View all {machines} machines",
     "files": "For the same-folder test we waited for the name of its only file. For copying and ZIP operations we used {files} files of {bytes} bytes each and checked every byte.",
     "shortcut": "We timed Win+E until the first item name appeared, with Explorer on the Windows desktop and Trellis on the Tsuta Win desktop. Each opened its default location.",
     "tasks": {

@@ -232,33 +232,60 @@ Choose the grid by the path or press <kbd>Ctrl</kbd>+<kbd>3</kbd> to switch view
 
 ## Tsuta and Windows side by side
 
-27 December 2026 · Tsuta Win 0.3.0 · GitHub-hosted Windows Server 2025, 2 cores
+1 January 2027 · Tsuta Win 0.3.16 · GitHub-hosted Windows Server 2025, 2 cores
 
-We show medians from 7 trials per program on the same machine. We include only comparisons with all trials complete on both sides. Times are truncated to tenths of a millisecond.
+We show medians from 7 trials per program on the same machine. We include only comparisons with all trials complete on both sides. Times are truncated to tenths of a millisecond. We repeated the measurement on 3 fresh virtual machines. The figures here come from the first one. For Notepad and Registry Editor the faster side changed from machine to machine. Tsuta was faster in everything else on all of them.
 
 We timed each tool from launch to the first screen with content that stayed steady for 120 ms. The shorter time is in bold.
 
 | Tool | Windows | Tsuta |
 | --- | ---: | ---: |
-| Notepad | **128.3 ms** | 131.1 ms |
-| Registry Editor | **145.3 ms** | 148.6 ms |
-| Event Viewer | 734.4 ms | **149.4 ms** |
-| Device Manager | 336.2 ms | **147.8 ms** |
-| Disk Management | 288.2 ms | **209.5 ms** |
+| Notepad | 176.7 ms | **164.2 ms** |
+| Registry Editor | **176.0 ms** | 177.7 ms |
+| Task Manager | 1,035.8 ms | **252.7 ms** |
+| Event Viewer | 1,002.8 ms | **209.2 ms** |
+| Device Manager | 339.4 ms | **206.7 ms** |
+| Disk Management | 398.3 ms | **211.8 ms** |
 
 We timed Win+E until the first item name appeared, with Explorer on the Windows desktop and Trellis on the Tsuta Win desktop. Each opened its default location. For the same-folder test we waited for the name of its only file. For copying and ZIP operations we used 512 files of 4,096 bytes each and checked every byte.
 
 | Task | Windows Explorer | Tsuta Trellis |
 | --- | ---: | ---: |
-| Open with Win+E | 855.6 ms | **82.5 ms** |
-| Open the same folder | 971.4 ms | **187.1 ms** |
-| Copy a folder | 935.5 ms | **87.1 ms** |
-| Create a ZIP | 150.4 ms | **28.8 ms** |
-| Extract a ZIP | 837.4 ms | **78.1 ms** |
+| Open with Win+E | 1,127.9 ms | **109.1 ms** |
+| Open the same folder | 1,289.0 ms | **493.0 ms** |
+| Copy a folder | 1,091.8 ms | **149.5 ms** |
+| Create a ZIP | 206.7 ms | **35.0 ms** |
+| Extract a ZIP | 897.0 ms | **125.5 ms** |
 
-With the index ready, Tsuta Win took 148.6 ms from the first Win+S to a visible match. We searched for the same file 6 more times. The lower of the two middle times was 17.8 ms.
+With the index ready, Tsuta Win took 175.8 ms from the first Win+S to a visible match. We searched for the same file 6 more times. The lower of the two middle times was 43.4 ms.
 
-[Measuring tools](scripts/benchmark.ps1)
+[View all 3 machines](site/data/benchmarks.json) · [Measuring tools](scripts/benchmark.ps1)
+
+## Less time and memory in 0.3.15
+
+1 January 2027 · Windows 11 (26300) · AMD Ryzen 9 7950X3D · 64 GB
+
+We gave 0.3.14 and 0.3.15 the same work and compared time, peak memory and data written to disk.
+
+| Task | 0.3.14 | 0.3.15 |
+| --- | ---: | ---: |
+| Type 25,000 characters in Notepad | 907 ms | **4.53 ms** |
+| Type 10 characters right after replacing a million words | 764 ms | **0.025 ms** |
+| Undo 1,000 edits in Notepad | 144 ms | **0.11 ms** |
+| Number 2,000 files with the same name for a ZIP | 2,914 ms | **3.84 ms** |
+| Match 400 windows to apps pinned to the taskbar | 5.88 ms | **0.12 ms** |
+| Reverse the name order of 50,000 files | 12.2 ms | **6.16 ms** |
+| Memory of six minimized Trellis windows | 483 MB | **150 MB** |
+| Peak memory while previewing a 44 MB CSV | 108 MB | **61.7 MB** |
+| Data written to add 5,000 new files to the search index | 1,542 MB | **0.55 MB** |
+
+We alternated both versions on one PC. Figures are medians of 7 runs for sorting, 3 for minimized windows and 5 for everything else except saving the index. Other builds were running at the same time. The Notepad figures cover editing the text, and the ZIP figure covers numbering the names. Drawing and compression are not included. For minimized windows, the 0.3.14 figure comes from a build in between that already refreshed folders less often.
+
+We measured saving once, on a copy of a real index with 14,717,984 file records. 0.3.14 writes the whole index again, so its figure is the size of that file.
+
+Opening the programs and copying files took about as long as before. On a PC in everyday use, Tsuta Win used 36.8% of one processor core over 10 minutes with 0.3.14 and 6.9% over 5 minutes with 0.3.16. The PC was doing different work each time, so take this only as an indication.
+
+[View measurements](site/data/versions.json)
 
 ## Download
 

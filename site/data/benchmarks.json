@@ -3,68 +3,207 @@
     "en": "GitHub-hosted Windows Server 2025, 2 cores",
     "ko": "GitHub에서 제공한 Windows Server 2025, 코어 2개"
   },
-  "version": "0.3.0",
-  "date": "2026-12-27",
+  "version": "0.3.16",
+  "date": "2027-01-01",
   "trials": 7,
   "files": 512,
   "bytesPerFile": 4096,
   "tools": [
     {
       "case": "notepad",
-      "windowsMs": 128.3487,
-      "tsutaMs": 131.1232
+      "windowsMs": 176.7656,
+      "tsutaMs": 164.2587
     },
     {
       "case": "registry",
-      "windowsMs": 145.3387,
-      "tsutaMs": 148.6569
+      "windowsMs": 176.0933,
+      "tsutaMs": 177.7147
+    },
+    {
+      "case": "tasks",
+      "windowsMs": 1035.8259,
+      "tsutaMs": 252.7678
     },
     {
       "case": "events",
-      "windowsMs": 734.4411,
-      "tsutaMs": 149.4051
+      "windowsMs": 1002.8376,
+      "tsutaMs": 209.2827
     },
     {
       "case": "devices",
-      "windowsMs": 336.259,
-      "tsutaMs": 147.8444
+      "windowsMs": 339.4019,
+      "tsutaMs": 206.7721
     },
     {
       "case": "disks",
-      "windowsMs": 288.2728,
-      "tsutaMs": 209.5183
+      "windowsMs": 398.3493,
+      "tsutaMs": 211.8677
     }
   ],
   "tasks": [
     {
       "case": "shortcut",
-      "windowsMs": 855.6766,
-      "tsutaMs": 82.5472
+      "windowsMs": 1127.9031,
+      "tsutaMs": 109.1627
     },
     {
       "case": "folder",
-      "windowsMs": 971.4369,
-      "tsutaMs": 187.1107
+      "windowsMs": 1289.0322,
+      "tsutaMs": 493.0429
     },
     {
       "case": "copy",
-      "windowsMs": 935.5826000000001,
-      "tsutaMs": 87.1494
+      "windowsMs": 1091.8606,
+      "tsutaMs": 149.5486
     },
     {
       "case": "zip",
-      "windowsMs": 150.47740000000002,
-      "tsutaMs": 28.8092
+      "windowsMs": 206.7976,
+      "tsutaMs": 35.0549
     },
     {
       "case": "unzip",
-      "windowsMs": 837.4062,
-      "tsutaMs": 78.1612
+      "windowsMs": 897.0819,
+      "tsutaMs": 125.53139999999999
     }
   ],
   "find": {
-    "firstMs": 148.6532,
+    "firstMs": 175.825,
     "repeats": 6,
-    "repeatMs": 17.8407
-  }
+    "repeatMs": 43.4282
+  },
+  "others": [
+    {
+      "tools": [
+        {
+          "case": "notepad",
+          "windowsMs": 113.8849,
+          "tsutaMs": 146.9858
+        },
+        {
+          "case": "registry",
+          "windowsMs": 128.7956,
+          "tsutaMs": 131.0825
+        },
+        {
+          "case": "tasks",
+          "windowsMs": 871.4321,
+          "tsutaMs": 203.3718
+        },
+        {
+          "case": "events",
+          "windowsMs": 750.8669,
+          "tsutaMs": 157.5817
+        },
+        {
+          "case": "devices",
+          "windowsMs": 274.365,
+          "tsutaMs": 163.6471
+        },
+        {
+          "case": "disks",
+          "windowsMs": 320.0791,
+          "tsutaMs": 210.3971
+        }
+      ],
+      "tasks": [
+        {
+          "case": "shortcut",
+          "windowsMs": 900.4872,
+          "tsutaMs": 139.7307
+        },
+        {
+          "case": "folder",
+          "windowsMs": 954.8102,
+          "tsutaMs": 471.3311
+        },
+        {
+          "case": "copy",
+          "windowsMs": 962.2828,
+          "tsutaMs": 89.53659999999999
+        },
+        {
+          "case": "zip",
+          "windowsMs": 160.02620000000002,
+          "tsutaMs": 26.456699999999998
+        },
+        {
+          "case": "unzip",
+          "windowsMs": 795.1412,
+          "tsutaMs": 92.7158
+        }
+      ],
+      "find": {
+        "firstMs": 286.8828,
+        "repeats": 6,
+        "repeatMs": 36.5522
+      }
+    },
+    {
+      "tools": [
+        {
+          "case": "notepad",
+          "windowsMs": 128.4082,
+          "tsutaMs": 130.696
+        },
+        {
+          "case": "registry",
+          "windowsMs": 142.5593,
+          "tsutaMs": 115.1377
+        },
+        {
+          "case": "tasks",
+          "windowsMs": 792.1144,
+          "tsutaMs": 178.6502
+        },
+        {
+          "case": "events",
+          "windowsMs": 589.3826,
+          "tsutaMs": 161.365
+        },
+        {
+          "case": "devices",
+          "windowsMs": 334.1939,
+          "tsutaMs": 147.3379
+        },
+        {
+          "case": "disks",
+          "windowsMs": 257.5688,
+          "tsutaMs": 208.1472
+        }
+      ],
+      "tasks": [
+        {
+          "case": "shortcut",
+          "windowsMs": 780.6053,
+          "tsutaMs": 79.3372
+        },
+        {
+          "case": "folder",
+          "windowsMs": 884.3723,
+          "tsutaMs": 497.5234
+        },
+        {
+          "case": "copy",
+          "windowsMs": 715.2535,
+          "tsutaMs": 50.9976
+        },
+        {
+          "case": "zip",
+          "windowsMs": 121.10310000000001,
+          "tsutaMs": 20.8357
+        },
+        {
+          "case": "unzip",
+          "windowsMs": 634.5872,
+          "tsutaMs": 47.0522
+        }
+      ],
+      "find": {
+        "firstMs": 69.6532,
+        "repeats": 6,
+        "repeatMs": 14.6851
+      }
+    }
+  ]
 }

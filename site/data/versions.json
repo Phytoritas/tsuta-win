@@ -1,0 +1,89 @@
+{
+  "date": "2027-01-01",
+  "machine": "Windows 11 (26300) · AMD Ryzen 9 7950X3D · 64 GB",
+  "versions": [
+    "0.3.14",
+    "0.3.15"
+  ],
+  "rows": [
+    {
+      "case": "typing",
+      "unit": "ms",
+      "before": 906.949,
+      "after": 4.531,
+      "pairs": 5
+    },
+    {
+      "case": "replaced",
+      "unit": "ms",
+      "before": 764.064,
+      "after": 0.025,
+      "pairs": 5
+    },
+    {
+      "case": "undo",
+      "unit": "ms",
+      "before": 144.273,
+      "after": 0.106,
+      "pairs": 5
+    },
+    {
+      "case": "zip",
+      "unit": "ms",
+      "before": 2914.449,
+      "after": 3.84,
+      "pairs": 5
+    },
+    {
+      "case": "pins",
+      "unit": "ms",
+      "before": 5.875043,
+      "after": 0.117648,
+      "pairs": 5
+    },
+    {
+      "case": "reverse",
+      "unit": "ms",
+      "before": 12.23,
+      "after": 6.16,
+      "pairs": 7
+    },
+    {
+      "case": "minimized",
+      "unit": "MB",
+      "before": 483.0,
+      "after": 149.5,
+      "pairs": 3
+    },
+    {
+      "case": "csv",
+      "unit": "MB",
+      "before": 107.815,
+      "after": 61.727,
+      "pairs": 5
+    },
+    {
+      "case": "saving",
+      "unit": "MB",
+      "before": 1541.76916,
+      "after": 0.552232,
+      "pairs": 1
+    }
+  ],
+  "index": {
+    "entries": 14717984,
+    "added": 5000
+  },
+  "live": [
+    {
+      "version": "0.3.14",
+      "corePercent": 36.77,
+      "minutes": 10
+    },
+    {
+      "version": "0.3.16",
+      "corePercent": 6.92,
+      "minutes": 5
+    }
+  ]
+}
