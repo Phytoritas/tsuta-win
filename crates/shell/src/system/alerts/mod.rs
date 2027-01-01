@@ -1,4 +1,4 @@
-//! A closed panel needs just a signal. Enumerating toasts can cause substantial writes by WpnUserService.
+//! Never poll notification history. WpnUserService may write to disk on each enumeration.
 mod published;
 #[cfg(test)]
 mod tests;
@@ -61,9 +61,23 @@ pub enum Problem {
     Remove,
 }
 
+#[derive(Clone)]
+pub struct Banner {
+    pub name: String,
+    /// Classic tray balloons do not have a corresponding entry in Windows history.
+    pub inbox: bool,
+}
+
+impl std::fmt::Debug for Banner {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Banner")
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Change {
     Added,
+    Banner(Banner),
     Removed(u32),
     Answer(u64, Wish, std::result::Result<Vec<Alert>, Problem>),
     /// Windows was asked to forget these. The second list holds the ones it still has.
@@ -105,6 +119,10 @@ impl Alerts {
             move |teller| {
                 let mut watch = Watch {
                     sink,
+                    _delivery: crate::desktop::active()
+                        .then(|| published::Delivery::watch(teller.clone()))
+                        .flatten(),
+                    last: (now_ticks(), u32::MAX),
                     teller,
                     subscription: None,
                 };
@@ -143,9 +161,73 @@ struct Watch {
     sink: Sink,
     teller: Teller<News>,
     subscription: Option<Subscription>,
+    _delivery: Option<published::Delivery>,
+    last: (i64, u32),
+}
+
+fn now_ticks() -> i64 {
+    let time = unsafe { windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime() };
+    (i64::from(time.dwHighDateTime) << 32) | i64::from(time.dwLowDateTime)
+}
+
+fn wants_banner(app: &str) -> bool {
+    use windows::Win32::System::Registry::*;
+    use windows::core::{HSTRING, w};
+    let path = HSTRING::from(format!(
+        r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\{app}"
+    ));
+    let mut value = 0u32;
+    let mut size = size_of_val(&value) as u32;
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &path,
+            w!("ShowBanner"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut value).cast()),
+            Some(&mut size),
+        )
+    }
+    .is_err()
+        || value != 0
 }
 
 impl Watch {
+    // Never poll history. Only inspect keys after an arrival and read the
+    // newest item once, even if WinRT and the delivery signal both fire.
+    fn banner(&mut self) -> Option<Banner> {
+        let items = self
+            .connect()
+            .ok()?
+            .GetNotificationsAsync(NotificationKinds::Toast)
+            .ok()?
+            .join()
+            .ok()?;
+        let (position, item) = items
+            .into_iter()
+            .filter_map(|item| {
+                let k = key(&item).ok()?;
+                Some(((k.stamp, k.id), item))
+            })
+            .max_by_key(|entry| entry.0)?;
+        if position <= self.last || now_ticks().abs_diff(position.0) > 150_000_000 {
+            return None;
+        }
+        self.last = position;
+        let info = item.AppInfo().ok()?;
+        let app = info.AppUserModelId().ok()?.to_string_lossy();
+        if !wants_banner(&app) {
+            return None;
+        }
+        let name = info
+            .DisplayInfo()
+            .and_then(|d| d.DisplayName())
+            .unwrap_or_default()
+            .to_string_lossy();
+        Some(Banner { name, inbox: true })
+    }
+
     fn connect(&mut self) -> std::result::Result<&Listener, Problem> {
         let listener = match self.subscription.as_ref() {
             Some(sub) => sub.listener.clone(),
@@ -235,7 +317,12 @@ impl Reader for Watch {
             }
         }
         if added {
-            (self.sink)(Event::Alerts(Change::Added))
+            (self.sink)(Event::Alerts(Change::Added));
+            if crate::desktop::active()
+                && let Some(alert) = self.banner()
+            {
+                (self.sink)(Event::Alerts(Change::Banner(alert)));
+            }
         }
     }
 }

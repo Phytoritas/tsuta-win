@@ -4,14 +4,13 @@ use crate::panel::*;
 use crate::parts::{self, body, bold};
 use crate::state::{Command, Look, State, TrayIcon, What};
 use crate::words;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tsuta_shell::system::tray::{REMOVAL, TrayWish};
 use tsuta_ui::canvas::{Align, Canvas};
 use tsuta_ui::desk::{BELOW_BAR, ROW_RADIUS};
 use tsuta_ui::geometry::{Point, Rect};
 use tsuta_ui::icons::Icon;
 use tsuta_ui::layers::Motion;
-use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 
 impl TrayIcon {
     /// Its menu belongs to Windows, so the bar shows one of its own.
@@ -79,7 +78,7 @@ pub struct Tray {
     hot: Option<Spot>,
     down: Option<(Spot, Button)>,
     clicks: u32,
-    close_at: Option<Instant>,
+    menu: Option<crate::glass::OutsideClick>,
     hovering: Option<String>,
     scroll: f32,
     height: f32,
@@ -169,17 +168,22 @@ impl Tray {
             (None, Button::Left) => TrayWish::Hidden,
             _ => return,
         };
-        cx.orders.from(self.line(row));
-        // Give a two-click program the second press before the panel disappears.
-        let wait = self.clicks == 1 && matches!(wish, TrayWish::Press(_));
-        cx.send(Command::Tray(wish));
-        if wait {
-            let until = cx.now + Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }));
-            self.close_at = Some(until);
-            cx.orders.wake_at(until);
+        // A callback is asynchronous. Keep the target available for a second click
+        // and let the application taking the foreground dismiss the list.
+        if row.icon.is_some() {
+            cx.orders.from(Self::picture(self.line(row)));
         } else {
+            cx.orders.from(self.line(row));
             cx.orders.close();
         }
+        if matches!(wish, TrayWish::Menu(_)) {
+            self.menu = crate::glass::OutsideClick::watch(cx.window);
+        }
+        cx.send(Command::Tray(wish));
+    }
+
+    fn picture(item: Rect) -> Rect {
+        Rect::new(item.x + 10.0, item.center().y - 8.0, 16.0, 16.0)
     }
 
     fn scroll_by(&mut self, by: f32) {
@@ -206,7 +210,7 @@ impl Panel for Tray {
 
     fn opened(&mut self, cx: &mut Cx) {
         self.scroll = 0.0;
-        self.close_at = None;
+        self.menu = None;
         self.clicks = 0;
         cx.send(Command::Tray(TrayWish::Viewing(true)));
         cx.send(Command::Tray(TrayWish::Look));
@@ -216,20 +220,16 @@ impl Panel for Tray {
     }
 
     fn closing(&mut self, cx: &mut Cx) -> Duration {
+        self.menu = None;
         self.hover(None, cx);
         cx.send(Command::Tray(TrayWish::Viewing(false)));
         parts::vanish(cx.stage)
     }
 
-    fn woke(&mut self, cx: &mut Cx) {
-        if let Some(until) = self.close_at {
-            if cx.now >= until {
-                self.close_at = None;
-                cx.orders.close();
-            } else {
-                cx.orders.wake_at(until);
-            }
-        }
+    fn defer_dismissal(&self) -> bool {
+        // Custom menus need not run a Win32 menu loop, and a program can
+        // activate several windows while showing or dismissing its popup.
+        self.menu.is_some()
     }
 
     fn changed(&mut self, what: What, cx: &mut Cx) {
@@ -280,7 +280,7 @@ impl Panel for Tray {
                     parts::touch(canvas, area, ROW_RADIUS, self.hot == Some(spot), pressed, view);
                 };
                 touch(canvas, item, false);
-                let sign = Rect::new(item.x + 10.0, item.center().y - 8.0, 16.0, 16.0);
+                let sign = Self::picture(item);
                 if let Some(icon) = &row.icon {
                     icon.draw(canvas, sign, view);
                 } else {
@@ -311,7 +311,7 @@ impl Panel for Tray {
             Pointer::Move(at) => self.hot = self.hit(at),
             Pointer::Down(at, button, clicks) => {
                 self.clicks = clicks;
-                self.close_at = None;
+                self.menu = None;
                 self.hot = self.hit(at);
                 self.down = self.hot.map(|spot| (spot, button));
             }
@@ -345,7 +345,7 @@ impl Panel for Tray {
 
     fn key(&mut self, key: Key, mods: Mods, cx: &mut Cx) -> bool {
         self.clicks = 0;
-        self.close_at = None;
+        self.menu = None;
         let count = self.rows.len();
         if count == 0 {
             return false;
@@ -460,14 +460,31 @@ mod tests {
         let mut shown = Shown::new(None, Box::<Tray>::default(), stage, room, 1.0, Part::Usual);
         shown.place(&state, &mut canvas);
         let names = shown.ask(&state, &mut canvas, |panel, cx| panel.names(&cx.view));
-        let mut click = |index: usize, button| {
+        let mut click = |shown: &mut Shown, index: usize, button, clicks| {
             let at = names[index].area.center();
-            shown.pointer(&state, &mut canvas, Pointer::Down(at, button, 1), Mods::default());
+            shown.pointer(&state, &mut canvas, Pointer::Down(at, button, clicks), Mods::default());
             shown.pointer(&state, &mut canvas, Pointer::Up(at, button), Mods::default());
+            assert!(!shown.orders.close);
             std::mem::take(&mut shown.orders.commands)
         };
-        assert!(matches!(&click(1, Button::Left)[..], [Command::PinTray { key, pin: true }] if Some(key) == hidden.key.as_ref()));
-        assert!(matches!(&click(0, Button::Right)[..], [Command::Tray(TrayWish::Menu(id))] if id == &hidden.id));
-        assert!(matches!(&click(0, Button::Left)[..], [Command::Tray(TrayWish::Press(id))] if id == &hidden.id));
+        let pin = click(&mut shown, 1, Button::Left, 1);
+        assert!(matches!(&pin[..], [Command::PinTray { key, pin: true }] if Some(key) == hidden.key.as_ref()));
+        let press = click(&mut shown, 0, Button::Left, 1);
+        assert!(matches!(&press[..], [Command::Tray(TrayWish::Press(id))] if id == &hidden.id));
+        assert!(shown.orders.wake.is_none());
+        let double = click(&mut shown, 0, Button::Left, 2);
+        assert!(matches!(&double[..], [Command::Tray(TrayWish::Double(id))] if id == &hidden.id));
+        let menu = click(&mut shown, 0, Button::Right, 1);
+        assert!(matches!(&menu[..], [Command::Tray(TrayWish::Menu(id))] if id == &hidden.id));
+        assert_eq!(shown.orders.anchor, Some(Tray::picture(names[0].area)));
+        assert!(shown.panel.defer_dismissal());
+        assert!(shown.orders.wake.is_none());
+        assert!(!shown.orders.close);
+        shown.pointer(&state, &mut canvas, Pointer::Leave, Mods::default());
+        shown.ask(&state, &mut canvas, |panel, cx| panel.woke(cx));
+        assert!(shown.panel.defer_dismissal());
+        assert!(!shown.orders.close);
+        shown.pointer(&state, &mut canvas, Pointer::Down(names[0].area.center(), Button::Left, 1), Mods::default());
+        assert!(!shown.panel.defer_dismissal());
     }
 }

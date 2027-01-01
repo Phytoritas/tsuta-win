@@ -146,6 +146,19 @@ impl Windows {
         });
     }
 
+    /// Starts an app of a package. Windows can take most of a minute to refuse
+    /// one, so it gets a thread of its own and no other start waits for it.
+    pub fn start_store_app(&self, start: Start, refused: impl FnOnce() + Send + 'static) {
+        let thread = std::thread::Builder::new().name("app start".into());
+        let _ = thread.spawn(move || {
+            let _pixels = crate::monitors::TruePixels::new();
+            let _apartment = crate::pump::Apartment::single();
+            if start::start_store_app(&start).is_err() {
+                refused();
+            }
+        });
+    }
+
     /// Returns the original path when a file browser should show it instead.
     pub fn open_file(
         &self,

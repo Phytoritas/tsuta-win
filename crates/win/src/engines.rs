@@ -95,6 +95,23 @@ fn launch_settings(start: &Start) -> Option<crate::session::Action> {
     virtual_settings(id).or_else(|| tsuta_takeover::settings::page(id).and_then(crate::screens::settings::action_for_uri))
 }
 
+const PHONE_LINK: &str = "Microsoft.YourPhone_8wekyb3d8bbwe!App";
+
+/// Windows fails to start these without Explorer. A window that is still open can be shown.
+const BROUGHT_WHEN_OPEN: [&str; 5] = [
+    PHONE_LINK,
+    "Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic",
+    "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+    "Microsoft.WindowsStore_8wekyb3d8bbwe!App",
+    "RealtekSemiconductorCorp.RealtekAudioControl_dt26b99r8h8gj!App",
+];
+
+/// The processes which put the icon of Phone Link beside the clock.
+fn is_phone_link(application: Option<&str>) -> bool {
+    application
+        .is_some_and(|stem| ["PhoneExperienceHost", "YourPhoneAppProxyHost"].iter().any(|host| host.eq_ignore_ascii_case(stem)))
+}
+
 /// News of everything that is no service of the shell.
 enum News {
     Takeover {
@@ -543,11 +560,40 @@ impl Engines {
     fn launch(&self, start: Start) {
         if let Some(action) = launch_settings(&start) {
             self.post.put(News::SettingsPage(action));
+        } else if tsuta_shell::desktop::active() && matches!(&start.target, Target::App(id) if id.contains('!')) {
+            self.launch_store_app(start);
         } else if let Some(windows) = self.shell.windows() {
             windows.start_program(start);
         } else {
             self.post.put(News::NotStarted);
         }
+    }
+
+    /// While Tsuta stands in for Explorer, Windows can take most of a minute to refuse an app.
+    fn launch_store_app(&self, start: Start) {
+        if let Target::App(id) = &start.target
+            && start.arguments.is_empty()
+            && BROUGHT_WHEN_OPEN.iter().any(|known| known.eq_ignore_ascii_case(id))
+            && self.bring_app(id)
+        {
+            return;
+        }
+        let post = self.post.clone();
+        match self.shell.windows() {
+            Some(windows) => windows.start_store_app(start, move || post.put(News::NotStarted)),
+            None => post.put(News::NotStarted),
+        }
+    }
+
+    fn bring_app(&self, id: &str) -> bool {
+        let Some(windows) = self.shell.windows() else { return false };
+        let list = windows.list();
+        let own = |entry: &&tsuta_shell::windows::Entry| {
+            entry.program.app_id.as_deref().is_some_and(|known| known.eq_ignore_ascii_case(id))
+        };
+        let Some(entry) = list.entries.iter().rfind(own) else { return false };
+        windows.bring(entry.window);
+        true
     }
 
     fn open_file(&self, path: PathBuf) {
@@ -1734,6 +1780,14 @@ impl Engine for Engines {
                     && let Some(windows) = self.shell.windows()
                 {
                     windows.answered(process);
+                }
+                if let TrayWish::Press(id) | TrayWish::Double(id) = &wish
+                    && tsuta_shell::desktop::active()
+                    && let Some(icon) = self.tray.iter().find(|icon| icon.id == *id)
+                    && is_phone_link(icon.application.as_deref())
+                    && self.bring_app(PHONE_LINK)
+                {
+                    return reply;
                 }
                 self.look_at_tray(wish);
             }

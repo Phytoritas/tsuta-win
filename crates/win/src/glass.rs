@@ -70,6 +70,53 @@ thread_local! {
     static ANSWERS: RefCell<Option<Box<dyn Answers>>> = const { RefCell::new(None) };
     static TRACKED: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
     static PRESS: Cell<Option<Press>> = const { Cell::new(None) };
+    static TRAY: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
+}
+
+/// The program that opened a menu now owns the foreground. The list won't
+/// receive another deactivation when the user next clicks away from it.
+pub(crate) struct OutsideClick(HHOOK);
+
+impl OutsideClick {
+    pub(crate) fn watch(window: WindowId) -> Option<Self> {
+        // Offscreen panels have no native window or mouse events.
+        if window.0 == 0 {
+            return Some(Self(HHOOK::default()));
+        }
+        if !TRAY.get().is_invalid() {
+            return None;
+        }
+        unsafe {
+            let module = GetModuleHandleW(None).ok()?;
+            let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(outside_click), Some(module.into()), 0).ok()?;
+            TRAY.set(window.handle());
+            Some(Self(hook))
+        }
+    }
+}
+
+impl Drop for OutsideClick {
+    fn drop(&mut self) {
+        if self.0.is_invalid() {
+            return;
+        }
+        TRAY.set(HWND::default());
+        let _ = unsafe { UnhookWindowsHookEx(self.0) };
+    }
+}
+
+unsafe extern "system" fn outside_click(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 && matches!(w.0 as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
+        let tray = TRAY.get();
+        let at = unsafe { (*(l.0 as *const MSLLHOOKSTRUCT)).pt };
+        let target = unsafe { WindowFromPoint(at) };
+        let mut class = [0u16; 16];
+        let n = unsafe { GetClassNameW(target, &mut class) }.max(0) as usize;
+        if !tray.is_invalid() && !is_ours(target) && !class[..n].iter().copied().eq("#32768".encode_utf16()) {
+            let _ = unsafe { PostMessageW(Some(tray), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        }
+    }
+    unsafe { CallNextHookEx(None, code, w, l) }
 }
 
 /// A late worker result must not attach itself to another press in the same window.

@@ -464,11 +464,7 @@ impl Host {
                 program.write(number, |shown, state, canvas| shown.commit(state, canvas, &letters));
             }
             // A screen that another one has just replaced says this late. It has no word in what is open now.
-            Heard::Left if program.pane(number).is_some_and(|pane| pane.is_open()) => {
-                program.leave_all();
-                program.settle();
-            }
-            Heard::Left => {}
+            Heard::Left => program.deactivated(number),
             Heard::Close => program.close_pane(number),
             Heard::Monitors => {
                 // A window of ours that comes to another monitor says the same as Windows does.

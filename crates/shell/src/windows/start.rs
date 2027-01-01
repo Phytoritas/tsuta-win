@@ -93,6 +93,37 @@ pub(super) fn elevated(start: &Start) -> Result<()> {
     execute(start, true)
 }
 
+fn manager() -> Result<IApplicationActivationManager> {
+    unsafe { CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER) }
+}
+
+fn activate(manager: &IApplicationActivationManager, id: &str, arguments: &str) -> Result<()> {
+    let (id, arguments) = (wide(id), wide(arguments));
+    unsafe { manager.ActivateApplication(PCWSTR(id.as_ptr()), PCWSTR(arguments.as_ptr()), AO_NONE) }
+        .map(drop)
+}
+
+/// Like start_now, but a refusal by Windows is the answer. ShellExecute would
+/// wait for the same app again or call a mere handoff a success.
+pub(super) fn start_store_app(start: &Start) -> Result<()> {
+    if let Target::App(id) = &start.target
+        && id.contains('!')
+        && let Ok(manager) = manager()
+    {
+        let program = std::ffi::OsStr::new(id);
+        if tsuta_takeover::redirect_command(
+            program,
+            &start.arguments,
+            start.folder.as_deref(),
+            false,
+        )? {
+            return Ok(());
+        }
+        return activate(&manager, id, &start.arguments);
+    }
+    start_now(start)
+}
+
 pub(crate) fn execute(start: &Start, admin: bool) -> Result<()> {
     let program = match &start.target {
         Target::App(id) => std::ffi::OsStr::new(id),
@@ -105,18 +136,7 @@ pub(crate) fn execute(start: &Start, admin: bool) -> Result<()> {
     let arguments = wide(&start.arguments);
     let file = match &start.target {
         Target::App(id) if id.contains('!') => {
-            let activated = unsafe {
-                let manager: Result<IApplicationActivationManager> =
-                    CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER);
-                manager.and_then(|manager| {
-                    manager.ActivateApplication(
-                        PCWSTR(wide(id).as_ptr()),
-                        PCWSTR(arguments.as_ptr()),
-                        AO_NONE,
-                    )
-                })
-            };
-            match activated {
+            match manager().and_then(|manager| activate(&manager, id, &start.arguments)) {
                 Ok(_) => return Ok(()),
                 // Some shells provide the AppsFolder activation verb before
                 // the out-of-process activation manager becomes available.

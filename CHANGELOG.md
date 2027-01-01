@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.17
+
+### Fixed
+
+- **Hidden icons** stays open while you use an app’s right-click menu and after you close the menu. Click outside the panel to dismiss it.
+- On the Tsuta desktop, a short banner now identifies the app that sent a notification. Open the bell to read Windows notifications. Classic tray balloons also get a banner.
+- Phone Link could close because it could not find the taskbar. It now opens on the Tsuta desktop, and clicking its tray icon brings its window forward.
+- When Windows blocks a tray click to an elevated app, Tsuta can bring its single task window forward. It can also use the installed GIGABYTE Control Center launcher to restore a hidden window.
+- A Store app that takes a long time to start no longer holds up other app launches.
+
+### Known limitations
+
+- Calculator, Microsoft Store, Media Player and Realtek Audio Console can still fail to start on the Tsuta desktop. GIGABYTE Control Center can be slow to start or stop responding after its window opens.
+
 ## 0.3.16
 
 ### Fixed

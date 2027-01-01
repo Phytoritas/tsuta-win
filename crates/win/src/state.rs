@@ -581,6 +581,7 @@ pub enum Command {
     HoldHint,
     /// A short message at the lower edge.
     Say(String),
+    Banner(tsuta_shell::system::alerts::Banner),
 
     // Windows of all programs.
     Bring(WindowId),

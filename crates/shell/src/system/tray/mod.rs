@@ -83,6 +83,8 @@ pub enum TrayWish {
     Leave(String),
     /// The visible pictures on the bar in physical desktop pixels.
     Places(Vec<(String, Rect)>),
+    /// Where the program was invoked in the open list, in physical desktop pixels.
+    Row(String, Rect),
     /// Opening the list acknowledges changes behind the arrow.
     Viewing(bool),
     /// Its menu.
@@ -678,6 +680,7 @@ impl Keeper {
             | TrayWish::Hover(_)
             | TrayWish::Leave(_)
             | TrayWish::Viewing(_)
+            | TrayWish::Row(..)
             | TrayWish::Places(_) => unreachable!(),
         };
         trace(format_args!(

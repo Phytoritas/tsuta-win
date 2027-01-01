@@ -369,6 +369,11 @@ pub trait Panel {
     /// The window appears now. Also comes when it is opened again while it was closing, or with another part.
     fn opened(&mut self, _cx: &mut Cx) {}
 
+    /// A panel handing the foreground to another program's menu may stay open.
+    fn defer_dismissal(&self) -> bool {
+        false
+    }
+
     /// The window should go. Starts the movement for it and tells how long that takes.
     fn closing(&mut self, _cx: &mut Cx) -> Duration {
         Duration::ZERO

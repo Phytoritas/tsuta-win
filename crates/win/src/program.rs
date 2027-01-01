@@ -631,6 +631,7 @@ impl<F: Frames> Program<F> {
         self.locked = locked;
         if locked {
             self.close(Screen::Preview);
+            self.close(Screen::Notice);
             self.stop_splitting();
         }
         self.allow_switching();
@@ -652,6 +653,14 @@ impl<F: Frames> Program<F> {
             self.attention = attention;
             self.engine.attend(attention);
         }
+    }
+
+    pub(crate) fn deactivated(&mut self, number: u64) {
+        let Some(pane) = self.pane(number).filter(|pane| pane.is_open()) else { return };
+        if !pane.shown.panel.defer_dismissal() {
+            self.leave_all();
+        }
+        self.settle();
     }
 
     /// Closes what does not want to stay when the user goes somewhere else.
@@ -794,6 +803,21 @@ impl<F: Frames> Program<F> {
             Command::Say(_) => {
                 self.state.apply(&command);
                 self.open(Screen::Notice, Part::Usual, None);
+            }
+            Command::Banner(alert) => {
+                if !self.locked
+                    && !tsuta_shell::system::quiet::is_busy()
+                    && self.sites.get(self.home).is_some_and(|site| !site.covered)
+                {
+                    // Leave message text in the inbox, not in the notice or accessibility history.
+                    let message = words::either("새 알림", "New notification");
+                    self.state.notice =
+                        if alert.name.trim().is_empty() { message.to_owned() } else { format!("{}  ·  {message}", alert.name) };
+                    if alert.inbox && self.state.settings.notification_shortcuts {
+                        self.state.notice.push_str("  ·  Win+N");
+                    }
+                    self.open(Screen::Notice, Part::Usual, None);
+                }
             }
             Command::DragThings(ids) => {
                 let things = self.state.drawer.iter().filter(|item| ids.contains(&item.id)).cloned().collect();
@@ -1056,6 +1080,14 @@ impl<F: Frames> Program<F> {
 
     /// Carries out everything the panels asked for.
     pub fn settle(&mut self) {
+        if tsuta_shell::desktop::active() {
+            tsuta_shell::system::quiet::availability(
+                self.locked,
+                self.state.tidying.sharing,
+                self.sites.get(self.home).is_some_and(|site| site.covered),
+                self.state.quiet,
+            );
+        }
         // Two panels that answer each other for ever would keep the program busy, so there is an end.
         for _ in 0..200 {
             for index in 0..self.panes.len() {
@@ -1107,6 +1139,17 @@ impl<F: Frames> Program<F> {
             self.leave(index, true);
         }
         let origin = Some(Origin { site, anchor });
+        // Shell_NotifyIconGetRect can arrive as soon as the callback is posted.
+        if self.panes[index].shown.screen == Some(Screen::Tray)
+            && let Some(area) = anchor
+            && let Some(site) = self.sites.get(site)
+        {
+            for command in &orders.commands {
+                if let Command::Tray(TrayWish::Press(id) | TrayWish::Double(id) | TrayWish::Menu(id)) = command {
+                    self.queue.push_back((Command::Tray(TrayWish::Row(id.clone(), site.pixels(area))), origin));
+                }
+            }
+        }
         let find = self.panes[index].shown.screen == Some(Screen::Sheet);
         self.queue.extend(orders.commands.into_iter().map(|command| {
             let tidy = find && matches!(command, Command::Open(Screen::Tidy, _));

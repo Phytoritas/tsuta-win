@@ -7,6 +7,7 @@ mod keys;
 mod minimized;
 mod monitor;
 mod opening;
+mod pins;
 mod probe;
 mod trail;
 mod visibility;
@@ -304,6 +305,7 @@ pub fn start_bar() -> io::Result<std::process::Child> {
 
 pub struct Session {
     desktop: Option<thread::JoinHandle<()>>,
+    pins: Option<thread::JoinHandle<()>>,
     opening: Option<Arc<Opening>>,
     ready: Vec<OwnedHandle>,
     stop: Arc<OwnedHandle>,
@@ -348,6 +350,7 @@ impl Session {
         });
         let mut session = Self {
             desktop: None,
+            pins: None,
             opening: None,
             ready: Vec::new(),
             stop,
@@ -387,6 +390,7 @@ impl Session {
         // The bar may rely on GetShellWindow, but not on icon enumeration.
         opening.wait_for_root()?;
         session.opening = Some(opening);
+        session.pins = pins::start(session.stop.clone()).ok();
         Ok(session)
     }
 
@@ -460,8 +464,8 @@ impl Session {
     }
 
     fn stop(&mut self) {
+        let _ = unsafe { SetEvent(HANDLE(self.stop.as_raw_handle())) };
         if let Some(desktop) = self.desktop.take() {
-            let _ = unsafe { SetEvent(HANDLE(self.stop.as_raw_handle())) };
             // A third-party shell extension can stop responding inside the
             // view. The watcher must still get a chance to recover on exit.
             if unsafe { WaitForSingleObject(HANDLE(desktop.as_raw_handle()), 5000) }
@@ -469,6 +473,11 @@ impl Session {
             {
                 let _ = desktop.join();
             }
+        }
+        if let Some(pins) = self.pins.take()
+            && unsafe { WaitForSingleObject(HANDLE(pins.as_raw_handle()), 2000) } == WAIT_OBJECT_0
+        {
+            let _ = pins.join();
         }
         ACTIVE.store(false, Ordering::Release);
         set_scene(None);

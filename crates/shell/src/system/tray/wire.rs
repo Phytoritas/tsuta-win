@@ -70,6 +70,7 @@ pub(super) struct Update {
     pub hidden: Option<bool>,
     pub version: Option<u32>,
     pub modern: bool,
+    pub balloon: bool,
 }
 
 impl Update {
@@ -102,6 +103,9 @@ impl Update {
         if message == NIM_SETVERSION {
             change.version = Some(word(data, 800)?);
         } else if message != NIM_DELETE {
+            // Empty szInfo withdraws a balloon. Never retain the text.
+            change.balloon = flags.contains(NIF_INFO)
+                && data.get(288..800).is_some_and(|info| info[..2] != [0, 0]);
             // A program may restore an existing version 4 icon with MODIFY alone.
             change.modern = flags.contains(NIF_SHOWTIP)
                 || (!flags.contains(NIF_INFO) && word(data, 800) == Some(NOTIFYICON_VERSION_4));
@@ -193,6 +197,21 @@ mod tests {
         assert_eq!(Update::read(&packet).unwrap().callback, Some(WM_APP + 42));
         put(&mut packet, 8, 16);
         assert!(Update::read(&packet).is_none());
+    }
+
+    #[test]
+    fn only_a_nonempty_declared_balloon_is_an_arrival() {
+        let mut packet = [0u8; 964];
+        packet[0..4].copy_from_slice(&MAGIC.to_le_bytes());
+        packet[4..8].copy_from_slice(&NIM_MODIFY.0.to_le_bytes());
+        packet[8..12].copy_from_slice(&956u32.to_le_bytes());
+        packet[296] = 65;
+        assert!(!Update::read(&packet).unwrap().balloon);
+        packet[20..24].copy_from_slice(&NIF_INFO.0.to_le_bytes());
+        assert!(Update::read(&packet).unwrap().balloon);
+        assert!(!Update::read(&packet[..300]).unwrap().balloon);
+        packet[296] = 0;
+        assert!(!Update::read(&packet).unwrap().balloon);
     }
 
     #[test]

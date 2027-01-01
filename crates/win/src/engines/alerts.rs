@@ -119,6 +119,13 @@ impl Engines {
     pub(super) fn alert_news(&self, state: &mut State, change: Change, reply: &mut Reply) {
         let visible = state.is_open(Screen::Alerts) && !state.tidying.sharing;
         match change {
+            Change::Banner(alert)
+                if (!visible || !alert.inbox)
+                    && !state.tidying.sharing
+                    && state.quiet == tsuta_shell::system::quiet::Quiet::Off =>
+            {
+                reply.commands.push(Command::Banner(alert));
+            }
             Change::Added if visible => self.ask_alerts(state, Wish::Read, reply),
             Change::Added => {
                 if !state.alerts.unread {

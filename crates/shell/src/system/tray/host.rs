@@ -19,6 +19,7 @@ use windows::core::{Owned, PCWSTR, Result, w};
 
 const CLASS: PCWSTR = w!("Shell_TrayWnd");
 const BAND: PCWSTR = w!("TaskbandHWND");
+const NOTIFICATION_STATE: u32 = WM_USER + 0xef;
 
 mod appbar;
 mod edges;
@@ -177,10 +178,13 @@ impl Drop for Window {
 fn raise(window: HWND) {
     let real = (!crate::desktop::active()).then(taskbar).flatten();
     // Taskbar button progress and overlays still belong to Explorer's task band.
+    // Without Explorer we are the band. ITaskbarList fails for every program when
+    // none is named, and some end over it. We need not answer its messages.
     let band = real.and_then(|bar| {
         let other = unsafe { GetPropW(bar, BAND) };
         (!other.is_invalid() && process_of(HWND(other.0)) == process_of(bar)).then_some(other)
     });
+    let band = band.or_else(|| crate::desktop::active().then_some(HANDLE(window.0)));
     unsafe {
         if let Some(band) = band {
             let _ = SetPropW(window, BAND, Some(band));
@@ -259,6 +263,10 @@ impl Relay {
     /// Shell32 asks the taskbar in private messages, for one whether a notification may appear now.
     /// Without an answer programs keep their notifications to themselves.
     fn pass(&self, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        // SHQueryUserNotificationState asks Shell_TrayWnd this way.
+        if message == NOTIFICATION_STATE && w.0 == 0 && l.0 == 0 && crate::desktop::active() {
+            return LRESULT(crate::system::quiet::notification_state().0 as isize);
+        }
         let Some(window) = self.explorer() else {
             return LRESULT(0);
         };

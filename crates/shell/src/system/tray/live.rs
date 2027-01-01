@@ -38,6 +38,8 @@ struct Book {
     /// Where Windows shows the icons, until Explorer tells it itself.
     pins: snapshots::Pins,
     places: Vec<(String, Rect)>,
+    row: Option<(String, Rect)>,
+    refused_clicks: Option<crate::errands::Errands>,
     viewing: bool,
 }
 
@@ -145,9 +147,9 @@ impl Recipient {
         (WM_USER..=0xffff).contains(&self.message)
     }
 
-    fn send(self, wish: &TrayWish) -> bool {
+    fn send(self, wish: &TrayWish) -> windows::core::Result<()> {
         if !self.ready() || !self.exists() {
-            return false;
+            return Ok(());
         }
         let mut point = POINT::default();
         let _ = unsafe { GetCursorPos(&mut point) };
@@ -158,23 +160,79 @@ impl Recipient {
         ) {
             let _ = unsafe { AllowSetForegroundWindow(self.process) };
         }
-        for &event in events {
+        for (index, &event) in events.iter().enumerate() {
             let (w, l) = wire::callback(self.address.uid, self.version, event, point.x, point.y);
-            if unsafe {
+            if let Err(error) = unsafe {
                 PostMessageW(
                     Some(self.address.window.handle()),
                     self.message,
                     WPARAM(w),
                     LPARAM(l),
                 )
-            }
-            .is_err()
-            {
-                return false;
+            } {
+                // Never repeat a partially delivered gesture.
+                if index == 0 {
+                    return Err(error);
+                }
+                break;
             }
         }
-        true
+        Ok(())
     }
+
+    fn open_after_refusal(self) {
+        use crate::windows::{Facts, Start, Target, bring_now, start_now, top_windows};
+        if !self.exists() {
+            return;
+        }
+        // Elevated programs may refuse callbacks. Prefer an ordinary task
+        // window and never guess between several windows of the same app.
+        let mut windows = top_windows().into_iter().filter(|&window| {
+            process_of(window) == self.process && Facts::read(window, |_| true).counts()
+        });
+        if let Some(window) = windows.next() {
+            if windows.next().is_none() && process_of(window) == self.process {
+                let _ = bring_now(window.into());
+            }
+            return;
+        }
+
+        // GCC hides its main window in the tray. Its Start menu launcher
+        // knows how to restore it. Do not run a path supplied by an icon.
+        let Some(image) = Process::open(self.process).and_then(|process| process.path()) else {
+            return;
+        };
+        if !image
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("GCC.exe"))
+        {
+            return;
+        }
+        let Some(base) =
+            unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None) }
+                .ok()
+                .and_then(crate::text::taken)
+        else {
+            return;
+        };
+        if let Some(launcher) = gcc_launcher(&image, std::path::Path::new(&base))
+            && launcher.is_file()
+            && self.exists()
+        {
+            let _ = start_now(&Start {
+                folder: launcher.parent().map(ToOwned::to_owned),
+                ..Start::from(Target::File(launcher))
+            });
+        }
+    }
+}
+
+fn gcc_launcher(image: &std::path::Path, base: &std::path::Path) -> Option<std::path::PathBuf> {
+    let folder = base.join(r"GIGABYTE\Control Center");
+    image
+        .as_os_str()
+        .eq_ignore_ascii_case(folder.join("GCC.exe").as_os_str())
+        .then(|| folder.join("LaunchGCC.exe"))
 }
 
 fn events(wish: &TrayWish, version: u32) -> &'static [u32] {
@@ -279,7 +337,11 @@ impl Link {
             .clients
             .iter()
             .find(|c| !c.hidden && c.recipient.address.same(&address))?;
-        let (_, area) = book.places.iter().find(|(id, _)| *id == client.id)?;
+        let (_, area) = book
+            .row
+            .iter()
+            .chain(&book.places)
+            .find(|(id, _)| *id == client.id)?;
         wire::position(*area, side)
     }
 
@@ -290,12 +352,20 @@ impl Link {
             | TrayWish::Menu(id)
             | TrayWish::Hover(id)
             | TrayWish::Leave(id) => id,
+            TrayWish::Row(id, area) => {
+                let mut book = lock(&self.0);
+                if book.viewing {
+                    book.row = Some((id.clone(), *area));
+                }
+                return true;
+            }
             TrayWish::Places(_) | TrayWish::Viewing(_) => {
                 let mut book = lock(&self.0);
                 if let TrayWish::Places(areas) = wish {
                     book.places.clone_from(areas);
                 } else if let TrayWish::Viewing(open) = wish {
                     book.viewing = *open;
+                    book.row = None;
                 }
                 let Book {
                     clients,
@@ -325,7 +395,17 @@ impl Link {
             .find(|c| c.id == *id && !c.hidden)
             .map(|c| c.recipient);
         if let Some(recipient) = recipient {
-            recipient.send(wish);
+            // A double click already sent the initial press. A menu, hover
+            // or second press must not cause another launch.
+            if let Err(error) = recipient.send(wish)
+                && error.code() == E_ACCESSDENIED
+                && matches!(wish, TrayWish::Press(_))
+            {
+                lock(&self.0)
+                    .refused_clicks
+                    .get_or_insert_with(|| crate::errands::Errands::new("tray activation"))
+                    .run(move || recipient.open_after_refusal());
+            }
             return true;
         }
         matches!(wish, TrayWish::Hover(_) | TrayWish::Leave(_))
@@ -460,8 +540,17 @@ impl Link {
             fresh = true;
         }
         let accepted = client.registered || client.recipient.ready();
+        let balloon = (accepted && update.balloon && crate::desktop::active())
+            .then(|| client.application.as_deref().unwrap_or_default().to_owned());
         if fresh || structure {
             book.changed(structure);
+        }
+        if let Some(name) = balloon
+            && let Some(sink) = book.sink.clone()
+        {
+            use crate::system::alerts::{Banner, Change};
+            drop(book);
+            sink(Event::Alerts(Change::Banner(Banner { name, inbox: false })));
         }
         accepted
     }
@@ -594,6 +683,102 @@ fn merge(icons: &mut Vec<TrayIcon>, clients: &[Client], pins: &snapshots::Pins) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_installed_control_center_gets_its_own_launcher() {
+        use std::path::Path;
+        let base = Path::new(r"D:\Apps");
+        let launcher = |name: &str| gcc_launcher(Path::new(name), base);
+        assert_eq!(
+            launcher(r"d:\apps\GIGABYTE\Control Center\gcc.exe"),
+            Some(base.join(r"GIGABYTE\Control Center\LaunchGCC.exe"))
+        );
+        assert_eq!(launcher(r"D:\Temp\GIGABYTE\Control Center\GCC.exe"), None);
+        assert_eq!(launcher(r"D:\Apps\GIGABYTE\Control Center\Other.exe"), None);
+    }
+
+    #[test]
+    fn a_hidden_icon_can_find_its_row_when_the_menu_callback_arrives() {
+        let window = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                None,
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let link = Link::default();
+        let address = Address {
+            window: window.into(),
+            uid: 7,
+            guid: None,
+        };
+        let callback = WM_APP + 37;
+        assert!(link.update(
+            Update {
+                message: NIM_ADD,
+                address,
+                callback: Some(callback),
+                tip: Some("Tray test".into()),
+                ..Default::default()
+            },
+            None
+        ));
+        assert!(link.update(
+            Update {
+                message: NIM_SETVERSION,
+                address,
+                version: Some(NOTIFYICON_VERSION_4),
+                ..Default::default()
+            },
+            None
+        ));
+        let mut icons = Vec::new();
+        link.merge(&mut icons);
+        let id = icons.pop().unwrap().id;
+        let position = |side: u32| {
+            let mut packet = [0u8; 36];
+            for (offset, value) in [
+                (0, wire::MAGIC),
+                (4, side),
+                (8, 28),
+                (12, address.window.0 as u32),
+                (16, address.uid),
+            ] {
+                packet[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            }
+            link.position(&packet)
+        };
+        assert_eq!(position(1), None);
+        link.act(&TrayWish::Viewing(true));
+        let row = Rect::new(-420, 60, 24, 24);
+        link.act(&TrayWish::Row(id.clone(), row));
+        assert!(link.act(&TrayWish::Menu(id.clone())));
+        let mut msg = MSG::default();
+        for expected in [WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU] {
+            assert!(
+                unsafe { PeekMessageW(&mut msg, Some(window), callback, callback, PM_REMOVE) }
+                    .as_bool()
+            );
+            assert_eq!(msg.lParam.0 as u32, (address.uid << 16) | expected);
+        }
+        assert_eq!(position(1), Some(wire::pack(-420, 60) as isize));
+        assert_eq!(position(2), Some(wire::pack(24, 24) as isize));
+        link.act(&TrayWish::Viewing(false));
+        assert_eq!(position(1), None);
+        link.act(&TrayWish::Places(vec![(id, Rect::new(80, 10, 16, 16))]));
+        assert_eq!(position(1), Some(wire::pack(80, 10) as isize));
+        unsafe { DestroyWindow(window) }.unwrap();
+    }
 
     #[test]
     fn registered_status_icons_do_not_need_a_click_message() {

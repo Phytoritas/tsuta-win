@@ -15,6 +15,24 @@ The shell switch is per user. Userinit starts the installed, quoted tsuta-win.ex
 
 The native desktop view is an in-process [IShellView](https://learn.microsoft.com/windows/win32/api/shobjidl_core/nf-shobjidl_core-ishellview-createviewwindow) of the desktop namespace. Its owner is Tsuta's Progman window. Shell32 supplies file and virtual icons, thumbnail and overlay handlers, OLE transfer and inline editing. Windows' folder browser is not the shell. Neither killing a process by name nor hiding an Explorer taskbar proves this. Check GetShellWindow, Shell_TrayWnd, SHELLDLL_DefView and the process that owns each.
 
+## Tray icons
+
+Right-click an icon under **Hidden icons** and check that the list stays open while the app owns the menu and after the menu closes. A click outside the list and menu should dismiss the list. If Windows blocks a left-click callback to an elevated app, Tsuta can bring forward its single visible task window. For a hidden GIGABYTE Control Center window, Tsuta uses its installed launcher. It does not run the desktop as administrator.
+
+## Notifications on the Tsuta desktop
+
+Check a new toast while the notification panel is closed. The sender's name should appear at the bottom without taking focus. Open the bell or press **Win+N** to see the text. Locking, screen sharing, quiet hours and a full-screen program on the main display suppress the banner. A classic tray balloon has no Windows history entry, so its notice has no **Win+N** hint.
+
+The notification listener still needs permission. When the Windows shell does not publish its usual arrival signal, Tsuta also subscribes to future toast deliveries in this session (PushNotification-Platform event 3153). It reads the newest entry through the listener on arrival, never on a timer. The event log does not supply the text. If neither signal is available, opening the bell still requests the current list.
+
+For packaged apps, check an existing window separately from a cold launch. Launching another application should not wait for Windows to time out on a package. Taskbar initialization and activation of a Store application are separate checks.
+
+## Taskbar clients
+
+When Tsuta owns the desktop, its tray identifies itself as the task band. Check that **ITaskbarList::HrInit** succeeds. This lets clients such as Phone Link register or hide their windows. It does not add thumbnail buttons or overlay badges.
+
+If the session has no ImmersiveShell provider, Tsuta also answers the pin availability query used by **TaskbarManager.GetDefault**. It reports that Windows taskbar pinning is unavailable. This is independent of Tsuta's own pins. The registration lasts only for this desktop session. The interface is undocumented and Tsuta refuses other service and interface IDs. After Windows updates, recheck the query from another process and confirm that Phone Link stays open beyond startup.
+
 ## Windows Settings
 
 The first switch in **In place of Windows** warns about Settings, some Store apps and virtual desktops before replacement. For the complete Windows Settings app choose **Switch to Explorer and open Settings**. The request runs outside the shell that is about to exit. It waits for Explorer to own both the desktop and the tray, brings up the ordinary Tsuta bar and opens the requested page. **Return to the Tsuta Win desktop** switches back. Closing the return window keeps Explorer for this session. Neither action changes the chosen sign-in shell. Links opened directly by other software remain Windows' responsibility.
