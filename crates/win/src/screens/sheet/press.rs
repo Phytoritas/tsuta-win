@@ -3,8 +3,8 @@
 
 use super::Sheet;
 use super::places::{Deed, Line, Section, Spot, Zone};
+use super::sky;
 use super::time::{COPIED, SOUGHT};
-use super::{player, sky};
 use crate::panel::{Cx, View};
 use crate::screens::Screen;
 use crate::state::{Command, Part};
@@ -96,7 +96,7 @@ impl Sheet {
             Spot::Next => cx.send(Command::Media(MediaWish::Next)),
             Spot::Outputs => {
                 cx.orders.from(area);
-                cx.send(Command::Menu(player::outputs_menu(state)));
+                cx.send(Command::Menu(state.sounds.outputs_menu()));
             }
             Spot::Mute => cx.send(Command::Mute(!state.sounds.muted)),
             Spot::VoiceMute(id) => {

@@ -4,10 +4,10 @@ use super::Sheet;
 use super::layout::*;
 use super::pen::{self, Look};
 use super::places::{Section, Spot, Zone};
-use crate::menu::{Item, Menu};
 use crate::panel::View;
 use crate::parts;
-use crate::state::{Command, Look as Sign, Song, State};
+use crate::state::{Look as Sign, Song};
+use crate::volume::no_output;
 use crate::words::{self, either};
 use std::time::Duration;
 use tsuta_ui::canvas::{Canvas, Style};
@@ -18,31 +18,6 @@ use tsuta_ui::icons::Icon;
 /// Where the names of programs begin, right of their signs, and how wide they are at least.
 const NAME: f32 = 28.0;
 const NAME_WIDE: f32 = 60.0;
-
-pub(super) fn outputs_menu(state: &State) -> Menu {
-    let sounds = &state.sounds;
-    let item = |output: &tsuta_shell::system::sound::Output| {
-        let ticked = sounds.output.as_ref() == Some(&output.id);
-        Item::new(&*output.name, Some(Icon::Speaker), Command::Output(output.id.clone())).ticked(ticked)
-    };
-    let mut items: Vec<Item> = sounds.outputs.iter().map(item).collect();
-    if items.is_empty() {
-        items.push(Item::note(no_output()));
-    }
-    let settings = either("소리 설정 열기", "Open the sound settings");
-    items.push(Item::new(settings, Some(Icon::Gear), Command::SoundSettings).apart());
-    Menu { items }
-}
-
-fn no_output() -> &'static str {
-    either("소리를 낼 장치가 없어요", "There is no sound device")
-}
-
-fn output_name(state: &State) -> Option<&str> {
-    let output = state.sounds.output.as_ref()?;
-    let known = state.sounds.outputs.iter().find(|known| known.id == *output);
-    Some(known.map_or(either("출력 장치", "Output"), |known| &known.name))
-}
 
 /// 1:42, or 1:02:42.
 fn length(time: Duration) -> String {
@@ -153,7 +128,7 @@ impl Sheet {
         let column = self.frame.glance[0];
         let sounds = &view.state.sounds;
         let head = Rect { y: self.frame.second(), h: HEAD, ..column };
-        let Some(name) = output_name(view.state) else { return };
+        let Some(name) = sounds.output_name() else { return };
         let width = (canvas.width(name, pen::small(view)) + 32.0).min(column.w - 96.0);
         self.put(Zone::Voices, Spot::Outputs, Rect::new(column.right() - width + 6.0, head.y + 2.0, width, HEAD - 4.0));
         // Longer names take a little from the sliders.
@@ -240,13 +215,11 @@ impl Sheet {
         let column = self.frame.glance[0];
         let head = Rect { y: self.frame.second(), h: HEAD, ..column };
         pen::heading(canvas, view, head, either("앱별 음량", "Volume by app"), "");
-        let Some(name) = output_name(view.state) else {
+        let Some(name) = sounds.output_name() else {
             canvas.text(no_output(), Rect { y: head.y + UNDER, h: ROW_HEIGHT, ..head }, pen::body(view), desk.ink_soft);
             return;
         };
-        if self.is_hot(Zone::Voices)
-            && let Some(place) = self.area_of(&Spot::Outputs)
-        {
+        if let Some(place) = self.area_of(&Spot::Outputs) {
             let ink = if self.is_hovered(&Spot::Outputs) { desk.ink } else { desk.ink_soft };
             pen::label(canvas, name, Rect::new(place.x + 8.0, place.y, place.w - 31.0, place.h), pen::small(view), ink);
             pen::sign(canvas, Icon::Down, Point { x: place.right() - 14.0, y: place.center().y }, 12.0, ink);

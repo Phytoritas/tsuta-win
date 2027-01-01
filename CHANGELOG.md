@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.18
+
+### Added
+
+- Click the speaker on the bar or **Output device** in Quick settings to choose where Windows plays sound. A check mark identifies the current device. Changing the default also changes the device for calls.
+- **Scenery sounds** is on the speaker menu. Right-click the speaker to mute or unmute, and turn the wheel over the bar to adjust the volume as before.
+
 ## 0.3.17
 
 ### Fixed

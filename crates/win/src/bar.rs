@@ -448,7 +448,7 @@ impl Bar {
             Piece::Alerts => state.is_open(Screen::Alerts),
             Piece::Network | Piece::Bluetooth => state.is_open(Screen::Connections),
             Piece::Processor | Piece::Memory | Piece::Graphics => state.is_open(Screen::Load),
-            Piece::Sound => state.is_open(Screen::Sound),
+            Piece::Sound => state.is_open(Screen::Menu) && state.menu.is_outputs(),
             Piece::Wall => state.is_open(Screen::Walls),
             Piece::Start => state.is_open(Screen::Sheet),
             _ => false,
@@ -648,7 +648,10 @@ impl Bar {
             }
             Piece::More => words::hidden_icons().to_owned(),
             Piece::Network if !state.network.name.is_empty() => state.network.name.clone(),
-            Piece::Sound => words::volume(state.sounds.volume, state.sounds.muted),
+            Piece::Sound => match state.sounds.output_name() {
+                Some(name) => format!("{name}  ·  {}", words::volume(state.sounds.volume, state.sounds.muted)),
+                None => state.sounds.output_label(),
+            },
             Piece::Resume | Piece::Sharing | Piece::Clock | Piece::Typing | Piece::Rest => return None,
             Piece::Processor | Piece::Memory | Piece::Graphics => {
                 words::either("실행 중인 프로그램", "Running programs").to_owned()
@@ -711,7 +714,7 @@ impl Bar {
             (Piece::More, _) => Command::Toggle(Screen::Tray, Part::Usual),
             (Piece::Network, _) => Command::Toggle(Screen::Connections, Part::Usual),
             (Piece::Bluetooth, _) => Command::Toggle(Screen::Connections, Part::Bluetooth),
-            (Piece::Sound, _) => Command::Toggle(Screen::Sound, Part::Usual),
+            (Piece::Sound, _) => Command::Menu(cx.state.sounds.outputs_menu()),
             (Piece::Clock, _) => sheet(Part::Calendar),
             (Piece::Alerts, _) => Command::Alerts,
             (Piece::Processor, _) => Command::Toggle(Screen::Load, Part::Processor),
@@ -790,7 +793,7 @@ impl Bar {
                 };
                 return format!("Bluetooth  {status}");
             }
-            Piece::Sound => words::sound(),
+            Piece::Sound => return state.sounds.output_label(),
             Piece::Alerts => {
                 let alerts = if new_alerts(state) { words::either("새 알림", "New notifications") } else { words::alerts() };
                 let version = fresh_version(state).map(|version| format!(" · {}", words::version_new(version)));
@@ -1999,6 +2002,10 @@ mod tests {
         assert!(matches!(press(app, Button::Left, both), Command::App(apps::Wish::Administrator(key)) if key == "edge"));
         assert!(matches!(press(Piece::Capture, Button::Left, Mods::default()), Command::Capture));
         assert!(matches!(press(Piece::Capture, Button::Right, Mods::default()), Command::Menu(menu) if menu.items.len() == 5));
+        assert!(matches!(press(Piece::Sound, Button::Right, Mods::default()), Command::Mute(on) if on != state.sounds.muted));
+        let Command::Menu(menu) = press(Piece::Sound, Button::Left, Mods::default()) else { panic!() };
+        assert!(menu.is_outputs());
+        assert!(menu.items.iter().any(|i| matches!(i.command, Some(Command::Open(Screen::Sound, Part::Usual)))));
     }
 
     #[test]

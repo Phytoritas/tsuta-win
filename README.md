@@ -22,7 +22,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-106854" alt="MIT License"></a>
 </p>
 
-Click the leaf to see your clipboard, notes, calendar and media controls at a glance. Start typing to find files and apps in the same sheet. Click the clock for your calendar and appointments or the speaker for five soundscapes.
+Click the leaf to see your clipboard, notes, calendar and media controls at a glance. Start typing to find files and apps in the same sheet. Click the clock for your calendar and appointments or the speaker to choose an output device or open Scenery sounds.
 
 Tsuta Trellis opens folders in connected columns and shows PDF, Office and HWP documents beside them. Save a desk, arrange windows or gather files into a drawer. Small prompts let you file downloads, follow transfers, read text on screen and undo a single action.
 
@@ -42,7 +42,7 @@ Install everything for your account without administrator rights. On a new insta
 | Part | What to try |
 | --- | --- |
 | Full sheet | Click the leaf. Pin a clip, paste an earlier one, set a due time or jot down a memo. |
-| Scenery sounds | Click the speaker and mix birds, waves and a passing tram on the hill. [Listen to all five places](https://phytoritas.github.io/tsuta-win/#listen) |
+| Scenery sounds | Choose **Scenery sounds** from the speaker menu and mix birds, waves and a passing tram on the hill. [Listen to all five places](https://phytoritas.github.io/tsuta-win/#listen) |
 | Wallpaper | Click the picture icon on the bar to put one of the five places on every monitor. Its sounds come along, and the button beside the icon plays or pauses them. The last tile brings back your previous wallpaper. |
 | Light and dark | Click the half-filled circle on the bar to switch the theme. The wallpaper pane has the same choice at the top and can follow Windows. |
 | Switch windows | Hold <kbd>Alt</kbd> and press <kbd>Tab</kbd>. The windows stand together by app, with live previews and the monitor each one is on. |
@@ -57,7 +57,7 @@ Install everything for your account without administrator rights. On a new insta
 | Tidy windows | Right-click the leaf to place windows in halves or columns, on one monitor or on all of them. Change the width of your main window or undo the layout. With the Explorer desktop, you can also switch virtual desktops here. |
 | Quick settings | Click the network or Bluetooth icon to join Wi-Fi and connect devices, a VPN or a hotspot. Set the brightness of each monitor and the volume. |
 | Notifications | Click the bell to read your notifications by app, with a calendar of the month below. Choose a day to see its appointments. |
-| Volume | Turn the mouse wheel over the bar to make the whole PC louder or quieter. |
+| Output device and volume | Click the speaker on the bar or **Output device** in Quick settings to change the default Windows output for both playback and calls. Right-click the speaker to mute or unmute. Turn the wheel over the bar to adjust the volume. |
 | Running programs | Click the CPU, RAM and GPU rings to see which programs use them, and end one that hangs. The other tab turns startup programs on and off. |
 | Calendars | Connect Google Calendar and Talk Calendar of KakaoTalk with an app key of your own. Their appointments join the ones you keep on this PC, and new ones go to the calendar you choose. |
 | Tray icons | Click the arrow to see hidden icons and pin them to the bar. The USB button keeps its place when you switch desktops. Click it to open a drive or eject it safely. |

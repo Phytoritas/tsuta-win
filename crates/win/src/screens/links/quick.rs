@@ -107,6 +107,7 @@ impl Layout {
         }
     }
     fn volume(&mut self, sounds: &Sounds) {
+        self.line(Act::Outputs, &sounds.output_label(), Face::Outputs, 34.);
         if sounds.output.is_none() {
             return;
         }

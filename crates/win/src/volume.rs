@@ -1,9 +1,11 @@
-//! The small display that appears while the wheel changes the volume.
+//! Output selection and the small display that appears while the wheel changes the volume.
 
+use crate::menu::{Item, Menu};
 use crate::panel::*;
 use crate::parts;
-use crate::state::{State, What};
-use crate::words;
+use crate::screens::Screen;
+use crate::state::{Command, Part, Sounds, State, What};
+use crate::words::{self, either};
 use std::time::{Duration, Instant};
 use tsuta_ui::canvas::{Align, Canvas, Style, Weight};
 use tsuta_ui::desk::BELOW_BAR;
@@ -13,6 +15,47 @@ use tsuta_ui::layers::Motion;
 use tsuta_ui::motion::Curve;
 
 const STAYS: Duration = Duration::from_millis(1_300);
+
+pub fn no_output() -> &'static str {
+    either("소리를 낼 장치가 없어요", "There is no sound device")
+}
+
+impl Sounds {
+    pub fn output_name(&self) -> Option<&str> {
+        let id = self.output.as_ref()?;
+        let known = self.outputs.iter().find(|device| device.id == *id && !device.name.is_empty());
+        Some(known.map_or(either("출력 장치", "Output device"), |device| &device.name))
+    }
+
+    pub fn output_label(&self) -> String {
+        let title = either("출력 장치", "Output device");
+        match self.output_name() {
+            Some(name) if name != title => format!("{title}  ·  {name}"),
+            None if self.outputs.is_empty() => format!("{title}  ·  {}", either("없음", "None")),
+            _ => title.to_owned(),
+        }
+    }
+
+    pub fn outputs_menu(&self) -> Menu {
+        let mut items = Vec::new();
+        for (index, output) in self.outputs.iter().enumerate() {
+            let name = if output.name.is_empty() {
+                format!("{} {}", either("출력 장치", "Output device"), index + 1)
+            } else {
+                output.name.clone()
+            };
+            let ticked = self.output.as_ref() == Some(&output.id);
+            items.push(Item::new(name, Some(Icon::Speaker), Command::Output(output.id.clone())).ticked(ticked));
+        }
+        if items.is_empty() {
+            items.push(Item::note(no_output()));
+        }
+        let settings = either("소리 설정 열기", "Open the sound settings");
+        items.push(Item::new(settings, Some(Icon::Gear), Command::SoundSettings).apart());
+        items.push(Item::new(words::sound(), Some(Icon::Waves), Command::Open(Screen::Sound, Part::Usual)));
+        Menu { items }
+    }
+}
 
 #[derive(Default)]
 pub struct Display {

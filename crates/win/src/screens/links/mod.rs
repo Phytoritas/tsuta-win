@@ -170,6 +170,7 @@ impl Connections {
                     | Act::Settings
                     | Act::Page(_)
                     | Act::Mute
+                    | Act::Outputs
                     | Act::Sounds
                     | Act::Password
                     | Act::Monitors
@@ -189,6 +190,13 @@ impl Connections {
                 return;
             }
             Act::Volume => return,
+            Act::Outputs => {
+                if let Some(item) = self.layout.items.iter().find(|item| item.a == Some(Act::Outputs)) {
+                    cx.orders.from(self.at(item.rect));
+                    cx.send(Command::Menu(cx.state.sounds.outputs_menu()));
+                }
+                return;
+            }
             Act::Mute => return cx.send(Command::Mute(!cx.view.state.sounds.muted)),
             Act::Sounds => return cx.send(Command::Toggle(crate::screens::Screen::Sound, Part::Usual)),
             Act::Settings | Act::Page(_) | Act::Location | Act::System => {

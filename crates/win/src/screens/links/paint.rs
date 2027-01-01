@@ -80,6 +80,14 @@ impl Connections {
                         c.slider(quick::track(r, *id), f32::from(*value) / 100., d);
                         c.text(&format!("{value}%"), inner, parts::bold(12.5).aligned(Align::Right), d.ink);
                     }
+                    Face::Outputs => {
+                        c.round(box_area, BUTTON_RADIUS, d.fill);
+                        parts::touch(c, box_area, BUTTON_RADIUS, hover, down, v);
+                        sign(c, Icon::Headphones);
+                        let name = Rect::new(icon.right() + 8., r.y, inner.w - 62., r.h);
+                        c.text(label, name, parts::strong().keeping(Keep::Ends), d.ink);
+                        parts::sign(c, Icon::Down, right.centered(15., 15.), d.ink_soft);
+                    }
                     Face::Volume(value, muted) => {
                         c.slider(quick::track(r, None), if *muted { 0. } else { f32::from(*value) / 100. }, d);
                         let ink = if *muted { d.ink_faint } else { d.ink };

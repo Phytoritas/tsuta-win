@@ -2,7 +2,7 @@
 
 use crate::panel::*;
 use crate::parts::{self, body, fact, strong};
-use crate::state::{Command, State};
+use crate::state::{Command, State, What};
 use std::sync::Arc;
 use std::time::Duration;
 use trellis_files::api::Picture;
@@ -16,6 +16,12 @@ use tsuta_ui::motion::Curve;
 #[derive(Clone, Debug, Default)]
 pub struct Menu {
     pub items: Vec<Item>,
+}
+
+impl Menu {
+    pub fn is_outputs(&self) -> bool {
+        self.items.iter().any(|item| matches!(item.command, Some(Command::SoundSettings)))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -180,7 +186,7 @@ impl Panel for Popup {
     }
 
     fn place(&mut self, room: &Room, state: &State, canvas: &mut Canvas) -> Rect {
-        self.items = self.jumps.menu(&state.menu);
+        self.items = if state.menu.is_outputs() { state.sounds.outputs_menu().items } else { self.jumps.menu(&state.menu) };
         let icons = self.items.iter().any(|item| item.icon.is_some() || item.ticked);
         let texts = self.items.iter().map(|item| {
             let text = item.question(state);
@@ -236,6 +242,28 @@ impl Panel for Popup {
         self.jumps = Default::default();
         cx.stage.all.fade_to(0.0, Motion::new(90, Curve::EVEN));
         Duration::from_millis(90)
+    }
+
+    fn changed(&mut self, what: What, cx: &mut Cx) {
+        if what != What::Sounds || !cx.state.menu.is_outputs() {
+            return;
+        }
+        let sounds = &cx.state.sounds;
+        let devices = self.items.iter().filter_map(|item| match &item.command {
+            Some(Command::Output(id)) => Some((id, item.ticked)),
+            _ => None,
+        });
+        if devices.eq(sounds.outputs.iter().map(|d| (&d.id, sounds.output.as_ref() == Some(&d.id)))) {
+            return;
+        }
+        // Unplugging a device must never transfer a press to another row.
+        if self.pressed {
+            cx.orders.close();
+        } else {
+            self.at = None;
+            cx.orders.place_again();
+            cx.orders.repaint();
+        }
     }
 
     fn done(&mut self, result: Box<dyn std::any::Any + Send>, cx: &mut Cx) {
@@ -344,6 +372,37 @@ impl Panel for Popup {
             })
             .collect()
     }
+}
+
+#[test]
+fn the_output_menu_follows_hotplug_and_never_transfers_a_press() {
+    use crate::screens::Screen;
+    use crate::shown::Shown;
+    use crate::state::Part;
+    use tsuta_ui::layers::Stage;
+
+    let _turn = crate::words::speak(trellis_words::Language::English);
+    let mut state = crate::demo::state(false);
+    state.menu = state.sounds.outputs_menu();
+    let mut canvas = Canvas::new(tsuta_ui::graphics::Device::quick().unwrap()).unwrap();
+    let screen = Rect::new(0., 0., 1280., 720.);
+    let room = Room { screen, work: screen, bar: Rect { h: tsuta_ui::desk::BAR_HEIGHT, ..screen }, ..Room::default() };
+    let stage = Stage::without_window(&canvas.device, 1.);
+    let mut shown = Shown::new(Some(Screen::Menu), Box::<Popup>::default(), stage, room, 1., Part::Usual);
+    shown.place(&state, &mut canvas);
+    shown.ask(&state, &mut canvas, |p, cx| p.opened(cx));
+    state.sounds.outputs.push(tsuta_shell::system::sound::Output { id: "usb".into(), name: "USB".into() });
+    shown.ask(&state, &mut canvas, |p, cx| p.changed(What::Sounds, cx));
+    assert!(shown.orders.moved);
+    shown.place(&state, &mut canvas);
+    let names = shown.panel.names(&shown.view(&state));
+    assert_eq!(names[0].role, Role::Entry(true));
+    assert_eq!(names[1].name, "USB");
+    let at = names[1].area.center();
+    shown.pointer(&state, &mut canvas, Pointer::Down(at, Button::Left, 1), Mods::default());
+    state.sounds.outputs.pop();
+    shown.ask(&state, &mut canvas, |p, cx| p.changed(What::Sounds, cx));
+    assert!(shown.orders.close && shown.orders.commands.is_empty());
 }
 
 #[test]

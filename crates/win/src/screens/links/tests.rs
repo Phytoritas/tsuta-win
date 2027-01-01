@@ -220,6 +220,34 @@ fn the_volume_moves_with_the_pointer_and_the_keys_and_ends_the_silence() {
 }
 
 #[test]
+fn output_selection_follows_the_device_id_and_remains_available_without_a_default() {
+    let _turn = crate::words::speak(Language::Korean);
+    let mut w = Walk::new(Part::Bluetooth, 850.);
+    w.state.sounds.outputs.push(tsuta_shell::system::sound::Output { id: "usb".into(), name: "헤드폰".into() });
+    w.refresh();
+    w.click("출력 장치  ·  스피커");
+    let Some(Command::Menu(menu)) = w.pane.orders.commands.pop() else { panic!() };
+    assert!(menu.items[0].ticked && !menu.items[1].ticked);
+    assert!(matches!(&menu.items[1].command, Some(Command::Output(id)) if id == "usb"));
+    w.state.sounds.output = Some("usb".into());
+    w.state.sounds.outputs.reverse();
+    w.refresh();
+    assert!(w.names().iter().any(|n| n.name == "출력 장치  ·  헤드폰"));
+    w.state.sounds.output = None;
+    w.refresh();
+    w.key(Key::Enter);
+    let Some(Command::Menu(menu)) = w.pane.orders.commands.pop() else { panic!() };
+    assert!(menu.items.iter().all(|i| !i.ticked));
+    assert!(matches!(&menu.items[0].command, Some(Command::Output(id)) if id == "usb"));
+    w.state.sounds.outputs.clear();
+    w.refresh();
+    w.click("출력 장치  ·  없음");
+    let Some(Command::Menu(menu)) = w.pane.orders.commands.pop() else { panic!() };
+    assert!(menu.items[0].command.is_none());
+    assert!(matches!(menu.items[1].command, Some(Command::SoundSettings)));
+}
+
+#[test]
 fn vpn_and_hotspot_follow_the_profile_and_password_visibility() {
     let _turn = crate::words::speak(Language::Korean);
     let mut w = Walk::new(Part::Usual, 850.);

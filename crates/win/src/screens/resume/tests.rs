@@ -264,9 +264,21 @@ fn a_press_anywhere_on_the_bar_closes_the_open_screen() {
     assert_eq!(walk.open(), [(Screen::Sheet, Part::Notes)]);
     walk.press_bar(Some(words::notes()));
     assert!(walk.open().is_empty());
+    walk.press_bar(Some("출력 장치"));
+    assert_eq!(walk.open(), [(Screen::Menu, Part::Usual)]);
+    let menu = walk.program.screen(Screen::Menu).unwrap().number;
+    walk.program.key(menu, Key::Down, PLAIN);
+    walk.program.key(menu, Key::Enter, PLAIN);
+    walk.wait(400);
+    assert!(walk.asked().iter().any(|command| matches!(command, Command::Output(id) if id == "speakers")));
+    assert!(walk.open().is_empty());
+    walk.press_bar(Some("출력 장치"));
+    let menu = walk.program.screen(Screen::Menu).unwrap().number;
+    walk.program.key(menu, Key::Up, PLAIN);
+    walk.program.key(menu, Key::Enter, PLAIN);
+    walk.wait(400);
+    assert_eq!(walk.open(), [(Screen::Sound, Part::Usual)]);
     // The three rings share the same screen and choose a different order.
-    walk.press_bar(Some(words::sound()));
-    assert_eq!(walk.open().len(), 1);
     walk.press_bar(Some("RAM"));
     assert_eq!(walk.open(), [(Screen::Load, Part::Memory)]);
     walk.press_bar(Some("GPU"));
