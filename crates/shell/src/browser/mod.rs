@@ -2,6 +2,7 @@
 //! Only a final, matching Trellis answer can activate its original button.
 mod dialog;
 mod registry;
+pub(crate) use registry::whale_page;
 
 use crate::WindowId;
 use crate::file_window::Clip;

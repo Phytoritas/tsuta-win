@@ -422,6 +422,20 @@ fn cancelling_a_syllable_does_not_close_the_hub_and_notepad_keeps_the_registered
 }
 
 #[test]
+fn whale_defaults_open_the_registered_browser_in_windows() {
+    let _turn = words::speak(Language::Korean);
+    let page = "defaultapps?registeredAppMachine=Naver%20Whale";
+    let state = crate::demo::state(false);
+    let mut pane = Pane { page: Page::Detail("defaultapps"), ..Pane::default() };
+    let whale =
+        |row: &Row| matches!(&row.act, Act::Send(c) if matches!(**c, Command::System(Action::NativePage(key)) if key == page));
+    assert!(!pane.contents(&state).iter().any(whale));
+    pane.whale = Some(page);
+    assert!(pane.contents(&state).iter().any(whale));
+    assert!(destination(&Command::System(Action::NativePage(page))).is_none());
+}
+
+#[test]
 fn every_registered_system_destination_is_explicitly_available_in_the_hub() {
     let _turn = words::speak(Language::English);
     let state = crate::demo::state(false);

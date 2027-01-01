@@ -12,6 +12,70 @@ const CLIENTS: &str = r"Software\Clients\StartMenuInternet";
 const APPLICATIONS: &str = r"Software\RegisteredApplications";
 const OPEN: &str = r"shell\open\command";
 
+// The registered launcher starts a versioned copy in a child directory.
+// Match the complete path, not just the name of the foreground executable.
+fn whale_image(path: &Path, registered: &Image) -> bool {
+    let Some(file) = path
+        .file_name()
+        .filter(|name| name.eq_ignore_ascii_case("whale.exe"))
+    else {
+        return false;
+    };
+    let matches = |path: &Path| path.to_str().and_then(Image::new).as_ref() == Some(registered);
+    if matches(path) {
+        return true;
+    }
+    let Some(folder) = path.parent() else {
+        return false;
+    };
+    let Some(version) = folder.file_name().and_then(|v| v.to_str()) else {
+        return false;
+    };
+    version.split('.').count() == 4
+        && version
+            .split('.')
+            .all(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+        && folder
+            .parent()
+            .is_some_and(|parent| matches(&parent.join(file)))
+}
+
+pub(crate) fn whale_page(foreground: Option<&Path>) -> Option<&'static str> {
+    let mut buffer = vec![0u16; 32768];
+    let mut registry = Registry {
+        view: KEY_WOW64_64KEY,
+        buffer: &mut buffer,
+    };
+    for (root, page) in [
+        (
+            HKEY_CURRENT_USER,
+            "defaultapps?registeredAppUser=Naver%20Whale",
+        ),
+        (
+            HKEY_LOCAL_MACHINE,
+            "defaultapps?registeredAppMachine=Naver%20Whale",
+        ),
+    ] {
+        let Some(key) = registry.open(root, APPLICATIONS) else {
+            continue;
+        };
+        let Some(path) = registry.value(*key, "Naver Whale") else {
+            continue;
+        };
+        if !path
+            .eq_ignore_ascii_case(r"Software\Clients\StartMenuInternet\Naver Whale\Capabilities")
+        {
+            continue;
+        }
+        if let Some(image) = registry.capabilities(root, &path)
+            && foreground.is_none_or(|path| whale_image(path, &image))
+        {
+            return Some(page);
+        }
+    }
+    None
+}
+
 #[derive(Default)]
 pub(super) struct Browsers(Vec<Image>);
 

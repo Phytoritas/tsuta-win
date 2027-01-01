@@ -110,6 +110,7 @@ struct Loaded {
     snapshot: pc::Snapshot,
     preferences: preferences::Values,
     defaults: Option<String>,
+    whale: Option<&'static str>,
 }
 
 enum ResultOf {
@@ -151,6 +152,7 @@ pub struct Pane {
     snapshot: pc::Snapshot,
     preferences: preferences::Values,
     defaults: Option<String>,
+    whale: Option<&'static str>,
     software: software::Programs,
     inspection: inspection::Inspection,
     preview: Option<pc::Preview>,
@@ -200,6 +202,7 @@ impl Pane {
                     snapshot: pc::read(korean),
                     preferences: preferences::Values::read(),
                     defaults,
+                    whale: tsuta_shell::desktop::whale_defaults(),
                 }))
             });
         }
@@ -369,6 +372,7 @@ impl Panel for Pane {
         self.preferences = preferences::Values::default();
         self.inspection.reset();
         self.defaults = None;
+        self.whale = None;
         self.read(cx);
         self.reset(cx);
         cx.send(Command::Link(Wish::Open(true)));
@@ -453,6 +457,7 @@ impl Panel for Pane {
                 self.snapshot = data.snapshot;
                 self.preferences = data.preferences;
                 self.defaults = data.defaults;
+                self.whale = data.whale;
             }
             ResultOf::Preview(Some(preview)) => {
                 self.preview = Some(preview);

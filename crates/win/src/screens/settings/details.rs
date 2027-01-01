@@ -429,6 +429,16 @@ impl Pane {
                 pages(r, &[Display, Detail("easeofaccess-visualeffects")]);
             }
             "defaultapps" | "appsforwebsites" => {
+                if let Some(page) = self.whale {
+                    r.push(
+                        Row::send(
+                            Icon::App,
+                            either("네이버 웨일 기본 브라우저 설정", "Naver Whale default browser settings"),
+                            Command::System(Action::NativePage(page)),
+                        )
+                        .note(either("Windows 설정에서 열기", "Open in Windows Settings")),
+                    );
+                }
                 if let Some(status) = &self.defaults {
                     r.push(
                         Row::send(

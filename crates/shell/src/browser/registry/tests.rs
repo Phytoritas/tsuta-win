@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn whale_may_run_from_its_registered_folder_or_one_version_below_it() {
+    let app = Image::new(r"C:\Naver Whale\Application\whale.exe").unwrap();
+    for relative in [r"Whale.exe", r"5.41.429.7\whale.exe"] {
+        assert!(whale_image(
+            &Path::new(r"C:\Naver Whale\Application").join(relative),
+            &app
+        ));
+    }
+    for other in [
+        r"C:\Elsewhere\whale.exe",
+        r"C:\Naver Whale\Application\5.41.429.7\other.exe",
+        r"C:\Naver Whale\Application\temp\whale.exe",
+        r"C:\Naver Whale\Application\5..429.7\whale.exe",
+    ] {
+        assert!(!whale_image(Path::new(other), &app));
+    }
+}
+
+#[test]
 fn matches_whole_image_in_windows_spelling_only() {
     let mut browsers = Browsers::default();
     browsers.add(Image::command(

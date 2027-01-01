@@ -475,6 +475,7 @@ impl Desktop {
 
     pub fn run(&mut self, stop: HANDLE) {
         let window = self.root.window;
+        let _defaults = super::defaults::Watch::start();
         unsafe {
             let mut msg = MSG::default();
             let mut drag = None;

@@ -1,6 +1,7 @@
 //! The sign-in desktop. A normal bar, including --replace-bar, never enters here.
 mod browser;
 mod changes;
+mod defaults;
 mod drag;
 mod icons;
 mod keys;
@@ -14,6 +15,7 @@ mod visibility;
 mod wallpaper;
 mod watch;
 pub(crate) use browser::current;
+pub use defaults::whale_defaults;
 pub(crate) use icons::explorer_view;
 pub use keys::on_settings;
 pub(crate) use keys::{offer_settings, open as open_tool};

@@ -344,7 +344,7 @@ pub(super) fn search(query: &str) -> Vec<Row> {
                 "Tsuta Win update",
             ][..],
         ),
-        (Page::Detail("defaultapps"), &["메모장 기본 앱", "Notepad defaults", "txt", "md", "markdown", "log"]),
+        (Page::Detail("defaultapps"), &["메모장 기본 앱", "Notepad defaults", "txt", "md", "markdown", "log", "웨일", "Whale"]),
         (Page::Sound, &["음소거", "mute"]),
         (Page::Detail("apps-volume"), &["앱별 볼륨", "mixer"]),
         (

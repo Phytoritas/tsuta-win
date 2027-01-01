@@ -191,7 +191,12 @@ fn visit(uri: &str) -> io::Result<()> {
         language.select();
     }
     let page = uri["ms-settings:".len()..].split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase();
-    let title = crate::deeds::windows::settings_name(&page).unwrap_or(either("Windows 설정", "Windows Settings"));
+    let whale = page == "defaultapps" && desktop::whale_defaults() == Some(&uri["ms-settings:".len()..]);
+    let title = if whale {
+        either("네이버 웨일 기본 브라우저 설정", "Naver Whale default browser settings")
+    } else {
+        crate::deeds::windows::settings_name(&page).unwrap_or(either("Windows 설정", "Windows Settings"))
+    };
     let mut choices = vec![(VISIT, either("탐색기로 전환하고 설정 열기", "Switch to Explorer and open Settings"))];
     if let Some((_, name)) = classic(&page) {
         choices.insert(0, (CLASSIC, name));
