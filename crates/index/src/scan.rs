@@ -4,7 +4,7 @@ use crate::{
     disk::{self, Buffer, Contents, join, path_buf},
     folders::Plan,
     index::{Wide, starts_with_path},
-    journal::{self, Mark},
+    journal::{self, Mark, Trail},
     source::{Delivery, Desk},
 };
 use std::sync::{Condvar, Mutex, PoisonError, atomic::Ordering};
@@ -20,7 +20,7 @@ pub(crate) struct Failure {
 }
 
 impl Failure {
-    fn new(path: Wide, error: &windows::core::Error) -> Self {
+    pub fn new(path: Wide, error: &windows::core::Error) -> Self {
         Self {
             path,
             denied: error.code() == windows::Win32::Foundation::ERROR_ACCESS_DENIED.to_hresult(),
@@ -35,6 +35,8 @@ pub(crate) struct Job {
     pub whole: Vec<Wide>,
     /// Drives where only the changes after a mark are of interest.
     pub since: Vec<Mark>,
+    /// What the journal told while an earlier scan ran.
+    pub trails: Vec<Trail>,
     /// Roots already gone before a scan began.
     pub gone: Vec<Wide>,
     /// Journal positions taken before the first directory was read.
@@ -82,7 +84,7 @@ impl Job {
         self.whole.is_empty() && self.since.is_empty() && self.gone.is_empty()
     }
 
-    pub fn run(self, plan: &Plan, desk: &Desk) -> Vec<Failure> {
+    pub fn run(mut self, plan: &Plan, desk: &Desk) -> Vec<Failure> {
         let mut retry = Vec::new();
         background();
         let mut whole = self.whole;
@@ -91,8 +93,12 @@ impl Job {
             let wanted = |path: &[u16]| {
                 plan.holds(path) || plan.roots.iter().any(|root| starts_with_path(root, path))
             };
-            let Some(changes) = journal::since(mark, &|| !desk.signals.yield_to_input(), &wanted)
-            else {
+            let known = self.trails.iter().position(|trail| trail.reaches(mark));
+            let trail = match known {
+                Some(at) => self.trails.swap_remove(at),
+                None => Trail::new(mark),
+            };
+            let Some(changes) = trail.finish(&|| !desk.signals.yield_to_input(), &wanted) else {
                 let drive =
                     |root: &&Wide| journal::drive_of(root).is_some_and(|drive| drive == mark.drive);
                 for root in plan.roots.iter().filter(drive) {
@@ -182,8 +188,10 @@ impl Job {
                 if !desk.can_scan() {
                     return retry;
                 }
-                if crate::tables::read(plan, desk, root).is_ok() {
+                let mut missed = Vec::new();
+                if crate::tables::read(plan, desk, root, &mut missed).is_ok() {
                     covered.push(root.clone());
+                    retry.extend(missed);
                 }
             }
             whole.retain(|root| {

@@ -4,7 +4,7 @@ use crate::{
     disk::{self, Buffer, join, path_buf},
     folders::Plan,
     index::{Wide, same_path, starts_with_path},
-    journal::{self, Mark},
+    journal::{self, Mark, Trail},
     owed::Owed,
     scan::{Failure, Job, want},
     source::{Delivery, Desk},
@@ -31,6 +31,8 @@ const LONGEST: Duration = Duration::from_secs(2);
 const SETTLED: Duration = Duration::from_millis(400);
 /// While scan follows scan, the rest between them doubles up to this. One that comes alone never waits.
 const REST: Duration = Duration::from_secs(4);
+/// While a scan runs, the journal is read this often, before it forgets.
+const TRAIL: Duration = Duration::from_secs(60);
 /// More single changes than this are cheaper to read as a whole.
 const MANY: usize = 20_000;
 /// Cap the UTF-16 buffers too. A long prefix is repeated in every absolute path.
@@ -189,6 +191,9 @@ pub(crate) struct Follower {
     /// Start of coverage by a drive replay or the initial pass. For
     /// overflows only, never by itself a safe, saved bookmark.
     scanning_from: Vec<Mark>,
+    /// What the journal told since those positions, as long as a scan runs.
+    trails: Vec<Trail>,
+    trail_at: Instant,
     /// A failed listing is still owed, even without another change notification.
     retries: HashMap<Wide, bool>,
     retry_units: usize,
@@ -249,6 +254,8 @@ impl Follower {
             rest: Instant::now(),
             pause: Duration::ZERO,
             scanning_from: Vec::new(),
+            trails: Vec::new(),
+            trail_at: Instant::now(),
             retries: HashMap::new(),
             retry_units: 0,
             retry_at: None,
@@ -296,7 +303,8 @@ impl Follower {
         loop {
             self.start_scan();
             let wait = if self.scan.is_some() {
-                None
+                (!self.trails.is_empty())
+                    .then(|| self.trail_at.saturating_duration_since(Instant::now()))
             } else if self.unfinished && self.is_level() {
                 // A quiet write can leave a watch unarmed. Windows may
                 // already have a rename waiting for the next listen.
@@ -362,6 +370,11 @@ impl Follower {
                 if self.gathered.due.is_some_and(|due| due <= Instant::now()) {
                     self.pass_on();
                 }
+            } else if self.trail_at <= Instant::now() {
+                let desk = &self.desk;
+                self.trails
+                    .retain_mut(|trail| trail.read_on(&|| desk.closed()).is_some());
+                self.trail_at = Instant::now() + TRAIL;
             }
         }
         self.watches.clear();
@@ -1041,7 +1054,7 @@ impl Follower {
             return;
         }
         self.unfinished = true;
-        let job = std::mem::take(&mut self.wanted);
+        let mut job = std::mem::take(&mut self.wanted);
         self.covered = self.looked.take();
         // A scan that had to wait, or could start only just after the last, belongs to a long burst.
         let begun = Instant::now();
@@ -1060,6 +1073,7 @@ impl Follower {
                 self.scanning_from.push(start);
             }
         }
+        self.lay_trails(&mut job);
         let (plan, desk, port) = (self.plan.clone(), self.desk.clone(), self.port.clone());
         let thread = std::thread::Builder::new()
             .name("index scan".to_owned())
@@ -1077,6 +1091,27 @@ impl Follower {
                 self.retry(root, true);
             }
         }
+    }
+
+    /// Hands over what the journal told during the last scan, and begins again for the next. An
+    /// overflow in a scan that takes longer than the journal remembers would read everything again.
+    fn lay_trails(&mut self, job: &mut Job) {
+        let used = |trail: &mut Trail| job.since.iter().any(|mark| trail.reaches(mark));
+        job.trails = self.trails.extract_if(.., used).collect();
+        let marks = self.drives.iter().filter_map(|drive| {
+            journal::mark_for(&self.scanning_from, drive)
+                .or_else(|| journal::mark_for(&self.safe, drive))
+        });
+        let mut trails = Vec::new();
+        for mark in marks {
+            let known = self.trails.iter().position(|trail| trail.reaches(mark));
+            trails.push(match known {
+                Some(at) => self.trails.swap_remove(at),
+                None => Trail::new(mark),
+            });
+        }
+        self.trails = trails;
+        self.trail_at = Instant::now() + TRAIL;
     }
 }
 

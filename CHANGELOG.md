@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.16
+
+### Fixed
+
+- While search read all drives, a single folder deleted in the meantime made it start over in a much slower way. It now skips that folder and keeps what it has read.
+- On a busy PC, reading all drives could take longer than Windows remembers file changes, so search began again and again and kept using the processor. It now follows the changes while it reads and catches up at the end.
+
 ## 0.3.15
 
 ### Added

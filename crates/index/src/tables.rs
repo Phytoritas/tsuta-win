@@ -11,6 +11,7 @@ use crate::{
     journal, mft,
     pipe::{self, at, invalid},
     profiles::Profiles,
+    scan::Failure,
     source::{Delivery, Desk, Root},
 };
 use std::{
@@ -26,7 +27,8 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{
-            ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_PIPE_BUSY,
+            ERROR_ACCESS_DENIED, ERROR_DELETE_PENDING, ERROR_FILE_NOT_FOUND,
+            ERROR_INVALID_PARAMETER, ERROR_PATH_NOT_FOUND, ERROR_PIPE_BUSY,
         },
         Storage::FileSystem::*,
         System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOVABLE},
@@ -177,7 +179,13 @@ pub(crate) fn mounted(places: &mut Vec<Root>) {
 
 /// Try NTFS only. Another file system or an unavailable reader takes the
 /// ordinary path, subject to the very same profile and reparse-point rules.
-pub(crate) fn read(plan: &Plan, desk: &Desk, drive: &[u16]) -> io::Result<()> {
+/// Folders that could not be listed are told, and do not make the whole drive fail.
+pub(crate) fn read(
+    plan: &Plan,
+    desk: &Desk,
+    drive: &[u16],
+    missed: &mut Vec<Failure>,
+) -> io::Result<()> {
     let [letter, 58, 92] = drive else {
         return Err(invalid());
     };
@@ -198,7 +206,7 @@ pub(crate) fn read(plan: &Plan, desk: &Desk, drive: &[u16]) -> io::Result<()> {
                 let listing = disk::all(plan, desk, drive, &volume, &mut Buffer::new(), |_| {})?;
                 desk.deliver(Delivery::Folder(path_buf(drive), listing));
             } else {
-                read_level(plan, desk, &volume, drive, level)?;
+                missed.extend(read_level(plan, desk, &volume, drive, level)?);
             }
             Ok(())
         },
@@ -243,11 +251,12 @@ fn read_level(
     volume: &Owned,
     root: &[u16],
     entries: &[u64],
-) -> io::Result<()> {
+) -> io::Result<Vec<Failure>> {
     let next = AtomicUsize::new(0);
     let failed = AtomicBool::new(false);
     let threads = crate::scan::readers().min(entries.len().div_ceil(128));
     let error = Mutex::new(None);
+    let missed = Mutex::new(Vec::new());
     let work = || {
         let mut buffer = Buffer::new();
         while !failed.load(Ordering::Relaxed) && desk.signals.yield_to_input() {
@@ -256,22 +265,20 @@ fn read_level(
                 break;
             }
             for &id in &entries[begin..(begin + 32).min(entries.len())] {
-                if let Err(e) = list(plan, desk, volume, root, id, &mut buffer) {
+                match list(plan, desk, volume, root, id, &mut buffer) {
+                    Ok(None) => {}
+                    Ok(Some(failure)) => missed
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(failure),
                     // A directory can disappear between enumeration and open.
                     // A denied directory must not expose an earlier listing.
-                    if [
-                        ERROR_ACCESS_DENIED,
-                        ERROR_FILE_NOT_FOUND,
-                        ERROR_PATH_NOT_FOUND,
-                    ]
-                    .iter()
-                    .any(|code| e.code() == code.to_hresult())
-                    {
-                        continue;
+                    Err(e) if is_gone(&e) => {}
+                    Err(e) => {
+                        *error.lock().unwrap_or_else(PoisonError::into_inner) = Some(e);
+                        failed.store(true, Ordering::Relaxed);
+                        return;
                     }
-                    *error.lock().unwrap_or_else(PoisonError::into_inner) = Some(e);
-                    failed.store(true, Ordering::Relaxed);
-                    return;
                 }
             }
         }
@@ -289,8 +296,21 @@ fn read_level(
     });
     match error.into_inner().unwrap_or_else(PoisonError::into_inner) {
         Some(e) => Err(e.into()),
-        None => Ok(()),
+        None => Ok(missed.into_inner().unwrap_or_else(PoisonError::into_inner)),
     }
+}
+
+/// Windows calls the number of a folder that is gone an invalid parameter.
+fn is_gone(error: &windows::core::Error) -> bool {
+    [
+        ERROR_ACCESS_DENIED,
+        ERROR_FILE_NOT_FOUND,
+        ERROR_PATH_NOT_FOUND,
+        ERROR_INVALID_PARAMETER,
+        ERROR_DELETE_PENDING,
+    ]
+    .iter()
+    .any(|code| error.code() == code.to_hresult())
 }
 
 fn list(
@@ -300,7 +320,7 @@ fn list(
     root: &[u16],
     id: u64,
     buffer: &mut Buffer,
-) -> windows::core::Result<()> {
+) -> windows::core::Result<Option<Failure>> {
     let number = FILE_ID_DESCRIPTOR {
         dwSize: size_of::<FILE_ID_DESCRIPTOR>() as u32,
         Type: FileIdType,
@@ -328,16 +348,32 @@ fn list(
     if tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0
         || disk::away(tag.FileAttributes, tag.ReparseTag)
     {
-        return Ok(());
+        return Ok(None);
     }
     let Some(path) = journal::real_path(&folder) else {
-        return Err(windows::Win32::Foundation::ERROR_INVALID_DATA.into());
+        // It may have been deleted while it was open.
+        let error = windows::core::Error::from_thread();
+        return Err(if is_gone(&error) {
+            error
+        } else {
+            windows::Win32::Foundation::ERROR_INVALID_DATA.into()
+        });
     };
     if starts_with_path(&path, root) && plan.holds(&path) {
-        let listing = disk::all(plan, desk, &path, &folder, buffer, |_| {})?;
-        desk.deliver(Delivery::Folder(path_buf(&path), listing));
+        match disk::all(plan, desk, &path, &folder, buffer, |_| {}) {
+            Ok(listing) => {
+                desk.deliver(Delivery::Folder(path_buf(&path), listing));
+            }
+            Err(error)
+                if is_gone(&error) && error.code() != ERROR_INVALID_PARAMETER.to_hresult() => {}
+            Err(error) => {
+                // Keep the last good listing until another try.
+                desk.deliver(Delivery::Unreadable(path_buf(&path)));
+                return Ok(Some(Failure::new(path, &error)));
+            }
+        }
     }
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -369,6 +405,49 @@ mod tests {
         assert!(!error.to_string().contains("private detail"));
         assert!(word(&mut &b"FAIL\x05\0\0\0\x01\n"[..]).is_err());
         assert_eq!(word(&mut &b"MFT1"[..]).unwrap(), *b"MFT1");
+    }
+
+    #[test]
+    fn a_folder_that_vanished_does_not_fail_the_drive() {
+        let folder = Folder::new("vanished");
+        let path: Wide = folder.path().as_os_str().encode_wide().collect();
+        fs::write(folder.path().join("tomato.txt"), "leaf").unwrap();
+        let gone = folder.path().join("gone");
+        fs::create_dir(&gone).unwrap();
+        let ids = [
+            number(&gone.as_os_str().encode_wide().collect::<Wide>()).unwrap(),
+            number(&path).unwrap(),
+        ];
+        fs::remove_dir(&gone).unwrap();
+        let drive = journal::drive_of(&path).unwrap();
+        let volume = open_folder(&drive, FILE_FLAGS_AND_ATTRIBUTES(0)).unwrap();
+        let (keeper, messages) = sync_channel(4);
+        let desk = Desk {
+            source: 0,
+            signals: Default::default(),
+            keeper,
+            fresh: true,
+            bookmark: None,
+        };
+        let plan = Plan {
+            roots: vec![drive.clone()],
+            rules: crate::Rules {
+                skip: Vec::new(),
+                skip_dots: false,
+            },
+            profiles: None,
+        };
+        let missed = read_level(&plan, &desk, &volume, &drive, &ids).unwrap();
+        assert!(missed.is_empty());
+        let Ok(Message::From(_, Delivery::Folder(listed, _))) = messages.try_recv() else {
+            panic!("the folder that stayed was not listed");
+        };
+        let listed: Wide = listed.as_os_str().encode_wide().collect();
+        assert!(crate::index::same_path(
+            &listed,
+            &journal::real_path(&open_folder(&path, FILE_FLAGS_AND_ATTRIBUTES(0)).unwrap())
+                .unwrap()
+        ));
     }
 
     #[test]

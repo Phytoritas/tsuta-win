@@ -99,133 +99,204 @@ pub(crate) struct Changes {
 }
 
 /// What changed since a mark. None when the journal no longer reaches back that far.
-///
-/// The journal tells of the whole drive, and only folders that are wanted are named here.
+#[cfg(test)]
 pub(crate) fn since(
     mark: &Mark,
     stop: &dyn Fn() -> bool,
     wanted: &dyn Fn(&[u16]) -> bool,
 ) -> Option<Changes> {
-    let drive = open(&mark.drive)?;
-    let data = journal(&drive)?;
-    if data.UsnJournalID != mark.journal || mark.next < data.FirstUsn || mark.next > data.NextUsn {
-        return None;
+    Trail::new(mark).finish(stop, wanted)
+}
+
+/// What the journal told since a mark. A busy drive forgets within minutes, sooner than a long
+/// scan ends, so this can go on reading in between and keeps only the numbers of the folders.
+#[derive(Debug)]
+pub(crate) struct Trail {
+    from: Mark,
+    next: i64,
+    touched: HashSet<u64>,
+    arrived: HashSet<u64>,
+    /// The folders around those that changed their access.
+    changed: HashMap<u64, u64>,
+}
+
+impl Trail {
+    pub fn new(mark: &Mark) -> Trail {
+        Trail {
+            from: mark.clone(),
+            next: mark.next,
+            touched: HashSet::new(),
+            arrived: HashSet::new(),
+            changed: HashMap::new(),
+        }
     }
-    const REASONS: u32 = USN_REASON_DATA_OVERWRITE
-        | USN_REASON_DATA_EXTEND
-        | USN_REASON_DATA_TRUNCATION
-        | USN_REASON_FILE_CREATE
-        | USN_REASON_FILE_DELETE
-        | USN_REASON_RENAME_OLD_NAME
-        | USN_REASON_RENAME_NEW_NAME
-        | USN_REASON_HARD_LINK_CHANGE
-        | USN_REASON_REPARSE_POINT_CHANGE
-        | USN_REASON_SECURITY_CHANGE
-        | USN_REASON_BASIC_INFO_CHANGE;
-    let mut touched = HashSet::new();
-    let mut arrived = HashSet::new();
-    // The folders around those that came or changed their access.
-    let mut changed = HashMap::new();
-    let mut request = READ_USN_JOURNAL_DATA_V0 {
-        StartUsn: mark.next,
-        ReasonMask: REASONS,
-        UsnJournalID: mark.journal,
-        ..Default::default()
-    };
-    // Records are aligned to eight bytes.
-    let mut buffer = vec![0u64; 8192];
-    while request.StartUsn < data.NextUsn {
-        if stop() {
+
+    /// Whether it tells everything since a mark that lies in what was read already.
+    pub fn reaches(&self, mark: &Mark) -> bool {
+        self.from.drive == mark.drive
+            && self.from.journal == mark.journal
+            && (self.from.next..self.next).contains(&mark.next)
+    }
+
+    /// Reads on to the end of the journal. None when something is missing.
+    pub fn read_on(&mut self, stop: &dyn Fn() -> bool) -> Option<()> {
+        self.read(&open(&self.from.drive)?, stop)
+    }
+
+    /// Names the folders. The journal tells of the whole drive, and only those that are wanted count.
+    pub fn finish(
+        mut self,
+        stop: &dyn Fn() -> bool,
+        wanted: &dyn Fn(&[u16]) -> bool,
+    ) -> Option<Changes> {
+        let drive = open(&self.from.drive)?;
+        self.read(&drive, stop)?;
+        self.resolve(&drive, stop, wanted)
+    }
+
+    fn read(&mut self, drive: &Owned, stop: &dyn Fn() -> bool) -> Option<()> {
+        let mark = &self.from;
+        let (touched, arrived, changed) = (&mut self.touched, &mut self.arrived, &mut self.changed);
+        let data = journal(drive)?;
+        if data.UsnJournalID != mark.journal
+            || self.next < data.FirstUsn
+            || self.next > data.NextUsn
+        {
             return None;
         }
-        let mut bytes = 0;
-        unsafe {
-            DeviceIoControl(
-                drive.0,
-                FSCTL_READ_UNPRIVILEGED_USN_JOURNAL,
-                Some((&raw const request).cast()),
-                size_of::<READ_USN_JOURNAL_DATA_V0>() as u32,
-                Some(buffer.as_mut_ptr().cast()),
-                (buffer.len() * 8) as u32,
-                Some(&mut bytes),
-                None,
-            )
-        }
-        .ok()?;
-        let end = (bytes as usize).min(buffer.len() * 8);
-        let next = buffer[0] as i64;
-        let mut at = 8;
-        while at + size_of::<USN_RECORD_V2>() <= end {
-            let record = unsafe { &*buffer.as_ptr().byte_add(at).cast::<USN_RECORD_V2>() };
-            if record.MajorVersion != 2 || record.RecordLength == 0 || record.RecordLength % 8 != 0
-            {
+        const REASONS: u32 = USN_REASON_DATA_OVERWRITE
+            | USN_REASON_DATA_EXTEND
+            | USN_REASON_DATA_TRUNCATION
+            | USN_REASON_FILE_CREATE
+            | USN_REASON_FILE_DELETE
+            | USN_REASON_RENAME_OLD_NAME
+            | USN_REASON_RENAME_NEW_NAME
+            | USN_REASON_HARD_LINK_CHANGE
+            | USN_REASON_REPARSE_POINT_CHANGE
+            | USN_REASON_SECURITY_CHANGE
+            | USN_REASON_BASIC_INFO_CHANGE;
+        let mut request = READ_USN_JOURNAL_DATA_V0 {
+            StartUsn: self.next,
+            ReasonMask: REASONS,
+            UsnJournalID: mark.journal,
+            ..Default::default()
+        };
+        // Records are aligned to eight bytes.
+        let mut buffer = vec![0u64; 8192];
+        while request.StartUsn < data.NextUsn {
+            if stop() {
                 return None;
             }
-            touched.insert(record.ParentFileReferenceNumber);
-            let came = record.Reason & (USN_REASON_FILE_CREATE | USN_REASON_RENAME_NEW_NAME) != 0;
-            let access =
-                record.Reason & (USN_REASON_REPARSE_POINT_CHANGE | USN_REASON_SECURITY_CHANGE) != 0;
-            if record.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0 && (came || access) {
-                arrived.insert(record.FileReferenceNumber);
-                if access {
-                    changed.insert(record.FileReferenceNumber, record.ParentFileReferenceNumber);
+            let mut bytes = 0;
+            unsafe {
+                DeviceIoControl(
+                    drive.0,
+                    FSCTL_READ_UNPRIVILEGED_USN_JOURNAL,
+                    Some((&raw const request).cast()),
+                    size_of::<READ_USN_JOURNAL_DATA_V0>() as u32,
+                    Some(buffer.as_mut_ptr().cast()),
+                    (buffer.len() * 8) as u32,
+                    Some(&mut bytes),
+                    None,
+                )
+            }
+            .ok()?;
+            let end = (bytes as usize).min(buffer.len() * 8);
+            let next = buffer[0] as i64;
+            let mut at = 8;
+            while at + size_of::<USN_RECORD_V2>() <= end {
+                let record = unsafe { &*buffer.as_ptr().byte_add(at).cast::<USN_RECORD_V2>() };
+                if record.MajorVersion != 2
+                    || record.RecordLength == 0
+                    || record.RecordLength % 8 != 0
+                {
+                    return None;
                 }
+                touched.insert(record.ParentFileReferenceNumber);
+                let came =
+                    record.Reason & (USN_REASON_FILE_CREATE | USN_REASON_RENAME_NEW_NAME) != 0;
+                let access = record.Reason
+                    & (USN_REASON_REPARSE_POINT_CHANGE | USN_REASON_SECURITY_CHANGE)
+                    != 0;
+                if record.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0 && (came || access) {
+                    arrived.insert(record.FileReferenceNumber);
+                    if access {
+                        changed
+                            .insert(record.FileReferenceNumber, record.ParentFileReferenceNumber);
+                    }
+                }
+                at += record.RecordLength as usize;
             }
-            at += record.RecordLength as usize;
+            // The fallback is already certain at this size. Do not keep reading
+            // an unbounded journal into memory during a long build.
+            if touched.len() + arrived.len() > FOLDERS {
+                return None;
+            }
+            if next <= request.StartUsn {
+                // The reply did not reach the captured position. It cannot
+                // vouch for the rest of this interval.
+                return None;
+            }
+            request.StartUsn = next;
+            self.next = next;
         }
-        // The fallback is already certain at this size. Do not keep reading
-        // an unbounded journal into memory during a long build.
-        if touched.len() + arrived.len() > FOLDERS {
-            return None;
-        }
-        if next <= request.StartUsn {
-            // The reply did not reach the captured position. It cannot
-            // vouch for the rest of this interval.
-            return None;
-        }
-        request.StartUsn = next;
+        Some(())
     }
-    // A populated new directory occurs in both sets. Resolve its ID only
-    // once: each lookup opens a handle and asks Windows for a final path.
-    let mut changes = Changes::default();
-    let mut around = HashSet::new();
-    for &number in touched.union(&arrived) {
-        if stop() {
-            return None;
+
+    fn resolve(
+        self,
+        drive: &Owned,
+        stop: &dyn Fn() -> bool,
+        wanted: &dyn Fn(&[u16]) -> bool,
+    ) -> Option<Changes> {
+        let Trail {
+            touched,
+            arrived,
+            changed,
+            ..
+        } = self;
+        // A populated new directory occurs in both sets. Resolve its ID only
+        // once: each lookup opens a handle and asks Windows for a final path.
+        let mut changes = Changes::default();
+        let mut around = HashSet::new();
+        for &number in touched.union(&arrived) {
+            if stop() {
+                return None;
+            }
+            // A folder that is gone again was noticed in the one that held it.
+            let path = match path_of(drive.0, number) {
+                Place::Folder(path) if wanted(&path) => path,
+                // Many tools leave a link beside every folder they make. Reading all
+                // around it each time would take far longer than the change is worth.
+                Place::Link(path) if wanted(&path) => {
+                    changes.links.push(path);
+                    continue;
+                }
+                // A denied folder need not tell its place. Walk from its parent instead.
+                Place::Unknown => {
+                    around.extend(changed.get(&number));
+                    continue;
+                }
+                _ => continue,
+            };
+            if arrived.contains(&number) {
+                if touched.contains(&number) {
+                    changes.touched.push(path.clone());
+                }
+                changes.arrived.push(path);
+            } else {
+                changes.touched.push(path);
+            }
         }
-        // A folder that is gone again was noticed in the one that held it.
-        let path = match path_of(drive.0, number) {
-            Place::Folder(path) if wanted(&path) => path,
-            // Many tools leave a link beside every folder they make. Reading all
-            // around it each time would take far longer than the change is worth.
-            Place::Link(path) if wanted(&path) => {
-                changes.links.push(path);
-                continue;
+        for number in around {
+            if let Place::Folder(path) = path_of(drive.0, number)
+                && wanted(&path)
+            {
+                changes.arrived.push(path);
             }
-            // A denied folder need not tell its place. Walk from its parent instead.
-            Place::Unknown => {
-                around.extend(changed.get(&number));
-                continue;
-            }
-            _ => continue,
-        };
-        if arrived.contains(&number) {
-            if touched.contains(&number) {
-                changes.touched.push(path.clone());
-            }
-            changes.arrived.push(path);
-        } else {
-            changes.touched.push(path);
         }
+        Some(changes)
     }
-    for number in around {
-        if let Place::Folder(path) = path_of(drive.0, number)
-            && wanted(&path)
-        {
-            changes.arrived.push(path);
-        }
-    }
-    Some(changes)
 }
 
 enum Place {
@@ -441,8 +512,8 @@ mod tests {
 
     #[test]
     fn a_new_link_asks_for_a_look_and_not_for_a_walk_around_it() {
-        let folder = Folder::new("links");
         let wide = |path: &std::path::Path| path.as_os_str().encode_wide().collect::<Wide>();
+        let folder = Folder::new("links");
         let (target, run) = (folder.path().join("target"), folder.path().join("run"));
         std::fs::create_dir_all(run.join("kept")).expect("a folder");
         std::fs::create_dir_all(&target).expect("a folder");
@@ -463,5 +534,42 @@ mod tests {
         }
         let places = changes.touched.iter().chain(&changes.arrived);
         assert!(!places.into_iter().any(|path| same_path(path, &wide(&link))));
+    }
+
+    #[test]
+    fn a_trail_still_knows_what_the_journal_has_forgotten() {
+        let folder = Folder::new("trail");
+        let wide = |path: &std::path::Path| path.as_os_str().encode_wide().collect::<Wide>();
+        let (early, late) = (folder.path().join("early"), folder.path().join("late"));
+        std::fs::create_dir_all(&early).expect("a folder");
+        std::fs::create_dir_all(&late).expect("a folder");
+        let Some(mark) = drive_of(&wide(&early)).and_then(|drive| now(&drive)) else {
+            return;
+        };
+        std::fs::write(early.join("leaf.txt"), "leaf").expect("a file");
+        let mut trail = Trail::new(&mark);
+        assert!(!trail.reaches(&mark));
+        if trail.read_on(&|| false).is_none() {
+            return;
+        }
+        assert!(trail.reaches(&mark) && !trail.reaches(&now(&mark.drive).unwrap()));
+        std::fs::write(late.join("leaf.txt"), "leaf").expect("a file");
+        // As if the mark were older than everything the journal still holds.
+        let old = Mark { next: 0, ..mark };
+        trail.from = old.clone();
+        assert!(trail.reaches(&old));
+        let journal = journal(&open(&old.drive).unwrap()).unwrap();
+        if journal.FirstUsn > 0 {
+            assert!(since(&old, &|| false, &|_| true).is_none());
+        }
+        let changes = trail.finish(&|| false, &|_| true).expect("the changes");
+        for path in [&early, &late] {
+            assert!(
+                changes
+                    .touched
+                    .iter()
+                    .any(|known| same_path(known, &wide(path)))
+            );
+        }
     }
 }
